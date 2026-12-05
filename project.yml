@@ -1,0 +1,79 @@
+# XcodeGen 是工程配置的唯一来源。在 macOS 上运行 xcodegen generate 即可生成工程。
+name: EnglishLearning
+options:
+  minimumXcodeGenVersion: "2.38.0"
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    # 1 代表 iPhone；不声明 iPad 或 Mac Catalyst 支持。
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    CODE_SIGN_STYLE: Automatic
+    # DEVELOPMENT_TEAM 由开发者在本机指定，仓库不绑定个人签名身份。
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  EnglishLearning:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Core
+        # 模块说明文件留在仓库，不打包进 App。
+        excludes:
+          - "**/*.md"
+      - path: Features
+      - path: Resources
+        # Info.plist 由下面的 info 配置生成，不作为普通资源重复复制。
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.englishlearning.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Primary
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: 英语学习
+        CFBundleDevelopmentRegion: zh-Hans
+        # 只声明竖屏，不通过强制旋转代码改变系统方向。
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        LSRequiresIPhoneOS: true
+        # SwiftUI 使用系统自动管理的 Scene；此阶段只支持单窗口。
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: Background
+  EnglishLearningTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: EnglishLearning
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.englishlearning.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  EnglishLearning:
+    build:
+      targets:
+        EnglishLearning: all
+        EnglishLearningTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - EnglishLearningTests
+    archive:
+      config: Release
