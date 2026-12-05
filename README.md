@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、六个模块空页、设计令牌与占位图标。Settings 仅保留视图和 Xcode Preview，不增加第六个 Tab。所有页面只显示标题和空状态文案，没有业务功能、网络请求、数据存储或第三方 iOS 依赖。
+当前包含五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、六个模块空页、设计令牌、占位图标和独立的 Foundation 网络层。Settings 仅保留视图和 Xcode Preview，不增加第六个 Tab。所有页面只显示标题和空状态文案，尚未接入网络层、业务功能或持久化存储，没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -11,20 +11,20 @@ App/                         App 入口、Tab 定义、根 TabView 和胶囊导�
 Core/
   Config.swift               API 地址占位常量
   DesignSystem/              Tokens、Dynamic Type 字体修饰器、通用空页
-  Networking/                网络层说明占位
+  Networking/                JSON / SSE 客户端、错误模型、token 协议与内存实现
   Storage/                   存储层说明占位
 Features/
   Home/ Study/ Lessons/      首页、学习、课文空页
   Chat/ Dictionary/ Settings/ 对话、词典、设置空页
 Resources/Assets.xcassets/    七组明暗颜色与占位 AppIcon
-Tests/                       一个 XCTest 单元测试入口
+Tests/                       导航测试、URLProtocol mock、JSON / SSE 单元测试
 Scripts/                     资源生成与 Linux 静态校验工具
 project.yml                  XcodeGen 配置、Info.plist 属性及共享 Scheme
 ```
 
 ## 在 Mac 上生成和运行
 
-需要 macOS、Xcode 14+（含 iOS 16+ SDK）、XcodeGen 2.38.0+。推荐使用当前稳定版 Xcode。
+需要 macOS、Xcode 14.3+（含 iOS 16+ SDK，支持 XCTest 异步 expectation）、XcodeGen 2.38.0+。推荐使用当前稳定版 Xcode。
 
 ```sh
 brew install xcodegen
@@ -34,7 +34,7 @@ open EnglishLearning.xcodeproj
 
 选择 `EnglishLearning` Scheme 和已安装的 iPhone 模拟器，然后运行。生成过程会写出 `Resources/Info.plist`，其显示名、竖屏设置、Scene 和启动背景都来自 `project.yml`，请直接修改 YAML。真机运行需要在本地指定自己的 Development Team，仓库没有绑定签名团队。
 
-运行唯一的单元测试：
+运行全部单元测试（包括网络层的 URLProtocol mock 测试，不访问真实 API）：
 
 ```sh
 # 先列出当前机器实际安装的模拟器，用输出中的 iPhone ID 替换下一条命令的占位符。
@@ -46,7 +46,7 @@ xcodebuild test \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-测试检查五个 Tab 的顺序和 ID 唯一性。上述生成、编译、测试命令需要在 Mac 上执行，当前 Linux 环境未执行它们。
+测试检查五个 Tab 的顺序和 ID 唯一性，并覆盖 JSON 成功解码、401/500、请求编码、鉴权、错误分类、SSE 多事件和半行拼接、续传参数、取消连接及不自动重试/重连。上述生成、编译、测试命令需要在 Mac 上执行，当前 Linux 环境未执行它们。
 
 ## 设计来源与数值
 
@@ -114,4 +114,6 @@ python3 -I Scripts/generate_assets.py Resources/Assets.xcassets
 
 该命令会覆盖生成的颜色集和占位图标；替换为正式图标后请勿再次运行。修改主题时同步调整脚本中的 `PALETTE` 和 `Tokens.swift` 的来源注释。
 
-API 地址集中在 `Config.apiBaseURL`，目前为 `https://api.example.invalid`。`.invalid` 是保留的无效域名，当前没有任何代码向它发请求。仓库不保存密钥、token、签名证书或个人配置。
+API 地址集中在 `Config.apiBaseURL`，目前为 `https://api.example.invalid`。`.invalid` 是保留的无效域名，网络客户端默认读取该配置；当前页面未调用客户端，因此启动 App 不会发出网络请求。仓库不保存密钥、token、签名证书或个人配置。
+
+网络层的调用示例、错误体约定、SSE 续传/取消规则和测试范围见 [Core/Networking/README.md](Core/Networking/README.md)。两个客户端均只发起一次请求，不自动重试 GET 或重连 SSE；是否再次请求由调用方决定。
