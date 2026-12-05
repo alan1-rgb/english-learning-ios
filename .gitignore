@@ -1,0 +1,21 @@
+# XcodeGen 生成的工程可以从 project.yml 重建，避免把机器差异提交到仓库。
+*.xcodeproj/
+*.xcworkspace/
+Resources/Info.plist
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# 本地校验工具和临时输出不属于 App 源码。
+.venv/
+.validation/
+__pycache__/
+
+# 配置占位只保存公共信息；真实凭据不应进入版本控制。
+.env
+.env.*
+*.p12
+*.mobileprovision
+AuthKey_*.p8
