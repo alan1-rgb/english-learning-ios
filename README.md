@@ -19,7 +19,8 @@ Features/
   Chat/ Dictionary/ Settings/ 对话、词典、设置与登出入口
 Resources/Assets.xcassets/    七组明暗颜色与占位 AppIcon
 Tests/                       导航、网络、Keychain、认证状态与通知链路测试
-Scripts/                     资源生成与 Linux 静态校验工具
+Scripts/                     资源生成、静态校验、未签名打包与 SideStore source 工具
+.github/workflows/ios-ipa.yml  macOS 未签名 IPA 构建与 tag Release 发布
 project.yml                  XcodeGen 配置、Info.plist 属性及共享 Scheme
 ```
 
@@ -49,7 +50,96 @@ xcodebuild test \
 
 测试检查五个 Tab 的顺序和 ID 唯一性，并覆盖 JSON 成功解码、401/500、请求编码、鉴权、错误分类、SSE 多事件和半行拼接、续传参数、取消连接及不自动重试/重连。新增认证测试覆盖真实 Keychain 存取/更新/删除、可访问级别、登录成功/失败/取消、防重复提交、启动恢复、持久化失败、登出 204/离线/错误、401 通知和旧凭据保护。所有网络测试使用 URLProtocol mock，不访问部署环境。
 
-**本机为 Linux，缺少 Swift、Xcode、XcodeGen 和 iOS SDK，未执行工程生成、Swift 编译、XCTest 或模拟器验证。上述测试源码须交由后续 macOS CI 或开发机执行。当前仓库尚未配置 GitHub Actions workflow，创建 PR 本身不会自动产生编译结果。**
+**当前开发环境为 Linux，未执行工程生成、Swift 编译、XCTest 或模拟器验证。仓库现提供手动 / tag 触发的未签名 IPA workflow，但不监听 PR，也不运行 Swift XCTest；创建 PR 本身不会自动产生编译结果。上述 XCTest 仍需在 macOS 开发机执行。**
+
+## GitHub Actions 未签名 IPA 分发
+
+### 构建与发布规则
+
+工作流：[`.github/workflows/ios-ipa.yml`](.github/workflows/ios-ipa.yml)。使用 `macos-15` runner 自带的默认 Xcode，在日志中记录 Xcode / XcodeGen 版本，安装 XcodeGen 后从 `project.yml` 生成工程。
+
+- **手动构建**：文件先合入默认分支 `main`，再进入 GitHub → Actions →「未签名 IPA 与 SideStore 分发」→ Run workflow，选择需要构建的分支。分支构建使用 `project.yml` 的 `MARKETING_VERSION`；手动选择 tag 时使用 tag 中的版本。两者都只上传 `unsigned-ipa` artifact，不发布 Release、不生成 source。
+- **tag 发布**：推送 `v*` tag 会触发工作流；实际接受的格式是 `vX.Y.Z`，例如 `v0.1.0`。不接受 `v1`、前导零或 `v1.0.0-beta`。tag 必须指向已经包含 workflow 和脚本的提交。tag 数字部分覆盖 `MARKETING_VERSION`，`CURRENT_PROJECT_VERSION` 使用 Actions run number；IPA 内部版本和 source 版本因此保持一致。
+- **未签名归档**：使用 `xcodebuild archive`、`generic/platform=iOS` 和 `CODE_SIGNING_ALLOWED=NO`，同时清空签名身份与团队。不使用要求签名配置的 `-exportArchive`，而是把 archive 内的 `.app` 放入 `Payload/`，用 macOS `ditto` 保留执行权限并生成 `unsigned.ipa`。
+- **产物**：所有成功构建都上传 artifact，保留 14 天。tag 构建额外生成 `apps.json` 与 `icon.png`，随后在独立发布 job 中将三者附到 GitHub Release。Release 资产不受 artifact 的 14 天保留期限制。
+- **权限与凭据**：构建 job 仅有 `contents: read`，发布 job 才有 `contents: write`。发布只使用 GitHub 自动注入的短期 `GITHUB_TOKEN`，不需要任何自定义 Secret；CI 不配置 Apple ID、证书、私钥或 provisioning profile。真正的设备签名由用户在 SideStore 中完成。
+- **已有版本保护**：如果对应 tag 已有 Release，发布 job 会失败，不覆盖现有资产。请先检查失败原因和已有 Release / 草稿；不要为了重跑而随意移动 tag 或覆盖已公开的 IPA，通常应修复后发布新版本。
+
+维护者确认手动构建可用后，可以发布版本（以下只是操作示例，本会话不会创建或推送 tag）：
+
+```sh
+# 先确保 main 已包含分发 workflow，再为确认要发布的提交创建版本 tag。
+git switch main
+git pull --ff-only
+git tag -a v0.1.0 -m '发布英语学习 iOS 0.1.0'
+git push origin v0.1.0
+```
+
+### SideStore source 地址
+
+选择 **将 source 作为 GitHub Release 资产发布**，不维护 `gh-pages` 分支。首次成功发布公开、非草稿、非预发布的 Release 后，向 SideStore 添加这个固定地址：
+
+```text
+https://github.com/alan1-rgb/english-learning-ios/releases/latest/download/apps.json
+```
+
+`apps.json` 的应用名称、`bundleIdentifier`（即 Bundle ID）、营销版本、build number、最低 iOS 版本来自 **IPA 内的 `Info.plist`**，`size` 为实际 IPA 字节数。版本下载地址和图标地址固定到对应 tag，例如：
+
+```text
+https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/unsigned.ipa
+https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.png
+```
+
+固定 source 地址随 GitHub 的 Latest Release 更新，但每份 JSON 内的 IPA URL 不使用 `latest`，避免查询 source 与下载 IPA 之间出现跨版本混用。每份 source 只列出该 Release 的一个版本；旧版本仍可从对应 Release 页面手动下载。若仓库还有其他类型的 Release，应确保标记为 Latest 的 Release 同样包含这三份资产。
+
+**尚未发布首个 Release、Release 仍为草稿、仓库转为私有，或 Latest Release 缺少资产时，该公开 source 地址不可用。** SideStore 不会继承浏览器中的 GitHub 登录状态，不要把 GitHub token 放进 source URL。Fork 后请将上面的固定地址替换为自己的 `owner/repo`；生成脚本会自动使用 workflow 所在仓库生成各资产 URL。
+
+## 使用 SideStore 安装与续签
+
+> `unsigned.ipa` 是未签名安装包，不能直接点击安装，也不是 App Store / TestFlight 分发包。安装需要自己的 Apple ID 和 SideStore 在设备端重新签名；它与应用内登录的英语学习账号无关。
+
+### 首次准备
+
+1. 使用 **iOS 16.0+ 的 iPhone**，按 [SideStore 官方安装文档](https://docs.sidestore.io/) 完成 SideStore 本体安装、设备配对文件和其要求的 VPN 配置。首次安装 / 配对通常需要 Mac 或 Windows 电脑；本仓库只提供应用 IPA，不提供 SideStore 本体或配对凭据。
+2. 按官方引导在 iPhone 设置中信任相应开发者，并在需要时开启「开发者模式」。不要下载或信任来源不明的企业证书。
+3. 建议使用**自己持有的备用 Apple ID（Apple Account）**，在 SideStore 中登录并完成 Apple 要求的验证。不要借用共享账号，也不要把密码、双重认证验证码、配对文件上传到本仓库、GitHub Actions 或 issue。
+
+### 方法一：添加 source
+
+1. 在 SideStore 的 Sources / 来源管理页面添加上述固定 `apps.json` 地址。不同 SideStore 版本的按钮位置可能不同，以当前客户端为准。
+2. 刷新来源，找到「英语学习」，查看版本后安装。SideStore 会下载对应 Release 的 `unsigned.ipa`，并用你配置的 Apple ID 签名。
+3. 以后刷新来源检查更新；安装新版本与为已安装版本续签是两件不同的事。
+
+### 方法二：手动导入 IPA
+
+1. 在 [GitHub Releases](https://github.com/alan1-rgb/english-learning-ios/releases) 下载 `unsigned.ipa` 到 iPhone 的「文件」App。
+2. 如果只是验证手动构建，登录 GitHub 后从对应 Actions run 下载 `unsigned-ipa` artifact ZIP，**先解压外层 artifact ZIP**，找到里面的 `unsigned.ipa`；不要解压 IPA 本身，也不要把 artifact ZIP 当成 IPA 导入。
+3. 在 SideStore 的 My Apps / 我的应用页面使用「+」或导入入口选择 `unsigned.ipa`，等待签名安装。若 source 添加失败，也可以使用此方法。
+
+### 7 天续签与常见限制
+
+- 普通免费 Apple ID 的开发签名**通常只有 7 天有效期**，从签名时起计算，而不是从 Release 发布时起计算。应在到期前打开 SideStore，按官方要求启用其 VPN、满足网络条件，在 My Apps 中执行 Refresh / Refresh All，并确认剩余有效期已更新。
+- 不要完全依赖后台自动刷新；系统后台限制、网络、VPN 或 Apple 登录验证都可能使刷新失败。签名过期后应用可能无法打开；若 SideStore 自身也过期，可能需要用电脑重新安装 SideStore，再按官方恢复流程处理。不要为排障先删除英语学习 App，以免丢失本地数据。
+- 免费账号通常有最多 **3 个活跃侧载 App** 的限制（SideStore 本体也占用名额），还可能遇到 App ID 注册配额。具体限制以 Apple 和 SideStore 当前提示为准；不要把配额错误误判为 IPA 构建失败。
+- 源码中的 Bundle ID 为 `com.englishlearning.app`，SideStore 在重新签名时可能调整应用标识或 Keychain 访问权限。尽量使用同一 Apple ID 和同一安装方式更新；更换签名身份或重装后可能需要重新登录英语学习账号。
+
+### 合入后的验收与本地校验
+
+本次交付**不等待、不触发 CI**。合入方需在 workflow 文件进入 `main` 后依次验证：
+
+1. 手动运行 workflow，确认 XcodeGen 生成、真机 Release 归档、未签名打包和 artifact 上传全部成功；解压 artifact，检查 IPA 的 `Payload/EnglishLearning.app`。
+2. 对包含此 workflow 的提交推送一个新的 `vX.Y.Z` tag，确认 Release 附带 `unsigned.ipa`、`apps.json`、`icon.png`；确认 source 的版本、Bundle ID、文件大小和下载 URL 与真实 IPA 一致。
+3. 在未登录 GitHub 的环境打开固定 source 和版本下载地址，再在 SideStore 上验证添加来源、手动导入、签名安装、启动和 Refresh。Linux 静态校验不能证明这些真机步骤成功。
+
+分发脚本的本地测试只依赖 Python 3 标准库：
+
+```sh
+python3 -I -m unittest discover -s Scripts -p 'test_distribution.py' -v
+bash -n Scripts/package_unsigned_ipa.sh
+git diff --check
+```
+
+测试覆盖二进制 / XML plist、版本和 URL 一致性、真实文件大小、非法 tag、模拟器产物、缺失字段、重复主 App、签名资料拒绝和 CLI 不覆盖已有文件。在 macOS 上额外执行使用合成 App 的 `ditto` 打包测试，检查 `Payload` 布局、执行权限、带空格路径和临时目录清理；Linux 会明确跳过该项。**这些测试不编译 Swift，不替代真实 archive、XCTest 或 SideStore 验证。**
 
 ## 设计来源与数值
 
