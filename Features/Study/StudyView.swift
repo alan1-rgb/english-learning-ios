@@ -12,6 +12,15 @@ struct StudyView: View {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(spacing: Tokens.Spacing.xl) {
+                        // 从学习内容区进入口语任务，复用当前导航栈；不挤占已有工具栏或新增 Tab。
+                        NavigationLink {
+                            SpeakingTasksView(service: model.speakingTasksService)
+                        } label: {
+                            Label("口语任务", systemImage: "bubble.left.and.bubble.right")
+                                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("study.speakingTasks")
                         // 配对使用学习页现有的导航栈，不增加 Tab，也不清除当前闪卡或待确认的评分。
                         NavigationLink {
                             MatchingView(service: model.matchingService)
