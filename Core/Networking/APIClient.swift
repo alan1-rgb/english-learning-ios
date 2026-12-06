@@ -5,12 +5,19 @@ import Foundation
 struct APIClient {
     private let session: URLSession
     private let requestBuilder: APIRequestBuilder
+    // 注入通知中心可让测试独立观察 401，不干扰其他测试或真实 App 会话。
+    private let notificationCenter: NotificationCenter
+    private let sessionContext: SessionContext
 
     init(
         tokenStore: any TokenStore,
-        session: URLSession = .shared,
-        baseURL: URL? = Config.apiBaseURL
+        session: URLSession = APISession.shared,
+        baseURL: URL? = Config.apiBaseURL,
+        notificationCenter: NotificationCenter = .default,
+        sessionContext: SessionContext = .shared
     ) {
+        self.notificationCenter = notificationCenter
+        self.sessionContext = sessionContext
         self.session = session
         self.requestBuilder = APIRequestBuilder(baseURL: baseURL, tokenStore: tokenStore)
     }
@@ -43,30 +50,65 @@ struct APIClient {
         return try await perform(path: path, method: method, queryItems: queryItems, body: encodedBody)
     }
 
+    /// 登出接口可以返回空的 204；仍检查 HTTP 和业务错误，但不要求成功响应包含 JSON。
+    func sendIgnoringResponse(path: String, method: HTTPMethod) async throws {
+        _ = try await performData(path: path, method: method, queryItems: [], body: nil)
+    }
+
     private func perform<Response: Decodable>(
         path: String,
         method: HTTPMethod,
         queryItems: [URLQueryItem],
         body: Data?
     ) async throws -> Response {
-        let request = try await requestBuilder.makeRequest(
-            path: path, method: method, queryItems: queryItems, body: body
-        )
-        let data: Data
-        let response: URLResponse
-        do {
-            // 只调用一次 data(for:)；包括 GET 在内，失败后由调用方决定是否重新请求。
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw APIResponseValidator.transportError(error)
-        }
-        try APIResponseValidator.validate(response, data: data)
+        let data = try await performData(path: path, method: method, queryItems: queryItems, body: body)
         do {
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             return try decoder.decode(Response.self, from: data)
         } catch {
             throw APIError.decoding(error)
+        }
+    }
+
+    /// JSON 解码和忽略响应体的请求共用传输流程，保证通知、错误分类与单次请求规则一致。
+    private func performData(
+        path: String,
+        method: HTTPMethod,
+        queryItems: [URLQueryItem],
+        body: Data?
+    ) async throws -> Data {
+        // 在读取 token 前记录代次，期间即使退出并重新登录，响应仍归属原会话。
+        let sessionIdentifier = sessionContext.identifier
+        let request = try await requestBuilder.makeRequest(
+            path: path, method: method, queryItems: queryItems, body: body
+        )
+        do {
+            // bytes(for:) 在响应头到达时返回；不等整个响应体读完，断流或长响应也不会漏掉 401。
+            // 仍然只建立一次请求，收集完整响应体后才做普通 JSON 解码。
+            let (bytes, response) = try await session.bytes(for: request)
+            defer { bytes.task.cancel() }
+            AuthenticationEvents.reportIfUnauthorized(
+                response, request: request, sessionIdentifier: sessionIdentifier, center: notificationCenter
+            )
+            var data = Data()
+            do {
+                for try await byte in bytes {
+                    try Task.checkCancellation()
+                    data.append(byte)
+                }
+            } catch {
+                try Task.checkCancellation()
+                // 错误体读取中断时优先保留已知的非 2xx 状态，调用方仍能正确显示登录 401 文案。
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    try APIResponseValidator.validate(response, data: data)
+                }
+                throw error
+            }
+            try APIResponseValidator.validate(response, data: data)
+            return data
+        } catch {
+            throw APIResponseValidator.transportError(error)
         }
     }
 }

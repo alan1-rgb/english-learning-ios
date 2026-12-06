@@ -76,10 +76,14 @@ private struct CapsuleTabBar: View {
 
 // 在 macOS 的 Xcode 预览中可快速对照明暗两套资源；不要求运行网络服务。
 struct RootTabView_Previews: PreviewProvider {
-    static var previews: some View {
+    @MainActor static var previews: some View {
+        // 让设置页在预览中也能找到会话依赖；内存存储不影响真实登录凭据。
+        let store = InMemoryTokenStore()
+        let session = AuthSession(tokenStore: store, service: AuthService(client: APIClient(tokenStore: store)))
         Group {
             RootTabView().preferredColorScheme(.light)
             RootTabView().preferredColorScheme(.dark)
         }
+        .environmentObject(session)
     }
 }
