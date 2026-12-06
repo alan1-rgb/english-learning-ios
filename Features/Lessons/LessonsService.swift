@@ -29,6 +29,9 @@ struct LessonsService {
     /// 与课文共用绑定本次登录的客户端，换账号后旧朗读不能借用新 token。
     var ttsService: TTSService { TTSService(client: client) }
 
+    /// 听写子服务复用课文的鉴权和会话代次，不需要页面重新组装网络客户端。
+    var dictationService: DictationService { DictationService(client: client) }
+
     /// 跟读上传也绑定本次登录，防止退出账号后旧草稿使用另一个账号的 token。
     @MainActor
     var speakingService: LessonSpeakingService { LessonSpeakingService(client: client) }

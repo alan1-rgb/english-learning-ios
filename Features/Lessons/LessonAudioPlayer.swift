@@ -26,6 +26,9 @@ final class LessonAudioPlayer: ObservableObject {
     private var playAfterSeek = false
     private var preparationGeneration = UUID()
     private var requestedPositionMs = 0
+    // 听写只播放一句。把结束点交给 AVPlayerItem，避免等待 250ms 进度回调时多播下一句。
+    // nil 代表原有的整段播放；普通课文调用无需传入这个可选参数。
+    private var playbackEndMs: Int?
     private var ownsAudioSession = false
 
     init() {
@@ -113,12 +116,18 @@ final class LessonAudioPlayer: ObservableObject {
         releaseAudioSession()
     }
 
-    func seek(to milliseconds: Int, play: Bool, preparing: Bool = false) {
+    func seek(to milliseconds: Int, play: Bool, preparing: Bool = false, endMs: Int? = nil) {
+        // 准备阶段沿用用户最新选句的终点；普通 seek 则恢复整段播放，不能遗留听写边界。
+        if !preparing { playbackEndMs = endMs }
         if play { onWillPlay?() }
         requestedPositionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
         playAfterSeek = play
         guard isReady || preparing || isSeeking else { return }
         let target = min(requestedPositionMs, durationMs)
+        // AVFoundation 在这个时间停止解码播放；字幕终点超出文件长度时以文件结尾为准。
+        player.currentItem?.forwardPlaybackEndTime = playbackEndMs.map {
+            CMTime(value: Int64(min(max(target, $0), durationMs)), timescale: 1_000)
+        } ?? .invalid
         seekGeneration = UUID()
         let generation = seekGeneration
         isSeeking = true
@@ -158,6 +167,7 @@ final class LessonAudioPlayer: ObservableObject {
         fileURL = nil
         isReady = false
         errorMessage = nil
+        playbackEndMs = nil
         positionMs = 0
         durationMs = 0
     }
