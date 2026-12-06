@@ -5,6 +5,7 @@ struct ChatHistoryView: View {
     @StateObject private var model: ChatHistoryModel
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var session: AuthSession
+    @FocusState private var inputFocused: Bool
     private let service: ChatService
 
     init(model: ChatHistoryModel, service: ChatService) {
@@ -67,9 +68,15 @@ struct ChatHistoryView: View {
         .task { await model.activate() }
         .onDisappear { model.deactivate() }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { model.deactivate() }
-            else { Task { await model.activate() } }
+            // 权限弹窗本身会短暂 inactive；手指松开仍由触摸控件取消，不能把弹窗误当成离页。
+            if phase == .background || (phase == .inactive && model.voice.phase != .permission) { model.deactivate() }
+            else if phase == .active { Task { await model.activate() } }
         }
+        .onChange(of: model.voice.usesVoice) { usesVoice in inputFocused = !usesVoice }
+    }
+
+    private var capabilitiesUnavailable: Bool {
+        model.capabilities?.configured != true || model.capabilities?.transcriptionAvailable != true
     }
 
     private var composer: some View {
@@ -93,18 +100,39 @@ struct ChatHistoryView: View {
                 }
             }
             HStack(alignment: .bottom, spacing: Tokens.Spacing.sm) {
-                TextField("输入英文消息", text: $model.draft, axis: .vertical)
-                    .lineLimit(1...5)
-                    .padding(Tokens.Spacing.sm)
-                    .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
-                    .accessibilityIdentifier("chat.input")
-                Button { Task { await model.send() } } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
-                        .frame(minWidth: 44, minHeight: 44)
+                Button { model.voice.usesVoice.toggle() } label: {
+                    Image(systemName: model.voice.usesVoice ? "keyboard" : "mic.fill")
+                        .font(.title3).frame(minWidth: 44, minHeight: 44)
                 }
-                .disabled(!model.canSend)
-                .accessibilityLabel("发送消息")
-                .accessibilityIdentifier("chat.send")
+                .disabled(model.voice.isBusy || model.voice.file != nil)
+                .accessibilityLabel(model.voice.usesVoice ? "切换键盘输入" : "切换语音输入")
+                .accessibilityIdentifier("chat.inputMode")
+                if model.voice.usesVoice {
+                    ChatVoiceInputView(model: model.voice)
+                } else {
+                    TextField("输入英文消息", text: $model.draft, axis: .vertical)
+                        .focused($inputFocused)
+                        .lineLimit(1...5)
+                        .padding(Tokens.Spacing.sm)
+                        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
+                        .accessibilityIdentifier("chat.input")
+                    Button { Task { await model.send() } } label: {
+                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(!model.canSend)
+                    .accessibilityLabel("发送消息")
+                    .accessibilityIdentifier("chat.send")
+                }
+            }
+            if model.voice.usesVoice, capabilitiesUnavailable {
+                Text("语音输入暂不可用，请重新检查服务；仍可使用键盘输入。")
+                    .foregroundStyle(Tokens.Colors.textSecondary)
+                Button("检查语音服务") { Task { await model.refreshCapabilities() } }
+                    .disabled(model.isCheckingCapabilities)
+            }
+            if !model.voice.usesVoice, let message = model.voice.message {
+                Text(message).foregroundStyle(Tokens.Colors.textSecondary)
             }
             if model.draft.utf16.count > model.maxTextLength {
                 Text("消息过长，请缩短后发送（上限 \(model.maxTextLength) 字符，表情可能占多个字符）。")
@@ -195,6 +223,12 @@ private struct ChatTurnView: View {
                         DisclosureGroup(isExpanded: showsSuggestions) {
                             ChatSuggestionContent(suggestions: turn.suggestions)
                                 .padding(.top, Tokens.Spacing.xs)
+                            if turn.audioID != nil {
+                                // 服务端未提供具体提供商字段，只声明建议的 AI 属性，不猜测回落路径。
+                                Text("AI 根据语音及对话生成的建议，仅供参考。")
+                                    .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                                    .foregroundStyle(Tokens.Colors.textTertiary)
+                            }
                         } label: {
                             Text("表达建议")
                                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
@@ -233,6 +267,11 @@ private struct ChatUserBubble: View {
                     ChatHistoryAudioButton(audioId: audioId, model: model)
                 }
                 if !message.text.isEmpty {
+                    if message.audioId != nil {
+                        Text("语音转写")
+                            .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                            .foregroundStyle(Tokens.Colors.textSecondary)
+                    }
                     Text(message.text).textSelection(.enabled)
                 }
                 ChatBubbleTimestamp(value: message.createdAt)
