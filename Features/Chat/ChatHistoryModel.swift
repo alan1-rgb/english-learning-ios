@@ -17,6 +17,9 @@ final class ChatHistoryModel: ObservableObject {
     @Published private(set) var isCheckingCapabilities = false
     @Published private(set) var capabilityMessage: String?
     let reading: ChatReadingModel
+    let voice: ChatVoiceInputModel
+    private var voiceObservation: AnyCancellable?
+    private var voiceSendTask: Task<Void, Never>?
     private var readingObservation: AnyCancellable?
     private var streamTask: Task<Void, Never>?
     private var generation = UUID()
@@ -24,15 +27,20 @@ final class ChatHistoryModel: ObservableObject {
     private var sendBaseline: Set<String> = []
 
     var maxTextLength: Int { min(2_000, capabilities?.maxTextLength ?? 2_000) }
-    var canSend: Bool {
+    /// 语音转写完成交接回合时仍处于 processing，所以共享门控不包含 voice.isBusy。
+    private var canStartTurn: Bool {
         conversation != nil && !isLoading && !isSending && capabilities?.configured == true
             && !isCheckingCapabilities && (turns.isEmpty || turns.last?.status == .done)
+    }
+    var canRecordVoice: Bool { canStartTurn && capabilities?.transcriptionAvailable == true }
+    var canSend: Bool {
+        canStartTurn && !voice.isBusy && voice.file == nil
             && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && draft.utf16.count <= maxTextLength
     }
 
     func canRetry(_ turn: ChatTurnState) -> Bool {
-        !isLoading && !isSending && capabilities?.configured == true && !isCheckingCapabilities
+        !isLoading && !isSending && !voice.isBusy && capabilities?.configured == true && !isCheckingCapabilities
             && turn.id == turns.last?.id && (turn.status == .failed || turn.status == .pending)
     }
 
@@ -43,17 +51,32 @@ final class ChatHistoryModel: ObservableObject {
     private var audioTask: Task<Void, Never>?
     private var audioGeneration = UUID()
 
-    init(conversationId: String, service: ChatService, reading: ChatReadingModel? = nil) {
+    init(conversationId: String, service: ChatService, reading: ChatReadingModel? = nil,
+         voice: ChatVoiceInputModel? = nil) {
         self.conversationId = conversationId
         self.service = service
         self.reading = reading ?? ChatReadingModel(service: service.ttsService)
+        self.voice = voice ?? ChatVoiceInputModel(
+            recorder: LessonRecorder(directoryProvider: ChatRecordingFile.directory), service: service
+        )
         // 子对象通知转发给页面；播放器和朗读能力的变化都能立即更新对应按钮。
         audioObservation = audio.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         readingObservation = self.reading.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        voiceObservation = self.voice.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        self.voice.canBegin = { [weak self] in self?.canRecordVoice == true }
+        self.voice.onWillRecord = { [weak self] in self?.stopAudio(); self?.reading.stop() }
+        self.voice.onText = { [weak self] text in
+            guard let self = self else { return }
+            // 保留已有键盘草稿，追加识别结果；此回调绝不调用 send()。
+            self.draft = self.draft.isEmpty ? text : self.draft + "\n" + text
+        }
+        self.voice.onVoice = { [weak self] text, recording, result in
+            self?.enqueueVoice(text: text, recording: recording, result: result) == true
+        }
     }
 
     func load() async {
-        guard !isLoading, !isSending else { return }
+        guard !isLoading, !isSending, !voice.isBusy else { return }
         let request = generation
         isLoading = true
         errorMessage = nil
@@ -106,6 +129,27 @@ final class ChatHistoryModel: ObservableObject {
         await run(turn)
     }
 
+    /// 先同步接管文件和占用发送槽，再调度 SSE，防止转写回调与另一次点击同时新建回合。
+    /// 文件从输入面板移交给此回合，之后无论断线还是返回 failed 都由气泡提供原请求重试。
+    private func enqueueVoice(text: String, recording: ChatRecordingFile, result: ChatTranscription) -> Bool {
+        guard canStartTurn, let audioID = recording.audioID, !audioID.isEmpty,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.utf16.count <= maxTextLength else { return false }
+        let turn = ChatTurnState(text: text, key: UUID(), recording: recording, transcription: result)
+        sendBaseline = Set(conversation?.turns.map(\.id) ?? [])
+        turns.append(turn)
+        isSending = true
+        activeTurnID = turn.id
+        let request = generation
+        voiceSendTask = Task { [weak self] in
+            guard let self = self, self.generation == request, !Task.isCancelled else { return }
+            await self.run(turn)
+            // 离页取消后可能已启动新回合；旧任务不能清空新任务的句柄。
+            if !Task.isCancelled { self.voiceSendTask = nil }
+        }
+        return true
+    }
+
     func retry(id: String) async {
         guard let turn = turns.first(where: { $0.id == id }), canRetry(turn) else { return }
         await run(turn)
@@ -117,6 +161,7 @@ final class ChatHistoryModel: ObservableObject {
     }
 
     func toggleReading(id: String, lookAhead: Bool) {
+        guard !voice.isBusy else { return }
         if reading.turnID == id, reading.isReading { reading.stop(); return }
         guard let turn = turns.first(where: { $0.id == id }),
               turn.status == .done || (isSending && activeTurnID == id) else { return }
@@ -162,7 +207,7 @@ final class ChatHistoryModel: ObservableObject {
         do {
             let stream: AsyncStream<Result<SSEEvent, APIError>>
             if let key = turn.idempotencyKey {
-                stream = try service.sendTurn(conversationID: conversationId, text: turn.input, key: key)
+                stream = try service.sendTurn(conversationID: conversationId, text: turn.input, key: key, audioID: turn.localAudioID)
             } else if let id = turn.serverID {
                 stream = try service.retryTurn(conversationID: conversationId, turnID: id)
             } else { throw APIError.invalidResponse }
@@ -200,7 +245,7 @@ final class ChatHistoryModel: ObservableObject {
                     } else {
                         authoritative = detail.turns.first {
                             !sendBaseline.contains($0.id) && $0.userText == turn.input
-                                && $0.audioId == nil && $0.images.isEmpty && $0.replyLanguage == "english"
+                                && $0.audioId == turn.localAudioID && $0.images.isEmpty && $0.replyLanguage == "english"
                         }
                     }
                     guard let authoritative = authoritative else { throw APIError.invalidResponse }
@@ -212,7 +257,8 @@ final class ChatHistoryModel: ObservableObject {
                         } else { reading.stop() }
                     }
                     restore(detail, confirmsSend: true, confirmedTurnID: authoritative.id)
-                    if authoritative.status == .completed, draft == turn.input { draft = "" }
+                    // 语音发送与键盘草稿独立，即使碰巧同文也不能清空尚未发送的草稿。
+                    if authoritative.status == .completed, turn.audioID == nil, draft == turn.input { draft = "" }
                     activeTurnID = nil
                     // 正式结果已经落库，无需继续等连接 EOF；之后的断线不能把完成态改回失败。
                     return
@@ -254,7 +300,7 @@ final class ChatHistoryModel: ObservableObject {
                 var pending = pending
                 pending.hidesUserMessage = detail.turns.contains {
                     !sendBaseline.contains($0.id) && $0.userText == pending.input
-                        && $0.audioId == nil && $0.images.isEmpty && $0.replyLanguage == "english"
+                        && $0.audioId == pending.localAudioID && $0.images.isEmpty && $0.replyLanguage == "english"
                 }
                 return pending
             }
@@ -264,6 +310,9 @@ final class ChatHistoryModel: ObservableObject {
 
     func deactivate() {
         generation = UUID()
+        voice.suspend()
+        voiceSendTask?.cancel()
+        voiceSendTask = nil
         streamTask?.cancel()
         streamTask = nil
         if let id = activeTurnID, let index = turns.firstIndex(where: { $0.id == id }) {
@@ -279,6 +328,7 @@ final class ChatHistoryModel: ObservableObject {
     }
 
     func toggleAudio(id: String) {
+        guard !voice.isBusy else { return }
         reading.stop()
         if selectedAudioId == id, isLoadingAudio { return }
         if selectedAudioId == id, audio.isReady {
@@ -327,6 +377,7 @@ final class ChatHistoryModel: ObservableObject {
     }
 
     deinit {
+        voiceSendTask?.cancel()
         audioTask?.cancel()
         streamTask?.cancel()
     }

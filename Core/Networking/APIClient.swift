@@ -100,11 +100,14 @@ struct APIClient {
     /// multipart 的边界和正文由业务服务生成；传输仍复用鉴权、401 通知与会话隔离。
     /// 转写可能等待提供商返回，调用方可显式放宽超时，但不会隐式重试 POST。
     func sendMultipart<Response: Decodable>(
-        path: String, body: Data, boundary: String, idempotencyKey: UUID
+        path: String, body: Data, boundary: String, idempotencyKey: UUID? = nil,
+        queryItems: [URLQueryItem] = [], timeout: TimeInterval = 30
     ) async throws -> Response {
         let data = try await performData(
-            path: path, method: .post, queryItems: [], body: body,
-            idempotencyKey: idempotencyKey, contentType: "multipart/form-data; boundary=\(boundary)"
+            // 聊天转写用 mode=text 选择 ASR，且没有上传幂等承诺；课文调用仍传原来的键。
+            path: path, method: .post, queryItems: queryItems, body: body,
+            idempotencyKey: idempotencyKey, contentType: "multipart/form-data; boundary=\(boundary)",
+            timeout: timeout
         )
         do { return try JSONDecoder().decode(Response.self, from: data) }
         catch { throw APIError.decoding(error) }

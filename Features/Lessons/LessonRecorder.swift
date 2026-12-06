@@ -9,11 +9,18 @@ protocol LessonRecordingDevice: AnyObject {
     var onUpdate: ((TimeInterval, Float) -> Void)? { get set }
     var onPlaybackFinished: (() -> Void)? { get set }
     var onFailure: ((String) -> Void)? { get set }
+    /// 直接读取设备当前时长，用于松手时判断 1 秒边界；可选值兼容没有计时硬件的测试替身。
+    var currentDuration: TimeInterval? { get }
     func requestPermission() async -> Bool
     func start() throws -> URL
     func stop() throws
     func play(url: URL) throws
     func stopPlayback()
+}
+
+extension LessonRecordingDevice {
+    // 旧录音替身可以继续只提供 onUpdate；真实设备必须覆写为硬件读数。
+    var currentDuration: TimeInterval? { nil }
 }
 
 /// 只处理本机录音和回放，不负责上传、文件删除或页面的生命周期。
@@ -38,6 +45,16 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
     private var interruptionObserver: NSObjectProtocol?
     private var sessionGeneration: UUID?
     private var ownsAudioSession = false
+    private var stoppedDuration: TimeInterval?
+    private let directoryProvider: (() throws -> URL)?
+
+    /// 聊天可注入自己独占的目录，默认课文路径保持原样；设备仍只负责创建本轮文件。
+    init(directoryProvider: (() throws -> URL)? = nil) {
+        self.directoryProvider = directoryProvider
+        super.init()
+    }
+
+    var currentDuration: TimeInterval? { recorder?.currentTime ?? stoppedDuration }
 
     private struct Failure: LocalizedError {
         let message: String
@@ -101,6 +118,7 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
             ]
             let device = try AVAudioRecorder(url: url, settings: settings)
             recorder = device
+            stoppedDuration = nil
             recordingURL = url
             device.delegate = self
             device.isMeteringEnabled = true
@@ -110,9 +128,12 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
             startMeterUpdates()
             return url
         } catch {
-            // 启动失败也必须停止硬件并释放会话；可能已经生成的文件仍保留在磁盘上。
+            // 启动失败时 URL 尚未返回给调用方，没有模型能够接管或清理这个文件。
+            // 先停止硬件，再仅删除本次失败创建的文件；已成功录制的旧草稿不受影响。
             finishRecordingHardware()
             releaseAudioSession()
+            try? FileManager.default.removeItem(at: url)
+            if recordingURL == url { recordingURL = nil }
             throw error
         }
     }
@@ -170,11 +191,16 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
     }
 
     private func makeRecordingURL() throws -> URL {
-        let support = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true
-        )
-        var directory = support.appendingPathComponent("LessonRecordings", isDirectory: true)
+        var directory: URL
+        if let provider = directoryProvider {
+            directory = try provider()
+        } else {
+            let support = try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: true
+            )
+            directory = support.appendingPathComponent("LessonRecordings", isDirectory: true)
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // Application Support 不会像临时目录那样被系统随意清理。排除备份作用于整个子目录，
         // 其下后续生成的录音也不进入 iCloud / 设备备份；设置失败时不继续创建录音。
@@ -240,6 +266,8 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
         meterTimer = nil
         recordingGeneration = nil
         let device = recorder
+        // stop 后 AVAudioRecorder.currentTime 可能归零，因此在停止硬件前保存最终时长。
+        if let device = device { stoppedDuration = device.currentTime }
         recorder = nil
         device?.delegate = nil
         device?.stop()
