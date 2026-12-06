@@ -82,6 +82,17 @@ struct StudyView: View {
             .background(Tokens.Colors.background)
             .navigationTitle("学习")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    // 从学习页推入生词本，返回时保留当前卡片与尚未确认的评分。
+                    NavigationLink {
+                        WordbookView(service: model.wordbookService)
+                    } label: {
+                        Label("生词本", systemImage: "books.vertical")
+                    }
+                    .accessibilityIdentifier("study.wordbook")
+                }
+            }
             .task(id: model.scope) { await model.loadIfNeeded() }
             .sheet(isPresented: $showingPreviousCard) {
                 if let card = model.lastCompletedCard {
