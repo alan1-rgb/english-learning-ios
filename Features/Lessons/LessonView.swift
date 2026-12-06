@@ -7,9 +7,12 @@ struct LessonView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let courseTitle: String
+    // 将已有的会话服务传给听写入口，避免额外创建未绑定登录会话的客户端。
+    private let service: LessonsService
 
     init(lessonId: String, courseTitle: String, service: LessonsService) {
         self.courseTitle = courseTitle
+        self.service = service
         _model = StateObject(wrappedValue: LessonModel(lessonId: lessonId, service: service))
     }
 
@@ -26,6 +29,9 @@ struct LessonView: View {
                                 .foregroundStyle(Tokens.Colors.textSecondary)
                         }
                         .padding(.bottom, Tokens.Spacing.xs)
+                        // 使用已加载的正文和版本进入听写；版本改变时重建状态，不能沿用旧版题目。
+                        DictationEntryView(lesson: lesson, service: service)
+                            .id("\(lesson.id)-\(lesson.version)")
                         if lesson.sentences.isEmpty {
                             Text("暂无课文内容。")
                         }

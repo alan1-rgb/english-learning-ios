@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、生词本与词书管理、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、跨设备会话同步、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典支持防抖查词、完整词条、词形变化、英美真人发音及 TTS 回落。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、生词本与词书管理、课程与课文目录、逐句阅读与音频播放、逐句听写与服务端判分、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、跨设备会话同步、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典支持防抖查词、完整词条、词形变化、英美真人发音及 TTS 回落。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -332,6 +332,25 @@ Web 参考为 `frontend/src/views/StudyView.vue` 与 `frontend/src/shared/stores
 新增 `Tests/SpellingModelTests.swift` 的 22 个 XCTest 使用 `StudyMockServer → URLProtocol → APIClient → StudyService` 的实际请求链路。覆盖模式/范围/刷新状态、释义清理、首次判定、纠错隔离、三档正确路径和首错 Again 路径、请求正文及幂等键、重复点击、取消与失败重试、业务拒绝恢复、旧会话和队列耗尽。它们与现有闪卡测试共用夹具，不访问真实 API。
 
 本阶段在 Linux 完成工程/资源静态校验及 tree-sitter Swift 语法解析，解析器只安装在被忽略的本地 `.venv`，不进入 App 或工程依赖。**未执行 Swift 类型检查、XCTest、模拟器或 archive；语法解析通过不能证明 iOS 编译通过。** 合入方需按前文运行 `xcodebuild test`，并在合入后手动触发现有 workflow 验证 Release archive。人工验收还应覆盖：小屏键盘避让、大字体/深色外观、检查前不泄题、纠错后首次仍记 Again、提交连点、断网重试、模式切换保留进度、只读上一词和队列完成态。
+
+## 逐句听写（Features/Dictation）
+
+从课文页顶部的「逐句听写」进入，复用已加载的 `LessonDetail` 和 `version`。入口展示全账号首答次数、首答正确次数和重试次数；进入听写页后按句号选择题目，成功提交前不显示正文、译文或历史答案。界面句号从 1 开始，提交保留正文数组的 0-based 索引，不因时间轴缺失而重排。
+
+- **单句音频**：复用 `LessonsService` 的媒体查询、鉴权下载与临时文件管理，复用 `LessonAudioPlayer` 播放 `[startMs, endMs)`。播放器通过 `AVPlayerItem.forwardPlaybackEndTime` 在句尾停止，不靠进度轮询停播；重播从句首重新定位。字幕缺失、非法或起点超出文件长度时禁用单句播放并说明原因，终点超出时裁剪至文件结尾。确认媒体接口返回空值才使用现有 `TTSReadingModel` / `TTSPlaybackQueue`，一次只提交当前完整句子，不预读下一题。媒体查询或下载失败不能当成无音频回退 TTS。
+- **提交契约**：`POST /api/v1/lessons/{id}/dictation-attempts` 仅发送 camelCase 的 `{contentVersion, sentenceIndex, answer}`；版本 1–100、索引 0–199，非空白答案最多 1000 个 UTF-16 单元。答案原样上传，不 trim 或本地规范化。每轮作答生成 UUID `Idempotency-Key`，符合 `[A-Za-z0-9_-]{1,64}`。
+- **幂等恢复**：提交期间锁输入、换句与重播，模型同时防重复调用。网络异常、取消、5xx、408、429、成功正文损坏或返回目标不匹配时保留原答案、版本、索引和 UUID，只能「重试提交原答案」。`409 IDEMPOTENCY_CONFLICT` 清空本轮并提示重新输入，下次提交换新 key；其他明确 4xx 保留草稿供修正。成功后必须点「开始重试练习」或换句才能再交，不将请求重发计为新的练习。
+- **判分与差异**：`correct / firstAttempt / expectedText / diff` 全部采用服务器结果，不使用本地跟读比较器判分。按原顺序展示 `MATCH / REPLACE / MISSING / EXTRA` 及其 `expected / actual`，一致项也保留；差异有明确文字标签，不能只靠颜色理解。未知类型保留原类型和两侧词语。
+- **历史与汇总**：`GET /api/v1/lessons/{id}/dictation-attempts` 按服务端顺序显示最近 100 条跨版本记录的句号、版本、对错、首答／重试和时间。`GET /api/v1/me/listening/summary` 展示全账号 `firstAttempts / firstCorrect / retries`，不从当前课文历史推算。两个 GET 分别处理错误，可显式刷新；提交成功后重新读取，刷新失败不撤销已保存的结果。首答按用户＋课文＋版本＋句子确定，客户端不因历史缺项自行判断首答。
+- **生命周期与边界**：换句、提交、离页、切 Tab 或应用失活时停止声音，恢复前台不自动播放；离页释放临时音频并拒绝旧加载回调。服务绑定本次登录代次。待确认提交仅保存在入口模型内存中，返回同一课文入口仍可继续；离开课文并释放模型、退出登录或终止 App 后不保证保留，不新增离线队列或后台任务。
+
+契约只读核对 `backend/.../listening/` 与 `frontend/src/components/LessonListening.vue`：请求、幂等恢复、判分、历史和统计以这些源码为准。指定 Web 组件没有直接调用 TTS；无媒体单句朗读按本任务要求复用 iOS 2.4 实现，不声称已从该 Web 文件验证 TTS 回退行为。
+
+新增 `Tests/DictationServiceTests.swift`、`DictationModelTests.swift`、`DictationDiffTests.swift`、`DictationPlaybackTests.swift` 共 26 个 XCTest，以及独立网络夹具 `DictationTestSupport.swift`。覆盖真实 APIClient 请求参数与鉴权、UUID 格式与新轮次唯一性、原请求重发、409 分流、重复点击与取消、长度边界、服务端 diff 展示数据、跨版本历史／全局汇总解析、刷新失败保留结果、会话切换、单句 TTS、媒体失败不回退、离页停止与时间轴裁剪。
+
+本次 Linux 校验为变更 Swift 文件的 tree-sitter 语法解析、工程目录包含与测试 scheme 检查，以及 `git diff --check`。**当前环境无 Swift/Xcode，未执行类型检查、XCTest 或 archive；语法解析不能代替 iOS 编译。** 新文件由已有 `Features` / `Tests` 目录规则自动包含，不修改 `RootTabView`、`Core`、`project.yml` 或 workflow。合入方需合入后手动运行现有「未签名 IPA 与 SideStore 分发」workflow，确认 XCTest 真正执行且失败数为零，并确认 Release archive 成功；检查 `XCTest.xcresult` 和测试计数，不能仅凭编译测试 target 判定验收通过。
+
+人工验收覆盖：带字幕媒体句尾停止与重播、无媒体 TTS、媒体查询／下载失败重试、缺时间轴与越界字幕、提交前不泄题、正确／错误及四类 diff、同句再练习保持服务端首答口径、断网重试与 409、历史与统计刷新、快速进出页面和后台暂停，以及小屏键盘、大字体、深色外观和 VoiceOver。
 
 ## 课程、课文与音频（Features/Lessons）
 
