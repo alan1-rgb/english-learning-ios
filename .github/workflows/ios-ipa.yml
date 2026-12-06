@@ -1,0 +1,132 @@
+name: 未签名 IPA 与 SideStore 分发
+
+# workflow_dispatch 只有在此文件进入默认分支后才会出现在 Actions 的手动运行入口。
+# 不监听 pull_request：PR 阶段只做本地校验，合入后由维护者手动验证真实 iOS 构建。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+# 构建只读代码；只有下方发布 job 才获得写 Release 所需的权限。
+permissions:
+  contents: read
+
+# 同一个 ref 的发布串行执行，不取消正在上传资产的任务，避免留下不完整的 Release。
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 归档并打包未签名 IPA
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 检查发布版本
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # Apple 的营销版本使用数字形式；v* 负责触发，此处再拒绝 v1、v1.0.0-beta 等格式。
+          # ref 通过环境变量传入，不把外部输入直接拼接成 shell 代码。
+          if [[ "$REF_TYPE" == "tag" && ! "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            printf '%s\n' '发布 tag 必须为 v主版本.次版本.修订版本，例如 v0.1.0。' >&2
+            exit 1
+          fi
+
+      - name: 测试分发脚本
+        run: python3 -I -m unittest discover -s Scripts -p 'test_distribution.py' -v
+
+      - name: 安装 XcodeGen 并生成工程
+        run: |
+          # project.yml 是唯一工程配置来源，不需要把 .xcodeproj 提交到仓库。
+          brew install xcodegen
+          xcodebuild -version
+          xcodegen --version
+          xcodegen generate --spec project.yml
+
+      - name: 归档 iPhone 真机 App（不签名）
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # tag 构建用 tag 的数字部分覆盖营销版本；手动分支构建沿用 project.yml。
+          # build number 使用 Actions 的运行编号，重新执行同一次 run 时保持不变。
+          version_settings=()
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            version_settings+=("MARKETING_VERSION=${REF_NAME#v}")
+          fi
+          xcodebuild archive \
+            -project EnglishLearning.xcodeproj \
+            -scheme EnglishLearning \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/EnglishLearning.xcarchive" \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= \
+            "CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER" \
+            "${version_settings[@]}"
+
+      - name: 打包 Payload 与 IPA
+        run: bash Scripts/package_unsigned_ipa.sh build/EnglishLearning.xcarchive build/dist
+
+      - name: 生成 SideStore source 和图标
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          # source 只为真正发布的 tag 生成，避免手动构建产物引用尚不存在的 Release。
+          cp Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png build/dist/icon.png
+          python3 -I Scripts/generate_sidestore_source.py \
+            --ipa build/dist/unsigned.ipa \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" \
+            --output build/dist/apps.json
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ipa
+          path: build/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: 发布 GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: 下载本次构建的资产
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-ipa
+          path: dist
+
+      - name: 创建 Release 并附带全部资产
+        env:
+          # 这是 GitHub 自动提供的短期仓库令牌，不是 Apple 凭据；无需配置任何自定义 Secret。
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          # --verify-tag 禁止 CLI 意外创建新 tag；已有 Release 会报错，不静默覆盖已发布版本。
+          # 不强行标记 latest，让 GitHub 按版本选择最新版本，避免补发旧 tag 导致 source 回退。
+          gh release create "$RELEASE_TAG" \
+            --verify-tag \
+            --title "英语学习 $RELEASE_TAG" \
+            --generate-notes \
+            --notes '未签名 IPA，需通过 SideStore 使用自己的 Apple ID 在设备端签名。安装和 7 天续签说明见仓库 README。apps.json 为本版本的 SideStore source。' \
+            dist/unsigned.ipa dist/apps.json dist/icon.png
