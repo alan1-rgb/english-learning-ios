@@ -175,6 +175,66 @@ final class TTSReadingPreferencesTests: XCTestCase {
         XCTAssertFalse(restored.lookAhead)
     }
 
+    func testPronunciationAccentSharesAccountLifecycleAndPreservesLookAhead() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://dictionary.example.invalid"
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        XCTAssertEqual(preferences.pronunciationAccent, .us)
+        preferences.activate(username: "alice", token: "alice-token")
+        preferences.lookAhead = true
+        preferences.pronunciationAccent = .uk
+        preferences.activate(username: "bob", token: "bob-token")
+        XCTAssertEqual(preferences.pronunciationAccent, .us)
+        XCTAssertFalse(preferences.lookAhead)
+        preferences.activate(username: "alice", token: "new-token")
+        XCTAssertEqual(preferences.pronunciationAccent, .uk)
+        XCTAssertTrue(preferences.lookAhead)
+        let restarted = TTSReadingPreferences(defaults: defaults, origin: origin)
+        restarted.restore(token: "new-token")
+        XCTAssertEqual(restarted.pronunciationAccent, .uk)
+        restarted.reset()
+        XCTAssertEqual(restarted.pronunciationAccent, .us)
+        restarted.activate(username: "alice", token: "third-token")
+        XCTAssertEqual(restarted.pronunciationAccent, .uk, "退出后重新登录应保留账号口音")
+    }
+
+    func testOldPreferenceJSONAndUnknownAccentKeepExistingLookAhead() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://dictionary.example.invalid"
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        preferences.activate(username: "alice", token: "token")
+        preferences.lookAhead = true
+        let key = try storedKey(prefix: "english-learning:reading-preferences:", defaults: defaults)
+        // 旧版本没有口音字段；将来出现未知口音也不能导致现有 Bool 偏好丢失。
+        for json in [#"{"lookAhead":true}"#, #"{"lookAhead":true,"pronunciationAccent":"future"}"#] {
+            defaults.set(Data(json.utf8), forKey: key)
+            let restored = TTSReadingPreferences(defaults: defaults, origin: origin)
+            restored.restore(token: "token")
+            XCTAssertTrue(restored.lookAhead)
+            XCTAssertEqual(restored.pronunciationAccent, .us)
+            restored.pronunciationAccent = .uk
+            let again = TTSReadingPreferences(defaults: defaults, origin: origin)
+            again.restore(token: "token")
+            XCTAssertTrue(again.lookAhead)
+            XCTAssertEqual(again.pronunciationAccent, .uk)
+        }
+    }
+
+    func testAccentCannotLeakAcrossOriginsOrMismatchedTokens() throws {
+        let defaults = try isolatedDefaults()
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        preferences.activate(username: "alice", token: "token")
+        preferences.pronunciationAccent = .uk
+        preferences.restore(token: "mismatch")
+        XCTAssertEqual(preferences.pronunciationAccent, .us)
+        preferences.pronunciationAccent = .us
+        preferences.activate(username: "alice", token: "token")
+        XCTAssertEqual(preferences.pronunciationAccent, .uk)
+        let other = TTSReadingPreferences(defaults: defaults, origin: "https://two.example.invalid")
+        other.activate(username: "alice", token: "token")
+        XCTAssertEqual(other.pronunciationAccent, .us)
+    }
+
     /// 每个测试只使用自己的随机 suite；结束后清除该 suite，不接触 standard 或真实账号配置。
     private func isolatedDefaults() throws -> UserDefaults {
         let name = "TTSReadingPreferencesTests.\(UUID().uuidString)"

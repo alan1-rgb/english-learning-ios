@@ -10,6 +10,8 @@ struct RootTabView: View {
     @State private var lessonsService: LessonsService
     // 聊天服务同样属于本次登录；旧页面不能在换账号后借用新凭据读取历史。
     @State private var chatService: ChatService
+    // 词典服务保留当前登录代次，切账号后旧查词和发音不能使用新账号凭据。
+    @State private var dictionaryService: DictionaryService
 
     /// 根 Tab 持有本次登录的业务模型；退出登录后整棵视图移除，下一次登录创建全新队列。
     init(service: StudyService) {
@@ -17,6 +19,7 @@ struct RootTabView: View {
         _study = StateObject(wrappedValue: StudyModel(service: service))
         _lessonsService = State(initialValue: LessonsService(client: service.client))
         _chatService = State(initialValue: ChatService(client: service.client))
+        _dictionaryService = State(initialValue: DictionaryService(client: service.client))
     }
 
     var body: some View {
@@ -52,7 +55,7 @@ struct RootTabView: View {
         case .study: StudyView(model: study)
         case .lessons: LessonsView(service: lessonsService)
         case .chat: ChatView(service: chatService)
-        case .dictionary: DictionaryView()
+        case .dictionary: DictionaryView(service: dictionaryService)
         }
     }
 }

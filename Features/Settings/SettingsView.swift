@@ -39,6 +39,13 @@ private struct ReadingPreferenceControls: View {
         Section {
             Toggle("朗读前瞻一组", isOn: $preferences.lookAhead)
                 .accessibilityIdentifier("settings.ttsLookAhead")
+            // 词典与这里共享账号偏好，不另建一个仅在当前查词页生效的口音开关。
+            Picker("单词发音", selection: $preferences.pronunciationAccent) {
+                ForEach(DictionaryAccent.allCases) { accent in
+                    Text(accent.title).tag(accent)
+                }
+            }
+            .accessibilityIdentifier("settings.pronunciationAccent")
         } header: {
             Text("朗读")
         } footer: {

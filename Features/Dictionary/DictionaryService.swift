@@ -1,0 +1,40 @@
+import Foundation
+
+/// 查词页、将来的课文选词和闪卡入口共用这个服务；所有请求绑定创建时的登录会话。
+struct DictionaryService {
+    let client: APIClient
+
+    init(client: APIClient) {
+        self.client = client.scopedToCurrentSession()
+    }
+
+    func search(query: String) async throws -> [DictionaryWord] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        return try await client.send(path: "api/v1/words", queryItems: [
+            URLQueryItem(name: "q", value: query),
+            // 当前可参考的 Web/后端版本仍要求 query；同一次 GET 携带等值别名，兼容部署滚动升级。
+            // 不做第二次请求，也不在客户端重试有道或自行还原词形。
+            URLQueryItem(name: "query", value: query)
+        ])
+    }
+
+    func word(id: String) async throws -> DictionaryWord {
+        try validate(id: id)
+        return try await client.send(path: "api/v1/words/\(id)")
+    }
+
+    func pronunciation(id: String, accent: DictionaryAccent) async throws -> URL {
+        try validate(id: id)
+        // W2 返回真人音频；APIClient 携带 Bearer 下载到临时文件，凭据不会交给远端音频 URL。
+        return try await client.download(path: "api/v1/words/\(id)/pronunciation",
+                                         queryItems: [URLQueryItem(name: "accent", value: accent.rawValue)])
+    }
+
+    private func validate(id: String) throws {
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let number = Int64(id), number > 0 else {
+            throw APIError.invalidRequest("单词 ID 无效。")
+        }
+    }
+}
