@@ -51,6 +51,147 @@ jobs:
           xcodegen --version
           xcodegen generate --spec project.yml
 
+      - name: 准备干净的 iPhone Simulator
+        id: prepare-simulator
+        run: |
+          # 先完成当前 Xcode 的首次启动初始化，确保 CoreSimulator 服务可以连接。
+          # runner 已核实预装 iOS runtime；输出清单用于诊断，不下载平台或切换 archive 的 SDK。
+          xcodebuild -runFirstLaunch
+          mkdir -p build
+          xcrun simctl list runtimes
+          xcrun simctl list --json > build/simulators.json
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          inventory = json.loads(Path("build/simulators.json").read_text())
+
+          # simctl 用三个版本分量编码兼容范围，例如 iOS 18.5.0 对应 0x120500。
+          # 从本机清单选择兼容的 runtime 和 iPhone 类型，不依赖某个预设设备已经存在。
+          def version_number(version):
+              parts = [int(part) for part in version.split(".")]
+              major, minor, patch = (parts + [0, 0])[:3]
+              return (major << 16) | (minor << 8) | patch
+
+          # 镜像可能同时安装多代 Xcode 的 runtime，选与当前 Simulator SDK 一致的版本。
+          sdk = subprocess.check_output([
+              "xcrun", "--sdk", "iphonesimulator", "--show-sdk-version",
+          ], text=True).strip()
+          runtimes = [item for item in inventory["runtimes"]
+                      if item["isAvailable"] and ".iOS-" in item["identifier"]
+                      and version_number(item["version"]) == version_number(sdk)]
+          for runtime in runtimes:
+              version = version_number(runtime["version"])
+              devices = [item for item in inventory["devicetypes"]
+                         if item["name"].startswith("iPhone")
+                         and item["minRuntimeVersion"] <= version <= item["maxRuntimeVersion"]]
+              if devices:
+                  device = devices[-1]
+                  print(f"创建测试设备：{device['name']} / {runtime['name']}", flush=True)
+                  # 新设备没有历史登录信息，避免测试宿主恢复旧账号后访问真实后端。
+                  device_id = subprocess.check_output([
+                      "xcrun", "simctl", "create", "CI XCTest iPhone",
+                      device["identifier"], runtime["identifier"],
+                  ], text=True).strip()
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                      output.write(f"device_id={device_id}\n")
+                  break
+          else:
+              raise SystemExit("没有兼容的 iOS runtime 和 iPhone 类型，不能执行 XCTest。")
+          PY
+
+      - name: 核对并选择可用的 iPhone Simulator
+        id: simulator
+        env:
+          SIMULATOR_ID: ${{ steps.prepare-simulator.outputs.device_id }}
+        shell: bash
+        run: |
+          # runner 镜像中的设备和 iOS 版本会更新，先让当前 scheme 列出实际可用的目的地。
+          # pipefail 保证 xcodebuild 失败时不会被 tee 的成功状态掩盖；原始列表同时留在日志中。
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild -showdestinations \
+            -project EnglishLearning.xcodeproj \
+            -scheme EnglishLearning | tee build/test-destinations.txt
+          python3 -I - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+
+          # 只接受刚创建的干净 iPhone 出现在“可用”列表中，排除占位项及不可用设备。
+          # 将核对过的 UUID 传给测试步骤，不猜测或固定某个设备名、系统版本。
+          listing = Path("build/test-destinations.txt").read_text()
+          available = listing.split("Available destinations for", 1)[1].split("Ineligible destinations", 1)[0]
+          for line in available.splitlines():
+              device = re.search(r"\bid:([0-9A-Fa-f-]{36})\s*,", line)
+              if ("platform:iOS Simulator," in line and device
+                      and device.group(1) == os.environ["SIMULATOR_ID"] and "error:" not in line):
+                  destination = f"platform=iOS Simulator,id={device.group(1)}"
+                  print(f"本次 XCTest 目的地：{line.strip()}")
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                      output.write(f"destination={destination}\n")
+                  break
+          else:
+              raise SystemExit("当前 scheme 没有可用的 iPhone Simulator，不能跳过 XCTest。")
+          PY
+
+      - name: 执行 XCTest 单元测试
+        id: xctest
+        env:
+          TEST_DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: |
+          # test 会真正启动 Simulator 执行 scheme 中的全部测试，而不只是编译测试 target。
+          # 串行运行避免额外模拟器克隆；测试使用独立构建目录，不改变后面的 Release archive。
+          # Simulator 使用 Xcode 默认的本地签名，不需要 Apple 证书、开发团队或自定义密钥。
+          xcodebuild test \
+            -project EnglishLearning.xcodeproj \
+            -scheme EnglishLearning \
+            -configuration Debug \
+            -destination "$TEST_DESTINATION" \
+            -parallel-testing-enabled NO \
+            -derivedDataPath "$PWD/build/TestDerivedData" \
+            -resultBundlePath "$PWD/build/XCTest.xcresult"
+
+      - name: 汇总 XCTest 通过、失败和跳过计数
+        if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
+        run: |
+          # 即使测试失败也读取结果，方便直接在日志和 Actions 摘要中定位结论。
+          # 没有结果包或没有执行任何测试都应报错，不能把“只编译成功”误认为测试通过。
+          xcrun xcresulttool get test-results summary \
+            --path build/XCTest.xcresult > build/xctest-summary.json
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          result = json.loads(Path("build/xctest-summary.json").read_text())
+          total = result["totalTestCount"]
+          passed = result["passedTests"]
+          failed = result["failedTests"]
+          skipped = result["skippedTests"]
+          summary = f"XCTest：总计 {total}，通过 {passed}，失败 {failed}，跳过 {skipped}。"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+              output.write(f"## XCTest 单元测试\n\n{summary}\n")
+          if total == 0 or passed == 0 or failed != 0:
+              raise SystemExit("XCTest 未执行有效测试或存在失败，请检查测试步骤和结果包。")
+          PY
+
+      - name: 保留 XCTest 结果供排查
+        if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          # 单独存放测试证据，不混入原有的 unsigned-ipa 分发产物。
+          name: xctest-results
+          path: |
+            build/XCTest.xcresult
+            build/xctest-summary.json
+            build/test-destinations.txt
+          if-no-files-found: error
+          retention-days: 14
+
       - name: 归档 iPhone 真机 App（不签名）
         env:
           REF_TYPE: ${{ github.ref_type }}
