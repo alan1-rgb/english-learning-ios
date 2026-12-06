@@ -51,8 +51,58 @@ jobs:
           xcodegen --version
           xcodegen generate --spec project.yml
 
+      - name: 准备干净的 iPhone Simulator
+        id: prepare-simulator
+        run: |
+          # macos-15 镜像不保证预装可运行的 iOS 模拟器；由当前 Xcode 下载对应平台。
+          # 已安装时 Xcode 会复用 runtime，不切换 Xcode，也不影响真机 archive 的 SDK。
+          xcodebuild -downloadPlatform iOS
+          mkdir -p build
+          xcrun simctl list --json available > build/simulators.json
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          inventory = json.loads(Path("build/simulators.json").read_text())
+
+          # simctl 用三个版本分量编码兼容范围，例如 iOS 18.5.0 对应 0x120500。
+          # 从本机清单选择兼容的 runtime 和 iPhone 类型，不依赖某个预设设备已经存在。
+          def version_number(version):
+              parts = [int(part) for part in version.split(".")]
+              major, minor, patch = (parts + [0, 0])[:3]
+              return (major << 16) | (minor << 8) | patch
+
+          runtimes = sorted(
+              (item for item in inventory["runtimes"]
+               if item["isAvailable"] and ".iOS-" in item["identifier"]),
+              key=lambda item: version_number(item["version"]), reverse=True,
+          )
+          for runtime in runtimes:
+              version = version_number(runtime["version"])
+              devices = [item for item in inventory["devicetypes"]
+                         if item["name"].startswith("iPhone")
+                         and item["minRuntimeVersion"] <= version <= item["maxRuntimeVersion"]]
+              if devices:
+                  device = devices[-1]
+                  print(f"创建测试设备：{device['name']} / {runtime['name']}", flush=True)
+                  # 新设备没有历史登录信息，避免测试宿主恢复旧账号后访问真实后端。
+                  device_id = subprocess.check_output([
+                      "xcrun", "simctl", "create", "CI XCTest iPhone",
+                      device["identifier"], runtime["identifier"],
+                  ], text=True).strip()
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                      output.write(f"device_id={device_id}\n")
+                  break
+          else:
+              raise SystemExit("没有兼容的 iOS runtime 和 iPhone 类型，不能执行 XCTest。")
+          PY
+
       - name: 核对并选择可用的 iPhone Simulator
         id: simulator
+        env:
+          SIMULATOR_ID: ${{ steps.prepare-simulator.outputs.device_id }}
         shell: bash
         run: |
           # runner 镜像中的设备和 iOS 版本会更新，先让当前 scheme 列出实际可用的目的地。
@@ -67,13 +117,14 @@ jobs:
           from pathlib import Path
           import re
 
-          # 只从“可用”列表取 iPhone 的真实 UUID，排除 generic 占位项及不可用设备。
-          # 将本次 runner 返回的 UUID 传给测试步骤，不猜测或固定某个设备名、系统版本。
+          # 只接受刚创建的干净 iPhone 出现在“可用”列表中，排除占位项及不可用设备。
+          # 将核对过的 UUID 传给测试步骤，不猜测或固定某个设备名、系统版本。
           listing = Path("build/test-destinations.txt").read_text()
           available = listing.split("Available destinations for", 1)[1].split("Ineligible destinations", 1)[0]
           for line in available.splitlines():
               device = re.search(r"\bid:([0-9A-Fa-f-]{36})\s*,", line)
-              if "platform:iOS Simulator," in line and "name:iPhone" in line and device and "error:" not in line:
+              if ("platform:iOS Simulator," in line and device
+                      and device.group(1) == os.environ["SIMULATOR_ID"] and "error:" not in line):
                   destination = f"platform=iOS Simulator,id={device.group(1)}"
                   print(f"本次 XCTest 目的地：{line.strip()}")
                   with open(os.environ["GITHUB_OUTPUT"], "a") as output:
