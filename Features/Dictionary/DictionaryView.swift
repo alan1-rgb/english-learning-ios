@@ -1,8 +1,100 @@
 import SwiftUI
 
-/// 词典模块占位；当前不提供输入框、查询请求或本地词库。
+/// Tab 只提供导航容器；DictionaryLookupView 也能作为课文/闪卡未来的 sheet 内容。
+@MainActor
 struct DictionaryView: View {
+    let service: DictionaryService
+
     var body: some View {
-        PlaceholderPage(title: "词典", message: "暂无词典内容。")
+        NavigationStack {
+            DictionaryLookupView(service: service)
+        }
+    }
+}
+
+/// 可复用查词入口：外部只需传入选中的文本，不需要复制防抖、词形还原或网络逻辑。
+/// 此次只开放 initialQuery 对接点，不给课文页和闪卡添加长按手势。
+@MainActor
+struct DictionaryLookupView: View {
+    let service: DictionaryService
+    @State private var query: String
+    @State private var retry = 0
+    @StateObject private var model: DictionarySearchModel
+
+    init(service: DictionaryService, initialQuery: String = "") {
+        self.service = service
+        _query = State(initialValue: initialQuery)
+        _model = StateObject(wrappedValue: DictionarySearchModel(fetch: service.search))
+    }
+
+    var body: some View {
+        List {
+            switch model.phase {
+            case .idle:
+                Text("输入英文单词，查看释义和发音。")
+                    .foregroundStyle(Tokens.Colors.textSecondary)
+            case .waiting, .loading:
+                ProgressView("正在查词…")
+            case .empty:
+                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                    Text("没有找到符合条件的词条")
+                    Text("请检查拼写，或稍后重试。")
+                        .foregroundStyle(Tokens.Colors.textSecondary)
+                    Button("重新查询") { retry += 1 }
+                }
+                .accessibilityIdentifier("dictionary.empty")
+            case .failed:
+                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                    Text("查词失败，请检查网络后重试。")
+                    Button("重试") { retry += 1 }
+                }
+                .accessibilityIdentifier("dictionary.error")
+            case .results:
+                ForEach(model.results) { word in
+                    NavigationLink {
+                        DictionaryWordDetailView(wordID: word.id, service: service)
+                    } label: {
+                        DictionaryResultRow(word: word)
+                    }
+                    .listRowBackground(Tokens.Colors.card)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Tokens.Colors.background)
+        .tint(Tokens.Colors.primary)
+        .navigationTitle("词典")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "输入英文单词")
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        // 输入与显式重试都是任务身份的一部分，系统在身份改变时先取消旧任务。
+        .task(id: SearchIdentity(query: query, retry: retry)) { await model.search(query) }
+        .onDisappear { model.cancel() }
+    }
+
+    private struct SearchIdentity: Equatable {
+        let query: String
+        let retry: Int
+    }
+}
+
+/// 搜索结果组件只展示服务端返回的词头；有道缓存命中仍然显示来源。
+struct DictionaryResultRow: View {
+    let word: DictionaryWord
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            Text(word.word).font(.headline).foregroundStyle(Tokens.Colors.textPrimary)
+            if let phonetic = DictionaryText.readable(word.phonetic) {
+                Text(phonetic).font(.subheadline).foregroundStyle(Tokens.Colors.textSecondary)
+            }
+            Text(word.summary).font(.subheadline).lineLimit(2)
+                .foregroundStyle(Tokens.Colors.textSecondary)
+            if word.isYoudao {
+                Text("来源：有道词典").font(.caption).foregroundStyle(Tokens.Colors.textTertiary)
+            }
+        }
+        .padding(.vertical, Tokens.Spacing.xs)
     }
 }

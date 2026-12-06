@@ -6,16 +6,21 @@ import Foundation
 /// 现有 token-login 没有账号 ID，因此使用 API origin + 登录用户名作为本地账号命名空间。
 @MainActor
 final class TTSReadingPreferences: ObservableObject {
-    @Published var lookAhead = false {
-        didSet {
-            guard !restoring, let accountKey = accountKey else { return }
-            // 用 Codable 读写真正的 Bool，损坏数据或字符串 "false" 不会被转换为 true。
-            if let data = try? JSONEncoder().encode(Preference(lookAhead: lookAhead)) {
-                defaults.set(data, forKey: accountKey)
-            }
-        }
+    @Published var lookAhead = false { didSet { persist() } }
+    // 查词页与设置页观察同一个账号偏好；默认美音，切换账号时与朗读开关一起恢复。
+    @Published var pronunciationAccent: DictionaryAccent = .us { didSet { persist() } }
+    private struct Preference: Codable {
+        let lookAhead: Bool
+        // 使用可选字符串兼容旧版只有 lookAhead 的 JSON；未知口音回退默认值，不丢失原开关。
+        let pronunciationAccent: String?
     }
-    private struct Preference: Codable { let lookAhead: Bool }
+
+    private func persist() {
+        guard !restoring, let accountKey = accountKey else { return }
+        // 用 Codable 读写真正的 Bool，损坏数据或字符串 "false" 不会被转换为 true。
+        let value = Preference(lookAhead: lookAhead, pronunciationAccent: pronunciationAccent.rawValue)
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: accountKey) }
+    }
     private struct Identity: Codable { let tokenDigest: String; let accountKey: String }
     private let defaults: UserDefaults
     private let namespace: String
@@ -58,8 +63,10 @@ final class TTSReadingPreferences: ObservableObject {
         restoring = true
         defer { restoring = false }
         accountKey = key
-        lookAhead = key.flatMap { defaults.data(forKey: $0) }
-            .flatMap { try? JSONDecoder().decode(Preference.self, from: $0) }?.lookAhead ?? false
+        let value = key.flatMap { defaults.data(forKey: $0) }
+            .flatMap { try? JSONDecoder().decode(Preference.self, from: $0) }
+        lookAhead = value?.lookAhead ?? false
+        pronunciationAccent = value?.pronunciationAccent.flatMap(DictionaryAccent.init(rawValue:)) ?? .us
     }
 
     private static func digest(_ value: String) -> String {

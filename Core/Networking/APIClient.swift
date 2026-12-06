@@ -148,11 +148,13 @@ struct APIClient {
     /// 这样不依赖 AVURLAsset 未公开的 HTTP 头选项，也不会把 token 放入 URL。
     /// 下载直接写磁盘，避免把整段音频逐字节收集进内存；调用者负责删除返回的临时文件。
     // 聊天图片可显式声明 image/*；现有音频调用不传参数，继续使用原来的 Accept。
-    func download(path: String, accept: String = "audio/*, application/octet-stream") async throws -> URL {
+    // 发音接口通过 accent 查询参数选择口音；参数统一交给 URLComponents 编码，不能拼进 path。
+    func download(path: String, accept: String = "audio/*, application/octet-stream",
+                  queryItems: [URLQueryItem] = []) async throws -> URL {
         try checkSession()
         let sessionIdentifier = sessionContext.identifier
         let request = try await requestBuilder.makeRequest(
-            path: path, method: .get, queryItems: [], accept: accept
+            path: path, method: .get, queryItems: queryItems, accept: accept
         )
         try checkSession()
         do {
