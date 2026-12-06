@@ -33,10 +33,15 @@ final class GrammarDetailModelTests: XCTestCase {
     }
 
     func testSuccessUsesServerResultAndUpdatesHistoryWithoutInferringFirstAttempt() async throws {
-        let script = GrammarResponseScript([
-            try grammarJSON(grammarPoint(exercises: [grammarExercise(history: [grammarAttempt("300")])])),
+        // 历史、题目和详情逐层准备，让每个数组字面量都有确定的元素类型。
+        let history: [[String: Any]] = [grammarAttempt("300")]
+        let exercises: [[String: Any]] = [grammarExercise(history: history)]
+        let point: [String: Any] = grammarPoint(exercises: exercises)
+        let responses: [MockHTTPResponse] = [
+            try grammarJSON(point),
             try grammarJSON(grammarAttempt("301", answer: "GOES", correct: false, first: false), status: 201)
-        ])
+        ]
+        let script = GrammarResponseScript(responses)
         let harness = try NetworkTestHarness(handler: script.handle)
         let model = GrammarDetailModel(pointId: "42", service: grammarTestService(harness))
         await model.refresh()
@@ -246,17 +251,23 @@ final class GrammarDetailModelTests: XCTestCase {
     }
 
     func test409ClearsExistingResultsAndTokenSelectionsAcrossAllExercises() async throws {
-        let initial = grammarPoint(exercises: [
+        // 把响应里的历史、题目数组与详情分开，降低嵌套字典和数组的类型推断负担。
+        let initialExercises: [[String: Any]] = [
             grammarExercise(type: "ORDER", options: ["I", "go"]), grammarExercise("102")
-        ])
-        let script = GrammarResponseScript([
-            try grammarJSON(initial), try grammarJSON(grammarAttempt(answer: "I go")),
-            MockHTTPResponse(statusCode: 409),
-            try grammarJSON(grammarPoint(exercises: [
-                grammarExercise(type: "ORDER", options: ["I", "go"], history: [grammarAttempt(answer: "I go")]),
-                grammarExercise("102", version: 2)
-            ]))
-        ])
+        ]
+        let initial: [String: Any] = grammarPoint(exercises: initialExercises)
+        let confirmedAttempt: [String: Any] = grammarAttempt(answer: "I go")
+        let history: [[String: Any]] = [confirmedAttempt]
+        let refreshedExercises: [[String: Any]] = [
+            grammarExercise(type: "ORDER", options: ["I", "go"], history: history),
+            grammarExercise("102", version: 2)
+        ]
+        let refreshed: [String: Any] = grammarPoint(exercises: refreshedExercises)
+        let responses: [MockHTTPResponse] = [
+            try grammarJSON(initial), try grammarJSON(confirmedAttempt),
+            MockHTTPResponse(statusCode: 409), try grammarJSON(refreshed)
+        ]
+        let script = GrammarResponseScript(responses)
         let harness = try NetworkTestHarness(handler: script.handle)
         let model = GrammarDetailModel(pointId: "42", service: grammarTestService(harness))
         await model.refresh()
@@ -450,18 +461,27 @@ final class GrammarDetailModelTests: XCTestCase {
     }
 
     func testRefreshPreservesSameVersionDraftTokensAndResultButClearsChangedOrRemovedExercises() async throws {
-        let initial = grammarPoint(exercises: [
+        // 三次详情响应分别构造，编译器无需在响应数组里一次推断所有嵌套 JSON。
+        let initialExercises: [[String: Any]] = [
             grammarExercise(type: "ORDER", options: ["I", "go"]), grammarExercise("102")
-        ])
-        let script = GrammarResponseScript([
-            try grammarJSON(initial), try grammarJSON(grammarAttempt(answer: "I go")),
-            // 同版本的服务器历史也包含刚确认的提交，让保留草稿的场景保持数据一致。
-            try grammarJSON(grammarPoint(exercises: [
-                grammarExercise(type: "ORDER", options: ["I", "go"], history: [grammarAttempt(answer: "I go")]),
-                grammarExercise("102")
-            ])),
-            try grammarJSON(grammarPoint(exercises: [grammarExercise(type: "ORDER", version: 2, options: ["I", "went"])]))
-        ])
+        ]
+        let initial: [String: Any] = grammarPoint(exercises: initialExercises)
+        let confirmedAttempt: [String: Any] = grammarAttempt(answer: "I go")
+        // 同版本的服务器历史也包含刚确认的提交，让保留草稿的场景保持数据一致。
+        let history: [[String: Any]] = [confirmedAttempt]
+        let sameVersionExercises: [[String: Any]] = [
+            grammarExercise(type: "ORDER", options: ["I", "go"], history: history), grammarExercise("102")
+        ]
+        let sameVersion: [String: Any] = grammarPoint(exercises: sameVersionExercises)
+        let changedExercises: [[String: Any]] = [
+            grammarExercise(type: "ORDER", version: 2, options: ["I", "went"])
+        ]
+        let changed: [String: Any] = grammarPoint(exercises: changedExercises)
+        let responses: [MockHTTPResponse] = [
+            try grammarJSON(initial), try grammarJSON(confirmedAttempt),
+            try grammarJSON(sameVersion), try grammarJSON(changed)
+        ]
+        let script = GrammarResponseScript(responses)
         let harness = try NetworkTestHarness(handler: script.handle)
         let model = GrammarDetailModel(pointId: "42", service: grammarTestService(harness))
         await model.refresh()
@@ -487,30 +507,52 @@ final class GrammarDetailModelTests: XCTestCase {
     }
 
     func testLoadAndIdempotentReplayKeepOnlyNewestTwentyUniqueHistoryWithServerVersionFlags() async throws {
-        let history = (1...25).map { id in
-            grammarAttempt(String(id), version: id < 13 ? 1 : 2, first: id == 8 || id == 14)
+        // 把历史生成拆成有明确类型的小步骤，避免编译器在 map 中同时推断多种重载和 JSON 字典。
+        // 仍生成 ID 1...25，版本在 13 处分界，且仅 8、14 保留服务器首答标记。
+        var history: [[String: Any]] = []
+        for id in 1...25 {
+            let attemptId: String = String(id)
+            let version: Int = id < 13 ? 1 : 2
+            let firstAttempt: Bool = id == 8 || id == 14
+            let attempt: [String: Any] = grammarAttempt(attemptId, version: version, first: firstAttempt)
+            history.append(attempt)
         }
-        let script = GrammarResponseScript([
-            try grammarJSON(grammarPoint(exercises: [grammarExercise(version: 2, history: history + history)])),
-            try grammarJSON(grammarAttempt("25", version: 2, answer: "confirmed", first: false)),
-            try grammarJSON(grammarAttempt("26", version: 2, answer: "confirmed", first: false))
-        ])
+        // 每层 JSON 单独构造；重复历史的顺序和随后两次提交的响应内容保持不变。
+        let duplicatedHistory: [[String: Any]] = history + history
+        let exercise: [String: Any] = grammarExercise(version: 2, history: duplicatedHistory)
+        let exercises: [[String: Any]] = [exercise]
+        let point: [String: Any] = grammarPoint(exercises: exercises)
+        let replay: [String: Any] = grammarAttempt("25", version: 2, answer: "confirmed", first: false)
+        let nextAttempt: [String: Any] = grammarAttempt("26", version: 2, answer: "confirmed", first: false)
+        let responses: [MockHTTPResponse] = [
+            try grammarJSON(point), try grammarJSON(replay), try grammarJSON(nextAttempt)
+        ]
+        let script = GrammarResponseScript(responses)
         let harness = try NetworkTestHarness(handler: script.handle)
         let model = GrammarDetailModel(pointId: "42", service: grammarTestService(harness))
         await model.refresh()
-        XCTAssertEqual(model.point?.exercises.first?.history.map(\.id), (6...25).reversed().map { String($0) })
+        // 保留原可选链：加载失败时仍比较 nil，不把原有相等断言改成提前抛错。
+        let loadedHistory: [GrammarAttempt]? = model.point?.exercises.first?.history
+        let loadedIDs: [String]? = loadedHistory?.map(\GrammarAttempt.id)
+        let expectedLoadedIDs: [String] = (6...25).reversed().map { (id: Int) -> String in String(id) }
+        XCTAssertEqual(loadedIDs, expectedLoadedIDs)
         model.updateAnswer("confirmed", exerciseId: "101")
         let replayed = await model.submit(exerciseId: "101")
         XCTAssertTrue(replayed)
-        var recent = try XCTUnwrap(model.point?.exercises.first?.history)
+        var recent: [GrammarAttempt] = try XCTUnwrap(model.point?.exercises.first?.history)
         XCTAssertEqual(recent.count, 20)
         XCTAssertEqual(recent.filter { $0.id == "25" }.count, 1)
         XCTAssertEqual(recent.first?.answer, "confirmed", "幂等响应应更新同 ID 记录而不是追加重复行")
         let next = await model.submit(exerciseId: "101")
         XCTAssertTrue(next)
         recent = try XCTUnwrap(model.point?.exercises.first?.history)
-        XCTAssertEqual(recent.map(\.id), (7...26).reversed().map { String($0) })
-        XCTAssertEqual(recent.filter(\.firstAttempt).map(\.id), ["14", "8"])
+        // 排序预期仍是 26 到 7；拆开筛选和取 ID，并明确 key path 的根类型。
+        let recentIDs: [String] = recent.map(\GrammarAttempt.id)
+        let expectedRecentIDs: [String] = (7...26).reversed().map { (id: Int) -> String in String(id) }
+        let firstAttempts: [GrammarAttempt] = recent.filter(\GrammarAttempt.firstAttempt)
+        let firstAttemptIDs: [String] = firstAttempts.map(\GrammarAttempt.id)
+        XCTAssertEqual(recentIDs, expectedRecentIDs)
+        XCTAssertEqual(firstAttemptIDs, ["14", "8"])
         XCTAssertEqual(recent.first(where: { $0.id == "8" })?.exerciseVersion, 1)
         XCTAssertEqual(recent.first(where: { $0.id == "14" })?.exerciseVersion, 2)
         XCTAssertEqual(harness.requests.count, 3)
