@@ -53,13 +53,20 @@ final class GrammarServiceTests: XCTestCase {
     }
 
     func testDetailDecodesFullDTOAndEveryExerciseTypeWithoutLosingServerFields() async throws {
-        let types = ["CHOICE", "FILL", "ORDER", "CORRECT", "FUTURE_TYPE"]
-        let exercises = types.enumerated().map { index, type in
-            grammarExercise(String(101 + index), type: type, version: 8,
-                            options: ["go", "goes"],
-                            history: [grammarAttempt(exerciseId: String(101 + index), first: false)])
+        let types: [String] = ["CHOICE", "FILL", "ORDER", "CORRECT", "FUTURE_TYPE"]
+        // 先确定题目 ID 和历史的类型，再构造题目，避免 enumerated/map 内嵌多层 JSON 调用。
+        // 历史仍使用默认版本 1，与题目版本 8 不同，用来验证服务器字段不会被客户端改写。
+        var exercises: [[String: Any]] = []
+        for (index, type) in types.enumerated() {
+            let exerciseId: String = String(101 + index)
+            let attempt: [String: Any] = grammarAttempt(exerciseId: exerciseId, first: false)
+            let history: [[String: Any]] = [attempt]
+            let exercise: [String: Any] = grammarExercise(exerciseId, type: type, version: 8,
+                                                         options: ["go", "goes"], history: history)
+            exercises.append(exercise)
         }
-        let harness = try NetworkTestHarness { _ in try grammarJSON(grammarPoint(exercises: exercises)) }
+        let pointJSON: [String: Any] = grammarPoint(exercises: exercises)
+        let harness = try NetworkTestHarness { _ in try grammarJSON(pointJSON) }
         let point = try await grammarTestService(harness).point(id: "42")
         XCTAssertEqual(point.category, "时态")
         XCTAssertEqual(point.title, "一般现在时")
