@@ -18,6 +18,7 @@ final class LessonModel: ObservableObject {
 
     let audio = LessonAudioPlayer()
     let reading: TTSReadingModel
+    let speaking: LessonSpeakingModel
     let lessonId: String
     private let service: LessonsService
     private let saver: LessonProgressSaver
@@ -26,11 +27,13 @@ final class LessonModel: ObservableObject {
     private var audioGeneration = UUID()
     private var playWhenAudioReady = false
     private var readingObservation: AnyCancellable?
+    private var speakingObservation: AnyCancellable?
 
     init(lessonId: String, service: LessonsService, reading: TTSReadingModel? = nil) {
         self.lessonId = lessonId
         self.service = service
         self.reading = reading ?? TTSReadingModel(service: service.ttsService)
+        speaking = service.speakingModel(lessonId: lessonId)
         saver = service.progressSaver(lessonId: lessonId)
         // ObservableObject 不会自动转发子对象通知；转发后句子按钮才能随能力状态刷新。
         readingObservation = self.reading.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
@@ -38,7 +41,17 @@ final class LessonModel: ObservableObject {
             self?.updatePlaybackPosition(milliseconds)
         }
         // 原音频具有优先权；无论通过播放键还是 seek 自动开播，都先取消 TTS。
-        audio.onWillPlay = { [weak self] in self?.reading.stop() }
+        audio.onWillPlay = { [weak self] in
+            self?.reading.stop()
+            self?.speaking.suspend()
+        }
+        // 录音、录音回放、原音频和 TTS 共用系统音频会话，开始前必须停止其他声音来源。
+        speakingObservation = speaking.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        speaking.onWillUseAudio = { [weak self] in
+            self?.playWhenAudioReady = false
+            self?.reading.stop()
+            self?.audio.pause()
+        }
         self.reading.onSentenceChange = { [weak self] index in
             guard let self = self, self.isActive, !self.audio.isPlaying else { return }
             self.highlightedSentenceIndex = index
@@ -97,7 +110,8 @@ final class LessonModel: ObservableObject {
 
     func selectSentence(_ index: Int, lookAhead: Bool = false) {
         guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index) else { return }
-        // 手动换句先取消上一句；即使此行没有时间轴，也不让旧 TTS 继续读。
+        // 手动换句先收好跟读草稿并取消上一句；旧录音和 TTS 不会继续占用麦克风或扬声器。
+        speaking.close()
         reading.stop()
         let sentence = lesson.sentences[index]
         currentSentenceIndex = index
@@ -117,6 +131,8 @@ final class LessonModel: ObservableObject {
     func readAll(lookAhead: Bool) {
         guard isActive, let lesson = lesson, media == nil,
               !isLoadingAudio, audioErrorMessage == nil, reading.configured else { return }
+        // 主动朗读优先于跟读设备，先保存尚未上传的录音并停止回放。
+        speaking.suspend()
         playWhenAudioReady = false
         audio.pause()
         reading.read(sentences: lesson.sentences.enumerated().map { (index: $0.offset, text: $0.element.text) },
@@ -126,9 +142,24 @@ final class LessonModel: ObservableObject {
     func readSentence(_ index: Int, lookAhead: Bool) {
         guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index),
               media == nil, !isLoadingAudio, audioErrorMessage == nil, reading.configured else { return }
+        // 主动朗读优先于跟读设备，先保存尚未上传的录音并停止回放。
+        speaking.suspend()
         playWhenAudioReady = false
         audio.pause()
         reading.read(sentences: [(index: index, text: lesson.sentences[index].text)], lookAhead: lookAhead)
+    }
+
+    /// 打开跟读面板只选择句子并保存阅读位置，不触发此句的原音频或 TTS。
+    func openSpeaking(_ index: Int) {
+        guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index) else { return }
+        playWhenAudioReady = false
+        reading.stop()
+        audio.pause()
+        currentSentenceIndex = index
+        highlightedSentenceIndex = index
+        speaking.select(SpeakingTarget(contentVersion: lesson.version, sentenceIndex: index,
+                                       text: lesson.sentences[index].text))
+        scheduleProgress()
     }
 
     func seek(to milliseconds: Int) {
@@ -140,6 +171,8 @@ final class LessonModel: ObservableObject {
         guard isActive, let lesson = lesson else { return }
         // 暂停的 AVPlayer 仍可能送来最后一次 tick；不能覆盖正在朗读的句子。
         guard !reading.isReading || audio.isPlaying else { return }
+        // 原音频暂停时送来的最后一次位置不能把跟读目标挪回之前播放的句子。
+        guard speaking.target == nil || audio.isPlaying else { return }
         positionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
         let index = LessonTimeline.sentenceIndex(at: positionMs, sentences: lesson.sentences)
         highlightedSentenceIndex = index
@@ -156,6 +189,7 @@ final class LessonModel: ObservableObject {
         audio.pause()
         isActive = false
         reading.deactivate()
+        speaking.suspend()
         playWhenAudioReady = false
         audioGeneration = UUID()
         audioTask?.cancel()
@@ -167,7 +201,10 @@ final class LessonModel: ObservableObject {
     }
 
     /// 场景暂时失活只暂停和保存；不销毁文件，也不在重新前台时自动播放。
-    func suspend() {
+    func suspend(preservingPermissionRequest: Bool = false) {
+        // 麦克风系统弹窗本身也会使场景 inactive；只在该瞬间保留权限请求。
+        // 真正进入 background 或离页时仍无条件失效，防止用户回来后意外自动录音。
+        if !preservingPermissionRequest || !speaking.isRequestingPermission { speaking.suspend() }
         reading.stop()
         playWhenAudioReady = false
         audio.pause()

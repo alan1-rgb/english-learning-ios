@@ -14,7 +14,10 @@ struct APIClient {
     /// 延迟保存必须绑定创建它的登录会话，不能在换账号后读取新 token 并提交旧进度。
     func scopedToCurrentSession() -> APIClient {
         var scoped = self
-        scoped.expectedSessionIdentifier = sessionContext.identifier
+        // 子服务可能再次请求绑定；已绑定的客户端必须保留原代次，不能借此“升级”为新账号。
+        if scoped.expectedSessionIdentifier == nil {
+            scoped.expectedSessionIdentifier = sessionContext.identifier
+        }
         return scoped
     }
 
@@ -82,6 +85,28 @@ struct APIClient {
             path: path, method: method, queryItems: queryItems, body: encodedBody,
             idempotencyKey: idempotencyKey
         )
+    }
+
+    /// multipart 的边界和正文由业务服务生成；传输仍复用鉴权、401 通知与会话隔离。
+    /// 转写可能等待提供商返回，调用方可显式放宽超时，但不会隐式重试 POST。
+    func sendMultipart<Response: Decodable>(
+        path: String, body: Data, boundary: String, idempotencyKey: UUID
+    ) async throws -> Response {
+        let data = try await performData(
+            path: path, method: .post, queryItems: [], body: body,
+            idempotencyKey: idempotencyKey, contentType: "multipart/form-data; boundary=\(boundary)"
+        )
+        do { return try JSONDecoder().decode(Response.self, from: data) }
+        catch { throw APIError.decoding(error) }
+    }
+
+    /// 同步转写需要比普通 GET 更长的等待时间；响应依然使用同一套校验规则。
+    func sendLongRunning<Response: Decodable>(path: String) async throws -> Response {
+        let data = try await performData(
+            path: path, method: .post, queryItems: [], body: nil, timeout: 90
+        )
+        do { return try JSONDecoder().decode(Response.self, from: data) }
+        catch { throw APIError.decoding(error) }
     }
 
     /// 登出接口可以返回空的 204；仍检查 HTTP 和业务错误，但不要求成功响应包含 JSON。
@@ -213,15 +238,20 @@ struct APIClient {
         method: HTTPMethod,
         queryItems: [URLQueryItem],
         body: Data?,
-        idempotencyKey: UUID? = nil
+        idempotencyKey: UUID? = nil,
+        contentType: String? = nil,
+        timeout: TimeInterval = 30
     ) async throws -> Data {
         // 在读取 token 前记录代次，期间即使退出并重新登录，响应仍归属原会话。
         try checkSession()
         let sessionIdentifier = sessionContext.identifier
-        let request = try await requestBuilder.makeRequest(
+        var request = try await requestBuilder.makeRequest(
             path: path, method: method, queryItems: queryItems, body: body,
             idempotencyKey: idempotencyKey
         )
+        // 只在显式传入时覆盖 JSON 类型；旧调用保持原有请求格式。
+        if let contentType = contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        request.timeoutInterval = timeout
         try checkSession()
         do {
             // bytes(for:) 在响应头到达时返回；不等整个响应体读完，断流或长响应也不会漏掉 401。

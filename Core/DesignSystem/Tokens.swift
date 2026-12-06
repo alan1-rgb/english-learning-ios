@@ -76,6 +76,11 @@ enum Tokens {
         // 两者都是 SMART_ANIMATE / EASE_OUT / 300ms，独立于通用 spring 和页面转场。
         static let flashcardDuration: Double = 0.30
         static let flashcard = Animation.easeOut(duration: flashcardDuration)
+
+        // voice-recorder-anim.json 的呼吸光晕使用 EASE_IN_AND_OUT / 2 秒。
+        // 音量波形跟随真实采样，用现有标准弹簧平滑；光晕不代表声音大小或识别进度。
+        static let recordingPulseDuration: Double = 2.0
+        static let recordingPulse = Animation.easeInOut(duration: recordingPulseDuration)
     }
 
     enum Flashcard {
