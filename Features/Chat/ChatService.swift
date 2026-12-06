@@ -44,9 +44,23 @@ struct ChatService {
 
     var ttsService: TTSService { TTSService(client: client) }
 
+    /// 后端 0.2 的订阅入口不在 /ai 下；lastSeq 只由成功应用事件的同步器维护。
+    /// clientId 与发送请求头使用同一页面 UUID，重连不更换，其他设备则拥有独立 UUID。
+    func events(conversationID: String, lastSeq: Int64?, clientID: UUID) throws -> SSEConnection {
+        try Self.validateID(conversationID)
+        if let lastSeq = lastSeq, !(0...9_007_199_254_740_991).contains(lastSeq) {
+            throw APIError.invalidRequest("事件序号必须为非负安全整数。")
+        }
+        return client.sseClient.connection(
+            path: "api/v1/conversations/\(conversationID)/events",
+            queryItems: [URLQueryItem(name: "clientId", value: clientID.uuidString)],
+            lastSeq: lastSeq.map { String($0) }
+        )
+    }
+
     /// 幂等请求必须保留原正文，不能在重试时 trim 或重新读取输入框里的新文字。
     func sendTurn(conversationID: String, text: String, key: UUID, audioID: String? = nil,
-                  imageIDs: [String] = []) throws -> AsyncStream<Result<SSEEvent, APIError>> {
+                  imageIDs: [String] = [], clientID: UUID? = nil) throws -> AsyncStream<Result<SSEEvent, APIError>> {
         try Self.validateID(conversationID)
         // 图片引用必须是规范的小写 UUID，且顺序参与服务端幂等比较；不能自动排序或去重。
         guard imageIDs.count <= 5, Set(imageIDs).count == imageIDs.count,
@@ -68,17 +82,21 @@ struct ChatService {
         }
         return client.sseClient.stream(
             path: "\(Self.path)/\(conversationID)/turns/stream", method: .post,
-            body: try JSONEncoder().encode(Send(text: text, imageIds: imageIDs, audioId: audioID)), idempotencyKey: key
+            body: try JSONEncoder().encode(Send(text: text, imageIds: imageIDs, audioId: audioID)),
+            idempotencyKey: key, conversationClientID: clientID
         )
     }
 
     /// 已保存轮次使用自己的重试入口，无正文也不生成新的幂等键。
     /// 服务端负责判断 pending 租约是否可接手；客户端不根据本地时钟猜测。
-    func retryTurn(conversationID: String, turnID: String) throws -> AsyncStream<Result<SSEEvent, APIError>> {
+    func retryTurn(conversationID: String, turnID: String,
+                   clientID: UUID? = nil) throws -> AsyncStream<Result<SSEEvent, APIError>> {
         try Self.validateID(conversationID)
         try Self.validateID(turnID)
+        // 重试也会生成正文，所以必须沿用订阅的页面标识，避免同时收到两份预览。
         return client.sseClient.stream(
-            path: "\(Self.path)/\(conversationID)/turns/\(turnID)/retry/stream", method: .post
+            path: "\(Self.path)/\(conversationID)/turns/\(turnID)/retry/stream", method: .post,
+            conversationClientID: clientID
         )
     }
 

@@ -27,6 +27,13 @@ final class ChatHistoryModel: ObservableObject {
     private var generation = UUID()
     private var activeTurnID: String?
     private var sendBaseline: Set<String> = []
+    // 同步连接独立于发送 generation：收到远端事件不能取消本端 POST 或让发送槽一直占用。
+    let synchronization: ChatConversationSync
+    private let syncClientID: UUID
+    @Published private(set) var syncNotice: String?
+    private var activeSyncTurnID: String?
+    // 空 delta 也是“远端已开始重试”的证据；即使尚无正文，也不能让旧 failed 快照盖掉等待态。
+    private var remoteRetryingTurnIDs: Set<String> = []
 
     var maxTextLength: Int { min(2_000, capabilities?.maxTextLength ?? 2_000) }
     /// 语音转写完成交接回合时仍处于 processing，所以共享门控不包含 voice.isBusy。
@@ -62,9 +69,16 @@ final class ChatHistoryModel: ObservableObject {
     private var audioGeneration = UUID()
 
     init(conversationId: String, service: ChatService, reading: ChatReadingModel? = nil,
-         voice: ChatVoiceInputModel? = nil) {
+         voice: ChatVoiceInputModel? = nil, synchronization: ChatConversationSync? = nil) {
         self.conversationId = conversationId
         self.service = service
+        let clientID = UUID()
+        self.syncClientID = clientID
+        self.synchronization = synchronization ?? ChatConversationSync(
+            conversationID: conversationId,
+            fetch: { try await service.conversation(id: conversationId) },
+            subscribe: { try service.events(conversationID: conversationId, lastSeq: $0, clientID: clientID) }
+        )
         self.images = ChatImageInputModel(service: service)
         self.reading = reading ?? ChatReadingModel(service: service.ttsService)
         self.voice = voice ?? ChatVoiceInputModel(
@@ -85,6 +99,25 @@ final class ChatHistoryModel: ObservableObject {
         self.voice.onVoice = { [weak self] text, recording, result in
             self?.enqueueVoice(text: text, recording: recording, result: result) == true
         }
+        // 回调只弱引用页面模型，列表释放模型后同步器不会通过闭包把整个页面永久留在内存里。
+        self.synchronization.onSnapshot = { [weak self] detail in
+            guard let self = self else { return }
+            // 同步器在 GET 期间暂停消费 SSE。新快照可校正重试状态，随后排队的事件再按 seq 应用。
+            // 这也覆盖空 delta 在断线中丢失，以及重试终态已超出 64 条重放窗口的情况。
+            for turn in detail.turns {
+                if turn.status == .pending,
+                   self.conversation?.turns.contains(where: { $0.id == turn.id && $0.status == .failed }) == true {
+                    self.remoteRetryingTurnIDs.insert(turn.id)
+                } else if turn.status != .pending {
+                    self.remoteRetryingTurnIDs.remove(turn.id)
+                }
+            }
+            self.restore(detail, confirmsSend: false)
+            self.errorMessage = nil
+        }
+        self.synchronization.onEvent = { [weak self] event in self?.applySynchronizedEvent(event) }
+        self.synchronization.onResetPreviews = { [weak self] in self?.resetRemotePreviews() }
+        self.synchronization.onNotice = { [weak self] in self?.syncNotice = $0 }
     }
 
     func load() async {
@@ -106,8 +139,12 @@ final class ChatHistoryModel: ObservableObject {
         }
     }
 
-    /// 页面出现时独立查询三个接口。历史仍可在 AI 或 TTS 未配置时正常阅读。
+    /// 先订阅再读取历史，ready 后还会全量对齐一次，覆盖初始 GET 与连接建立之间的变更。
+    /// start 自身幂等，SwiftUI 的 task 与前台通知同时触发也只建立一条订阅。
     func activate() async {
+        // SwiftUI task 已因离页被取消时，不能再建立独立于该 task 生命周期的订阅。
+        guard !Task.isCancelled else { return }
+        synchronization.start()
         async let history: Void = load()
         async let capability: Void = refreshCapabilities()
         async let speech: Void = reading.refreshCapability()
@@ -209,9 +246,17 @@ final class ChatHistoryModel: ObservableObject {
             task.cancel()
         }
         if generation == request {
+            // 只有释放未确认气泡的临时位置，或订阅确已收到完成态时，才需要重新投影历史。
+            // 已保存轮次的 retry 若断线，缓存 pending/failed 不能抹掉刚显示的网络错误和预览。
+            let hasUnconfirmedAlias = activeSyncTurnID != nil && turn.serverID == nil
+            let completedBySync = conversation?.turns.contains { $0.id == turn.serverID && $0.status == .completed } == true
             isSending = false
             activeTurnID = nil
+            activeSyncTurnID = nil
             streamTask = nil
+            if let detail = conversation, hasUnconfirmedAlias || completedBySync {
+                restore(detail, confirmsSend: false)
+            }
         }
     }
 
@@ -222,9 +267,10 @@ final class ChatHistoryModel: ObservableObject {
             let stream: AsyncStream<Result<SSEEvent, APIError>>
             if let key = turn.idempotencyKey {
                 stream = try service.sendTurn(conversationID: conversationId, text: turn.input, key: key,
-                                              audioID: turn.localAudioID, imageIDs: turn.localImages.map(\.id))
+                                              audioID: turn.localAudioID, imageIDs: turn.localImages.map(\.id),
+                                              clientID: syncClientID)
             } else if let id = turn.serverID {
-                stream = try service.retryTurn(conversationID: conversationId, turnID: id)
+                stream = try service.retryTurn(conversationID: conversationId, turnID: id, clientID: syncClientID)
             } else { throw APIError.invalidResponse }
             var parser = ChatStreamPreview()
             for await value in stream {
@@ -297,35 +343,105 @@ final class ChatHistoryModel: ObservableObject {
         }
     }
 
-    private func restore(_ detail: ChatConversationDetail, confirmsSend: Bool, confirmedTurnID: String? = nil) {
+    private func restore(_ incoming: ChatConversationDetail, confirmsSend: Bool, confirmedTurnID: String? = nil) {
         let old = turns
+        // Detail 没有 seq，GET 与 SSE 的先后不能代表数据的新旧；终态及新 ID 必须做单调合并。
+        let detail = conversation?.merging(incoming) ?? incoming
+        remoteRetryingTurnIDs.subtract(detail.turns.filter { $0.status == .completed }.map(\.id))
         conversation = detail
-        turns = detail.turns.map { turn in
-            // result 确认原发送时优先复用本地气泡身份；GET 可能已先展示同一轮正式历史。
+        let active = isSending && !confirmsSend ? old.first(where: { $0.id == activeTurnID }) : nil
+        activeSyncTurnID = active.flatMap { local in
+            local.serverID ?? detail.turns.first(where: { matchesUnconfirmed($0, local: local) })?.id
+        }
+        var restored = detail.turns.map { turn in
+            // 本端仍在发送时只保留一个展示气泡，created/completed 比 POST result 先到也不重复渲染。
+            // 同文匹配仅临时共用展示位置，不设置 serverID、不清幂等键；只有 POST result 能确认归属。
+            if let active = active, turn.id == activeSyncTurnID { return active }
             let local = turn.id == confirmedTurnID ? old.first(where: { $0.id == activeTurnID }) : nil
             if var existing = local ?? old.first(where: { $0.serverID == turn.id }) {
+                let preview = existing.reply
+                let wasStreaming = existing.status == .streaming
                 existing.restore(turn)
+                // 普通 GET 读不到未落库正文；不能让它把仍有效的远端预览擦掉。
+                // 断线、seq 缺口和正式失败会先显式清预览，因此不会把不连续片段拼接在一起。
+                if !confirmsSend, turn.status != .completed,
+                   wasStreaming || remoteRetryingTurnIDs.contains(turn.id) {
+                    existing.reply = preview
+                    // 远端重试的空 delta 已建立 pending，即使正文尚未到达也要保留。
+                    existing.status = wasStreaming ? .streaming : .pending
+                    existing.failureMessage = nil
+                    existing.suggestion = nil
+                }
                 if confirmsSend { existing.idempotencyKey = nil }
                 return existing
             }
             return ChatTurnState(turn: turn)
         }
-        // GET 不含幂等键，不能凭相同正文断言本地发送已经确认。保留独立待确认请求供原键重放。
         if !confirmsSend {
-            let unresolved = old.filter { $0.idempotencyKey != nil && $0.serverID == nil }.map { pending in
+            // GET 不含幂等键，未确认请求仍保留原键；离线后同文历史仅隐藏重复用户正文。
+            let rendered = Set(restored.map(\.id))
+            let unresolved = old.filter {
+                $0.idempotencyKey != nil && $0.serverID == nil && !rendered.contains($0.id)
+            }.map { pending in
                 var pending = pending
-                pending.hidesUserMessage = detail.turns.contains {
-                    !sendBaseline.contains($0.id) && $0.userText == pending.input
-                        && $0.audioId == pending.localAudioID
-                        && $0.images.map(\.id) == pending.localImages.map(\.id) && $0.replyLanguage == "english"
-                }
+                pending.hidesUserMessage = detail.turns.contains { matchesUnconfirmed($0, local: pending) }
                 return pending
             }
-            turns.append(contentsOf: unresolved)
+            restored.append(contentsOf: unresolved)
+        }
+        turns = restored
+    }
+
+    private func matchesUnconfirmed(_ turn: ChatTurn, local: ChatTurnState) -> Bool {
+        !sendBaseline.contains(turn.id) && turn.userText == local.input
+            && turn.audioId == local.localAudioID && turn.images.map(\.id) == local.localImages.map(\.id)
+            && turn.replyLanguage == "english"
+    }
+
+    private func applySynchronizedEvent(_ event: ChatConversationEvent) {
+        switch event {
+        case .ready: break
+        case .turn(_, let turn):
+            guard let detail = conversation else { return }
+            if turn.status != .pending { remoteRetryingTurnIDs.remove(turn.id) }
+            if turn.status != .pending,
+               let index = turns.firstIndex(where: { $0.serverID == turn.id }),
+               turns[index].id != activeTurnID, turns[index].status != .done {
+                // 正式终态替换临时预览，尤其 failed 的 reply=null 不能残留上一尝试的片段。
+                turns[index].restore(turn)
+            }
+            restore(detail.merging(turn), confirmsSend: false)
+        case .delta(_, let turnID, let text):
+            guard turnID != activeSyncTurnID,
+                  let index = turns.firstIndex(where: { $0.serverID == turnID }),
+                  turns[index].id != activeTurnID, turns[index].status != .done else { return }
+            // seq 去重在同步器完成，此处再按 turnId 定位唯一气泡。远端正文绝不触发本端朗读。
+            remoteRetryingTurnIDs.insert(turnID)
+            turns[index].reply = text.isEmpty ? "" : turns[index].reply + text
+            turns[index].status = text.isEmpty ? .pending : .streaming
+            turns[index].failureMessage = nil
+            turns[index].suggestion = nil
+        }
+    }
+
+    private func resetRemotePreviews() {
+        for index in turns.indices where turns[index].id != activeTurnID {
+            if let saved = turns[index].serverTurn,
+               turns[index].status == .streaming || remoteRetryingTurnIDs.contains(saved.id) {
+                // delta 不在重放缓存内，清掉文字，但保留“远端正在重试”的证据直到正式终态到达。
+                turns[index].restore(saved)
+                if remoteRetryingTurnIDs.contains(saved.id), saved.status != .completed {
+                    turns[index].status = .pending
+                    turns[index].reply = ""
+                    turns[index].suggestion = nil
+                }
+            }
         }
     }
 
     func deactivate() {
+        // 停止连接和退避等待，但保留已应用游标，返回会话或前台时携带 lastSeq 续传。
+        synchronization.stop()
         generation = UUID()
         voice.suspend()
         images.suspend()
@@ -333,12 +449,19 @@ final class ChatHistoryModel: ObservableObject {
         voiceSendTask = nil
         streamTask?.cancel()
         streamTask = nil
+        let active = turns.first(where: { $0.id == activeTurnID })
+        let hasUnconfirmedAlias = activeSyncTurnID != nil && active?.serverID == nil
+        let completedBySync = conversation?.turns.contains { $0.id == active?.serverID && $0.status == .completed } == true
         if let id = activeTurnID, let index = turns.firstIndex(where: { $0.id == id }) {
             turns[index].status = .failed
             turns[index].failureMessage = "连接已停止，原输入已保留。请刷新状态或重试。"
         }
         activeTurnID = nil
+        activeSyncTurnID = nil
         isSending = false
+        if let detail = conversation, hasUnconfirmedAlias || completedBySync {
+            restore(detail, confirmsSend: false)
+        }
         isLoading = false
         isCheckingCapabilities = false
         stopAudio()

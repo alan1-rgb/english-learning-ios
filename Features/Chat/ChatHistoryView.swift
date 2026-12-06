@@ -7,6 +7,8 @@ struct ChatHistoryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var session: AuthSession
     @FocusState private var inputFocused: Bool
+    // 导航栈可能保留已离开的视图；前台通知只能恢复当前可见会话，不能复活旧订阅。
+    @State private var isVisible = false
     private let service: ChatService
 
     init(model: ChatHistoryModel, service: ChatService) {
@@ -66,19 +68,35 @@ struct ChatHistoryView: View {
         .navigationTitle(model.conversation?.title ?? "对话历史")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { composer }
-        .task { await model.activate() }
+        .task {
+            // 已取消的出现任务不能重新把离页视图标记为可见。
+            guard !Task.isCancelled else { return }
+            isVisible = true
+            if scenePhase == .active { await model.activate() }
+        }
         .onDisappear {
             // 相机是本页主动展示的全屏界面，不把这次遮挡当作退出会话。
-            if !camera.showsCamera { camera.suspend(); model.deactivate() }
+            if !camera.showsCamera {
+                isVisible = false
+                camera.suspend()
+                model.deactivate()
+            }
         }
         .onChange(of: scenePhase) { phase in
+            guard isVisible else { return }
             // 权限弹窗本身会短暂 inactive；手指松开仍由触摸控件取消，不能把弹窗误当成离页。
             if phase == .background {
                 camera.suspend()
                 model.deactivate()
             } else if phase == .inactive && model.voice.phase != .permission && !camera.isRequestingPermission {
                 model.deactivate()
-            } else if phase == .active { Task { await model.activate() } }
+            } else if phase == .active {
+                Task {
+                    // 通知到任务执行之间也可能切页，再核对可见性，避免迟到的恢复任务重开旧连接。
+                    guard isVisible, scenePhase == .active else { return }
+                    await model.activate()
+                }
+            }
         }
         .onChange(of: model.voice.usesVoice) { usesVoice in inputFocused = !usesVoice }
     }
@@ -89,6 +107,10 @@ struct ChatHistoryView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            // 同步失败不遮住已读历史，重连提示与发送失败分别展示，避免误导用户重复发送。
+            if let notice = model.syncNotice {
+                Text(notice).foregroundStyle(Tokens.Colors.textSecondary)
+            }
             if let message = model.capabilityMessage {
                 ChatCapabilityNotice(message: message, isChecking: model.isCheckingCapabilities) {
                     Task { await model.refreshCapabilities() }
