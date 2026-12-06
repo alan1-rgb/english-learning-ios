@@ -12,6 +12,8 @@ final class LessonAudioPlayer: ObservableObject {
     @Published private(set) var durationMs = 0
     @Published private(set) var errorMessage: String?
     var onPositionChange: ((Int) -> Void)?
+    // 开播意图优先通知页面取消 TTS，保证两条声音通道不会同时发声。
+    var onWillPlay: (() -> Void)?
 
     private let player = AVPlayer()
     private var timeObserver: Any?
@@ -112,6 +114,7 @@ final class LessonAudioPlayer: ObservableObject {
     }
 
     func seek(to milliseconds: Int, play: Bool, preparing: Bool = false) {
+        if play { onWillPlay?() }
         requestedPositionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
         playAfterSeek = play
         guard isReady || preparing || isSeeking else { return }
@@ -160,6 +163,7 @@ final class LessonAudioPlayer: ObservableObject {
     }
 
     private func play() {
+        onWillPlay?()
         do {
             // 使用系统播放会话，即使静音开关开启也能听课；本阶段不声明后台播放能力。
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)

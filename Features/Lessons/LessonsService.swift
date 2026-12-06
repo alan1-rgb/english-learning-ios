@@ -24,6 +24,9 @@ struct LessonsService {
         }
     }
 
+    /// 与课文共用绑定本次登录的客户端，换账号后旧朗读不能借用新 token。
+    var ttsService: TTSService { TTSService(client: client) }
+
     func courses(afterId: String?) async throws -> ContentPage<LessonCourse> {
         try await client.send(path: "api/v1/courses", queryItems: pageQuery(afterId: afterId))
     }

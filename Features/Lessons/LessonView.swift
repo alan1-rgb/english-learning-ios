@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct LessonView: View {
     @StateObject private var model: LessonModel
+    @EnvironmentObject private var session: AuthSession
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let courseTitle: String
@@ -69,6 +70,8 @@ struct LessonView: View {
         .navigationBarTitleDisplayMode(.inline)
         // 读取可跨短暂的 Tab 切换完成；模型的 isActive 决定是否落地，避免取消/重入之间丢掉加载。
         .onAppear { Task { await model.activate() } }
+        // 能力查询与课文加载互不阻塞；离页时 SwiftUI 取消此请求，不影响阅读进度保存。
+        .task { await model.reading.refreshCapability() }
         .onDisappear { model.deactivate() }
         .onChange(of: scenePhase) { phase in
             if phase != .active { model.suspend() }
@@ -76,7 +79,7 @@ struct LessonView: View {
     }
 
     private func sentenceRow(_ sentence: LessonSentence, index: Int) -> some View {
-        Button { model.selectSentence(index) } label: {
+        Button { model.selectSentence(index, lookAhead: session.readingPreferences.lookAhead) } label: {
             VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                 Text(sentence.text)
                     .foregroundStyle(Tokens.Colors.textPrimary)
@@ -97,13 +100,50 @@ struct LessonView: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(model.highlightedSentenceIndex == index ? .isSelected : [])
-        .accessibilityHint(model.media != nil && sentence.hasTiming ? "跳转到此句播放" : "记录阅读位置")
+        .accessibilityHint(model.media != nil && sentence.hasTiming ? "跳转到此句播放" :
+            (model.media == nil && model.reading.configured && !model.isLoadingAudio && model.audioErrorMessage == nil ? "朗读此句并记录阅读位置" : "记录阅读位置"))
+        // 不禁用正文的阅读定位；真正的朗读入口在下方独立呈现并按 configured 禁用。
+        .contextMenu {
+            if model.media == nil {
+                Button {
+                    model.readSentence(index, lookAhead: session.readingPreferences.lookAhead)
+                } label: {
+                    Label("朗读此句", systemImage: "speaker.wave.2")
+                }
+                .disabled(!model.reading.configured || model.isLoadingAudio || model.audioErrorMessage != nil)
+            }
+        }
     }
 
     @ViewBuilder
     private var audioArea: some View {
         if model.media != nil {
             LessonPlayerControls(audio: model.audio, seek: model.seek, retry: model.retryAudio)
+        }
+        if model.media == nil, model.lesson != nil, !model.isLoadingAudio, model.audioErrorMessage == nil {
+            VStack(spacing: Tokens.Spacing.xs) {
+                HStack {
+                    Button {
+                        if model.reading.isReading { model.reading.stop() }
+                        else { model.readAll(lookAhead: session.readingPreferences.lookAhead) }
+                    } label: {
+                        Label(model.reading.isReading ? "停止朗读" : "整篇朗读",
+                              systemImage: model.reading.isReading ? "stop.fill" : "speaker.wave.2")
+                    }
+                    .disabled(!model.reading.configured || model.lesson?.sentences.isEmpty == true)
+                    .accessibilityIdentifier("lesson.readAll")
+                    if model.reading.isChecking { ProgressView("检查朗读服务…") }
+                }
+                if let notice = model.reading.notice {
+                    Text(notice).foregroundStyle(Tokens.Colors.textSecondary)
+                    Button("重试朗读服务") { Task { await model.reading.refreshCapability() } }
+                        .disabled(model.reading.isChecking)
+                }
+                Text(model.reading.configured ? "点按句子可单句朗读。" : "朗读不可用时仍可点按句子记录阅读位置。")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textSecondary)
+            }
+            .padding(.vertical, Tokens.Spacing.xs)
         }
         if model.isLoadingAudio {
             ProgressView("正在读取音频…").padding(.vertical, Tokens.Spacing.xs)
