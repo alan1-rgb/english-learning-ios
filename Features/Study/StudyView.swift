@@ -83,6 +83,15 @@ struct StudyView: View {
             .navigationTitle("学习")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    // 在学习页内推入语法模块，沿用当前导航栈；返回后仍保留原来的卡片状态。
+                    NavigationLink {
+                        GrammarView(service: model.grammarService)
+                    } label: {
+                        Label("语法", systemImage: "text.book.closed")
+                    }
+                    .accessibilityIdentifier("study.grammar")
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     // 从学习页推入生词本，返回时保留当前卡片与尚未确认的评分。
                     NavigationLink {
