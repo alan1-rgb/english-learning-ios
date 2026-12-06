@@ -18,6 +18,8 @@ final class ChatHistoryModel: ObservableObject {
     @Published private(set) var capabilityMessage: String?
     let reading: ChatReadingModel
     let voice: ChatVoiceInputModel
+    let images: ChatImageInputModel
+    private var imageObservation: AnyCancellable?
     private var voiceObservation: AnyCancellable?
     private var voiceSendTask: Task<Void, Never>?
     private var readingObservation: AnyCancellable?
@@ -32,10 +34,18 @@ final class ChatHistoryModel: ObservableObject {
         conversation != nil && !isLoading && !isSending && capabilities?.configured == true
             && !isCheckingCapabilities && (turns.isEmpty || turns.last?.status == .done)
     }
-    var canRecordVoice: Bool { canStartTurn && capabilities?.transcriptionAvailable == true }
+    // 选图期间不启动自动发送语音，避免未明确确认的图片被另一种输入模式顺带发送。
+    var canRecordVoice: Bool {
+        canStartTurn && capabilities?.transcriptionAvailable == true && images.items.isEmpty && !images.isBusy
+    }
+    var canSelectImages: Bool {
+        canStartTurn && !voice.isBusy && voice.file == nil && !images.isBusy
+            && capabilities?.visionAvailable == true
+    }
     var canSend: Bool {
-        canStartTurn && !voice.isBusy && voice.file == nil
-            && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canStartTurn && !voice.isBusy && voice.file == nil && images.isReady
+            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.items.isEmpty)
+            && (images.items.isEmpty || capabilities?.visionAvailable == true)
             && draft.utf16.count <= maxTextLength
     }
 
@@ -55,6 +65,7 @@ final class ChatHistoryModel: ObservableObject {
          voice: ChatVoiceInputModel? = nil) {
         self.conversationId = conversationId
         self.service = service
+        self.images = ChatImageInputModel(service: service)
         self.reading = reading ?? ChatReadingModel(service: service.ttsService)
         self.voice = voice ?? ChatVoiceInputModel(
             recorder: LessonRecorder(directoryProvider: ChatRecordingFile.directory), service: service
@@ -63,6 +74,7 @@ final class ChatHistoryModel: ObservableObject {
         audioObservation = audio.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         readingObservation = self.reading.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         voiceObservation = self.voice.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        imageObservation = self.images.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         self.voice.canBegin = { [weak self] in self?.canRecordVoice == true }
         self.voice.onWillRecord = { [weak self] in self?.stopAudio(); self?.reading.stop() }
         self.voice.onText = { [weak self] text in
@@ -122,8 +134,9 @@ final class ChatHistoryModel: ObservableObject {
     }
 
     func send() async {
-        guard canSend else { return }
-        let turn = ChatTurnState(text: draft, key: UUID())
+        guard canSend, let attachments = images.takeReady() else { return }
+        // 同步接管全部图片后才启动 SSE，双击发送不会创建两个共享附件的回合。
+        let turn = ChatTurnState(text: draft, key: UUID(), attachments: attachments)
         sendBaseline = Set(conversation?.turns.map(\.id) ?? [])
         turns.append(turn)
         await run(turn)
@@ -132,7 +145,8 @@ final class ChatHistoryModel: ObservableObject {
     /// 先同步接管文件和占用发送槽，再调度 SSE，防止转写回调与另一次点击同时新建回合。
     /// 文件从输入面板移交给此回合，之后无论断线还是返回 failed 都由气泡提供原请求重试。
     private func enqueueVoice(text: String, recording: ChatRecordingFile, result: ChatTranscription) -> Bool {
-        guard canStartTurn, let audioID = recording.audioID, !audioID.isEmpty,
+        guard canStartTurn, images.items.isEmpty, !images.isBusy,
+              let audioID = recording.audioID, !audioID.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf16.count <= maxTextLength else { return false }
         let turn = ChatTurnState(text: text, key: UUID(), recording: recording, transcription: result)
@@ -207,7 +221,8 @@ final class ChatHistoryModel: ObservableObject {
         do {
             let stream: AsyncStream<Result<SSEEvent, APIError>>
             if let key = turn.idempotencyKey {
-                stream = try service.sendTurn(conversationID: conversationId, text: turn.input, key: key, audioID: turn.localAudioID)
+                stream = try service.sendTurn(conversationID: conversationId, text: turn.input, key: key,
+                                              audioID: turn.localAudioID, imageIDs: turn.localImages.map(\.id))
             } else if let id = turn.serverID {
                 stream = try service.retryTurn(conversationID: conversationId, turnID: id)
             } else { throw APIError.invalidResponse }
@@ -245,7 +260,8 @@ final class ChatHistoryModel: ObservableObject {
                     } else {
                         authoritative = detail.turns.first {
                             !sendBaseline.contains($0.id) && $0.userText == turn.input
-                                && $0.audioId == turn.localAudioID && $0.images.isEmpty && $0.replyLanguage == "english"
+                                && $0.audioId == turn.localAudioID
+                                && $0.images.map(\.id) == turn.localImages.map(\.id) && $0.replyLanguage == "english"
                         }
                     }
                     guard let authoritative = authoritative else { throw APIError.invalidResponse }
@@ -300,7 +316,8 @@ final class ChatHistoryModel: ObservableObject {
                 var pending = pending
                 pending.hidesUserMessage = detail.turns.contains {
                     !sendBaseline.contains($0.id) && $0.userText == pending.input
-                        && $0.audioId == pending.localAudioID && $0.images.isEmpty && $0.replyLanguage == "english"
+                        && $0.audioId == pending.localAudioID
+                        && $0.images.map(\.id) == pending.localImages.map(\.id) && $0.replyLanguage == "english"
                 }
                 return pending
             }
@@ -311,6 +328,7 @@ final class ChatHistoryModel: ObservableObject {
     func deactivate() {
         generation = UUID()
         voice.suspend()
+        images.suspend()
         voiceSendTask?.cancel()
         voiceSendTask = nil
         streamTask?.cancel()

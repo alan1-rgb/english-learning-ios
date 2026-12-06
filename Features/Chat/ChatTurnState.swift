@@ -22,6 +22,17 @@ struct ChatTurnState: Identifiable {
     var recording: ChatRecordingFile?
     var localAudioID: String?
     var transcription: ChatTranscription?
+    // 上传成功的有序引用永久属于原请求；JPEG 仅用于本地预览，正式完成后可以释放。
+    var localImages: [ChatImage] = []
+    var localImageData: [String: Data] = [:]
+
+    init(text: String, key: UUID, attachments: [ChatImageAttachment]) {
+        self.init(text: text, key: key)
+        localImages = attachments.compactMap(\.reference)
+        for attachment in attachments {
+            if let image = attachment.reference { localImageData[image.id] = attachment.payload.data }
+        }
+    }
 
     init(text: String, key: UUID, recording: ChatRecordingFile, transcription: ChatTranscription) {
         self.init(text: text, key: key)
@@ -53,7 +64,11 @@ struct ChatTurnState: Identifiable {
     var audioID: String? { serverTurn?.audioId ?? localAudioID }
     var createdAt: String { serverTurn?.createdAt ?? localCreatedAt }
     var userMessage: ChatUserMessage {
-        serverTurn?.userMessage ?? ChatUserMessage(text: input, audioId: localAudioID, images: [], createdAt: createdAt)
+        var message = serverTurn?.userMessage ?? ChatUserMessage(
+            text: input, audioId: localAudioID, images: localImages, createdAt: createdAt
+        )
+        message.localImageData = localImageData
+        return message
     }
     var suggestions: ChatSuggestions {
         ChatSuggestions(language: suggestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? suggestion : nil,
@@ -75,6 +90,7 @@ struct ChatTurnState: Identifiable {
             // 服务端已完成且保有音频，释放本机备份；失败和 pending 仍保留用于恢复。
             recording = nil
             transcription = nil
+            localImageData = [:]
         case .failed: status = .failed
         }
     }

@@ -38,6 +38,8 @@ struct ChatHistoryAudioButton: View {
 struct ChatHistoryImageView: View {
     let image: ChatImage
     let service: ChatService
+    var localData: Data? = nil
+    @State private var showsPreview = false
     @State private var thumbnail: UIImage?
     @State private var loadGeneration = UUID()
     @State private var errorMessage: String?
@@ -46,12 +48,16 @@ struct ChatHistoryImageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             if let thumbnail = thumbnail {
-                Image(uiImage: thumbnail)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.button))
-                    .accessibilityLabel("用户发送的图片")
+                Button { showsPreview = true } label: {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 160)
+                        .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("用户发送的图片，点击查看大图")
+                .sheet(isPresented: $showsPreview) { ChatImagePreviewView(image: thumbnail) }
             } else if let message = errorMessage {
                 Label(message, systemImage: "photo")
                 Button("重试加载图片") { retryCount += 1 }
@@ -65,6 +71,11 @@ struct ChatHistoryImageView: View {
 
     private func load() async {
         guard thumbnail == nil else { return }
+        // 新发送的气泡立即使用本地预览；历史没有本地数据时才下载，避免上传完又立刻请求同一图片。
+        if let localData = localData, let local = UIImage(data: localData) {
+            thumbnail = local
+            return
+        }
         // 快速离页再返回时，旧任务可能还没完成取消。新任务必须立即接管，不能被旧 loading 状态挡住。
         // 用代次判断结果归属；旧任务的成功、失败或清理都不能改写新任务的显示状态。
         let generation = UUID()
