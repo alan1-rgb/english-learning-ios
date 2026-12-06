@@ -1,0 +1,262 @@
+import Foundation
+import XCTest
+@testable import EnglishLearning
+
+@MainActor
+final class ChatVoiceInputModelTests: XCTestCase {
+    func testPermissionDeniedAndStartFailureNeverUpload() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        recorder.permission = false
+        await model.beginPress()?.value
+        XCTAssertTrue(model.permissionDenied)
+        XCTAssertFalse(model.isHolding)
+        XCTAssertEqual(recorder.starts, 0)
+        recorder.permission = true
+        recorder.startFails = true
+        await model.beginPress()?.value
+        XCTAssertFalse(model.permissionDenied)
+        XCTAssertEqual(model.phase, .failed)
+        XCTAssertNil(model.file)
+        XCTAssertTrue(service.calls.isEmpty)
+    }
+
+    func testReleaseWhilePermissionPendingCannotStartLateRecording() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let gate = ChatVoiceTestGate<Bool>()
+        recorder.permissionHandler = { await gate.wait() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        let operation = model.beginPress()
+        await fulfillment(of: [gate.entered], timeout: 2)
+        XCTAssertEqual(model.phase, .permission)
+        XCTAssertNil(model.beginPress(), "权限期间不能重复申请")
+        model.endPress()
+        gate.resolve(true)
+        await operation?.value
+        XCTAssertEqual(recorder.starts, 0)
+        XCTAssertFalse(model.isHolding)
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertTrue(service.calls.isEmpty)
+    }
+
+    func testCancelZoneShortPressAndSystemCancelDeleteWithoutUpload() async throws {
+        for action in ["cancel", "short", "system"] {
+            let recorder = try ChatVoiceTestRecorder()
+            defer { recorder.cleanup() }
+            let service = ChatVoiceTestService()
+            let model = ChatVoiceInputModel(recorder: recorder, service: service)
+            await model.beginPress()?.value
+            let url = try XCTUnwrap(recorder.lastURL)
+            recorder.tick(action == "short" ? 0.999 : 1.5)
+            if action == "cancel" { model.move(x: 0, y: -40, width: 200) }
+            if action == "system" { model.cancelHold() } else { await model.endPress()?.value }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertNil(model.file)
+            XCTAssertTrue(service.calls.isEmpty)
+            XCTAssertEqual(recorder.stops, 1)
+            XCTAssertNil(model.endPress())
+        }
+    }
+
+    func testTextGestureOnlyFillsDraftAndDeletesSuccessfulLocalFile() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        model.usesVoice = true
+        var draft: String?
+        model.onText = { draft = $0 }
+        model.onVoice = { _, _, _ in XCTFail("转文字不能创建回合"); return false }
+        await model.beginPress()?.value
+        recorder.tick()
+        let url = try XCTUnwrap(recorder.lastURL)
+        model.move(x: 200, y: -40, width: 200)
+        await model.endPress()?.value
+        XCTAssertEqual(draft, "I like coffee.")
+        XCTAssertEqual(service.calls.count, 1)
+        XCTAssertEqual(service.calls.first?.1, .text)
+        XCTAssertEqual(service.calls.first?.2, recorder.bytes)
+        XCTAssertFalse(model.usesVoice)
+        XCTAssertNil(model.file)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testVoiceHandsOffOriginalFileAndOnlyFinalTranscript() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        var owned: ChatRecordingFile?
+        var text: String?
+        model.onVoice = { value, file, result in
+            text = value
+            owned = file
+            XCTAssertEqual(result.pronunciationIssues.count, 1)
+            return true
+        }
+        await model.beginPress()?.value
+        recorder.tick()
+        let url = try XCTUnwrap(recorder.lastURL)
+        await model.endPress()?.value
+        XCTAssertEqual(text, "I like coffee.")
+        XCTAssertEqual(service.calls.first?.1, .voice)
+        XCTAssertEqual(owned?.audioID, chatVoiceAudioID)
+        XCTAssertEqual(owned?.durationMs, 1_500)
+        XCTAssertNil(model.file)
+        XCTAssertEqual(try Data(contentsOf: url), recorder.bytes)
+        owned = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "最后一个所有者释放时才删除文件")
+    }
+
+    func testNetworkAndBusinessFailureKeepFileAndRetrySameMode() async throws {
+        for businessFailure in [false, true] {
+            let recorder = try ChatVoiceTestRecorder()
+            defer { recorder.cleanup() }
+            let service = ChatVoiceTestService()
+            service.handler = {
+                if businessFailure { return try chatTranscriptionValue(status: "UNAVAILABLE", text: nil) }
+                throw APIError.network(URLError(.notConnectedToInternet))
+            }
+            let model = ChatVoiceInputModel(recorder: recorder, service: service)
+            await model.beginPress()?.value
+            recorder.tick()
+            model.move(x: 200, y: -80, width: 200)
+            let url = try XCTUnwrap(recorder.lastURL)
+            await model.endPress()?.value
+            XCTAssertEqual(model.phase, .failed)
+            XCTAssertEqual(try Data(contentsOf: url), recorder.bytes)
+            XCTAssertTrue(model.canRetry)
+            XCTAssertNil(model.beginPress(), "失败文件不能被新录音无提示覆盖")
+            service.handler = nil
+            var text: String?
+            model.onText = { text = $0 }
+            await model.retry()?.value
+            XCTAssertEqual(text, "I like coffee.")
+            XCTAssertEqual(service.calls.map { $0.1 }, [.text, .text])
+            XCTAssertEqual(service.calls.map { $0.0 }, [url, url])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    func testSuspendCancelsLateTranscriptionAndRetainsFileForRetry() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let gate = ChatVoiceTestGate<ChatTranscription>()
+        service.handler = { await gate.wait() }
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        var deliveries = 0
+        model.onVoice = { _, _, _ in deliveries += 1; return true }
+        await model.beginPress()?.value
+        recorder.tick()
+        let url = try XCTUnwrap(recorder.lastURL)
+        let task = model.endPress()
+        await fulfillment(of: [gate.entered], timeout: 2)
+        XCTAssertNil(model.retry())
+        XCTAssertNil(model.beginPress())
+        model.suspend()
+        gate.resolve(try chatTranscriptionValue())
+        await task?.value
+        XCTAssertEqual(deliveries, 0)
+        XCTAssertEqual(model.phase, .failed)
+        XCTAssertEqual(try Data(contentsOf: url), recorder.bytes)
+        service.handler = nil
+        await model.retry()?.value
+        XCTAssertEqual(deliveries, 1)
+        XCTAssertNil(model.file)
+    }
+
+    func testInterruptionSavesWithoutSendingAndDiscardCleansFile() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        await model.beginPress()?.value
+        recorder.tick()
+        let url = try XCTUnwrap(recorder.lastURL)
+        recorder.onFailure?("来电中断")
+        XCTAssertEqual(model.phase, .failed)
+        XCTAssertNotNil(model.file)
+        XCTAssertFalse(model.isHolding)
+        XCTAssertTrue(service.calls.isEmpty)
+        XCTAssertNil(model.endPress())
+        model.discard()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(model.canRecord)
+    }
+
+    func testStopFailureDeletesInvalidRecordingAndCannotRetry() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        await model.beginPress()?.value
+        recorder.tick()
+        recorder.stopFails = true
+        let url = try XCTUnwrap(recorder.lastURL)
+        await model.endPress()?.value
+        XCTAssertEqual(model.phase, .failed)
+        XCTAssertFalse(model.canRetry)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(service.calls.isEmpty)
+    }
+
+    func testTimeoutForcesVoiceOnceAndIgnoresLateMeterOrRelease() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let delivered = expectation(description: "到上限后发送一次")
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        var count = 0
+        model.onVoice = { _, _, _ in count += 1; delivered.fulfill(); return true }
+        await model.beginPress()?.value
+        model.move(x: 0, y: -100, width: 200)
+        recorder.tick(.nan, .infinity)
+        XCTAssertEqual(model.durationMs, 0)
+        XCTAssertEqual(model.levels.last, 0)
+        recorder.tick(120, 1)
+        recorder.tick(121, 1)
+        XCTAssertNil(model.endPress())
+        await fulfillment(of: [delivered], timeout: 2)
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(service.calls.count, 1)
+        XCTAssertEqual(service.calls.first?.1, .voice)
+        XCTAssertEqual(recorder.stops, 1)
+    }
+
+    func testReleaseUsesHardwareDurationInsteadOfStaleMeterTick() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        var deliveredDuration: Int?
+        model.onVoice = { _, file, _ in deliveredDuration = file.durationMs; return true }
+        await model.beginPress()?.value
+        recorder.tick(0.99)
+        recorder.currentDuration = 1.05
+        await model.endPress()?.value
+        XCTAssertEqual(service.calls.count, 1)
+        XCTAssertEqual(deliveredDuration, 1_050)
+        XCTAssertEqual(model.phase, .idle)
+    }
+
+    func testFailedHandoffRetriesCachedResultWithoutUploadingAgain() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        model.onVoice = { _, _, _ in false }
+        await model.beginPress()?.value
+        recorder.tick()
+        await model.endPress()?.value
+        XCTAssertEqual(model.phase, .failed)
+        model.onVoice = { _, _, _ in true }
+        await model.retry()?.value
+        XCTAssertEqual(service.calls.count, 1)
+        XCTAssertEqual(model.phase, .idle)
+    }
+}

@@ -18,6 +18,17 @@ struct ChatTurnState: Identifiable {
     var showsSuggestions = false
     // GET 已展示同文新轮次时，只隐藏重复的乐观用户气泡；请求键仍保留，不能凭正文确认归属。
     var hidesUserMessage = false
+    // 回合与输入面板通过引用交接文件；网络失败保留文件，正式完成后才释放。
+    var recording: ChatRecordingFile?
+    var localAudioID: String?
+    var transcription: ChatTranscription?
+
+    init(text: String, key: UUID, recording: ChatRecordingFile, transcription: ChatTranscription) {
+        self.init(text: text, key: key)
+        self.recording = recording
+        localAudioID = recording.audioID
+        self.transcription = transcription
+    }
 
     init(text: String, key: UUID) {
         id = "local-\(key.uuidString)"
@@ -39,14 +50,15 @@ struct ChatTurnState: Identifiable {
     }
 
     var serverID: String? { serverTurn?.id }
+    var audioID: String? { serverTurn?.audioId ?? localAudioID }
     var createdAt: String { serverTurn?.createdAt ?? localCreatedAt }
     var userMessage: ChatUserMessage {
-        serverTurn?.userMessage ?? ChatUserMessage(text: input, audioId: nil, images: [], createdAt: createdAt)
+        serverTurn?.userMessage ?? ChatUserMessage(text: input, audioId: localAudioID, images: [], createdAt: createdAt)
     }
     var suggestions: ChatSuggestions {
         ChatSuggestions(language: suggestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? suggestion : nil,
-                        pronunciation: serverTurn?.suggestions.pronunciation,
-                        issues: serverTurn?.pronunciationIssues ?? [])
+                        pronunciation: serverTurn == nil ? transcription?.pronunciationFeedback : serverTurn?.suggestions.pronunciation,
+                        issues: serverTurn?.pronunciationIssues ?? transcription?.pronunciationIssues ?? [])
     }
 
     /// GET 和 completed 事件都是正式快照；用服务端全文替换 delta，不能再把全文追加一遍。
@@ -58,7 +70,11 @@ struct ChatTurnState: Identifiable {
         failureMessage = nil
         switch turn.status {
         case .pending: status = .pending
-        case .completed: status = .done
+        case .completed:
+            status = .done
+            // 服务端已完成且保有音频，释放本机备份；失败和 pending 仍保留用于恢复。
+            recording = nil
+            transcription = nil
         case .failed: status = .failed
         }
     }

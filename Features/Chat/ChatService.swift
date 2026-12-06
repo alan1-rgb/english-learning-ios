@@ -45,20 +45,23 @@ struct ChatService {
     var ttsService: TTSService { TTSService(client: client) }
 
     /// 幂等请求必须保留原正文，不能在重试时 trim 或重新读取输入框里的新文字。
-    func sendTurn(conversationID: String, text: String, key: UUID) throws -> AsyncStream<Result<SSEEvent, APIError>> {
+    func sendTurn(conversationID: String, text: String, key: UUID, audioID: String? = nil) throws -> AsyncStream<Result<SSEEvent, APIError>> {
         try Self.validateID(conversationID)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf16.count <= 2_000 else {
             throw APIError.invalidRequest("请输入 1 至 2000 个 UTF-16 单位的正文。")
         }
+        // 语音先经二进制转写接口保存附件；回合必须同时提交转写正文和原 audioId。
+        // 同一失败回合重试时沿用这两个值，不能退化成一条纯文字消息。
+        if let audioID = audioID { try Self.validateID(audioID) }
         struct Send: Encodable {
             let text: String
             let imageIds: [String] = []
-            let audioId: String? = nil
+            let audioId: String?
             let replyLanguage = "english"
         }
         return client.sseClient.stream(
             path: "\(Self.path)/\(conversationID)/turns/stream", method: .post,
-            body: try JSONEncoder().encode(Send(text: text)), idempotencyKey: key
+            body: try JSONEncoder().encode(Send(text: text, audioId: audioID)), idempotencyKey: key
         )
     }
 
@@ -69,6 +72,16 @@ struct ChatService {
         try Self.validateID(turnID)
         return client.sseClient.stream(
             path: "\(Self.path)/\(conversationID)/turns/\(turnID)/retry/stream", method: .post
+        )
+    }
+
+    /// mode=text 只做 ASR；默认 voice 的 Gemini→ASR 回落完全由服务器处理。
+    /// 不给此接口附加幂等承诺，也不自动重试，失败后由用户决定是否重新上传。
+    func transcribe(fileURL: URL, mode: ChatTranscriptionMode) async throws -> ChatTranscription {
+        let multipart = try ChatAudioMultipart.make(fileURL: fileURL)
+        return try await client.sendMultipart(
+            path: "\(Self.path)/transcription", body: multipart.body, boundary: multipart.boundary,
+            queryItems: mode == .text ? [URLQueryItem(name: "mode", value: "text")] : [], timeout: 90
         )
     }
 

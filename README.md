@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本流式回合与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本流式回合、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -100,9 +100,9 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 
 ## AI 聊天列表、历史与流式回合（2.6 / 2.7，Features/Chat）
 
-对话 Tab 展示当前账号的会话列表，支持选择场景、历史回看、文本发送、流式回复、失败重试与 AI 回复朗读。历史图片和用户原录音继续可查看、回放；本阶段没有聊天录音上传、图片上传或删除入口。
+对话 Tab 展示当前账号的会话列表，支持选择场景、历史回看、文本发送、语音输入、流式回复、失败重试与 AI 回复朗读。历史图片和用户原录音可查看、回放；当前没有图片上传或删除入口。
 
-- **发送与状态**：`POST /api/v1/ai/conversations/{id}/turns/stream` 携带原始 `text`、空 `imageIds`、默认 `replyLanguage=english` 和 `Idempotency-Key`，可选的 `audioId` 不提供。服务能力与文本长度控制发送按钮，长度使用后端一致的 UTF-16 单位。界面状态为 `pending / streaming / done / failed`，其中 `done` 对应服务器 `completed`。等待动画采用参考图的暖色双星和柔光，支持减弱动态效果。
+- **发送与状态**：`POST /api/v1/ai/conversations/{id}/turns/stream` 携带原始 `text`、空 `imageIds`、默认 `replyLanguage=english` 和 `Idempotency-Key`；纯文字不提供 `audioId`，语音回合携带转写接口返回的原 `audioId`。服务能力与文本长度控制发送按钮，长度使用后端一致的 UTF-16 单位。界面状态为 `pending / streaming / done / failed`，其中 `done` 对应服务器 `completed`。等待动画采用参考图的暖色双星和柔光，支持减弱动态效果。
 - **SSE 契约**：复用 `SSEClient` 的 POST 和 Bearer 支持。`delta` 必须只有字符串 `text`；其中是原始 JSON 分块，增量解析顶层 `reply` 后才呈现和朗读，`suggestion` 不预览。`reset` 必须为空对象，会清空预览解析器和 TTS 队列。`result` 的完整 Detail 是已落库权威结果；`error` 严格读取 `code / message`，映射对应 HTTP 状态。未知事件、畸形 payload 或缺少 result 的 EOF 均失败，不自动重连或自动重发。
 - **轮次重试与草稿**：发送失败保留原输入和原键，用户随后修改输入框也不会改变原请求。未确认发送仍重放原 `turns/stream`，拿到正式结果后才转为轮次重试；已保存末轮使用 `POST /{id}/turns/{turnId}/retry/stream`，无正文、无新键。服务端 pending 租约有效时可能只返回 pending，页面保留处理状态并允许刷新或再次检查。上一轮未完成时禁止新增消息，重复点击不创建并发发送。
 - **恢复与生命周期**：进入会话、返回前台和下拉刷新读取 GET 详情；已有流进行中时不以并发 GET 覆盖预览。GET 不含幂等键，不能根据同文消息猜测本地发送成功，因此未确认请求继续保留并可用原键确认。离页、切 Tab 和后台取消 SSE、音频与 TTS，迟到响应按代次丢弃。列表模型在本次登录内缓存会话模型，返回再进入不会丢失草稿和请求键；App 重启后只恢复服务器 GET 历史，不承诺未发送草稿持久化。
@@ -122,6 +122,20 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 新增 `Tests/ChatStreamTests.swift` 覆盖事件严格校验、错误映射、跨块 JSON/Unicode 解析、状态流转、缺失 result、reset、原键重放、retry 无正文、GET pending 恢复、编辑草稿不被旧结果清空、重复发送、取消和建议折叠/单一展示来源；`Tests/ChatReadingModelTests.swift` 用假合成句柄覆盖聊天分组、前瞻、预合成、短尾和清理；`Tests/SSEClientTests.swift` 补充 POST、401 和会话隔离。所有测试均自动纳入现有 XcodeGen scheme，不接真实后端。
 
 本机 Linux 的工程/资源及 Tree-sitter Swift 语法检查不能证明 Swift 类型检查、XCTest 或 archive 通过。合入方需手动触发现有 workflow，确认 XCTest **实际执行、计数非零且零失败**，再确认 Release archive 成功，并保留 `xctest-results`。人工验收需检查：发送前等待动画、逐段回复、断线重试不新增同一消息、pending 刷新恢复、流式和历史朗读、停止/新回合清队列、前瞻开关账号隔离、建议折叠及发音单次展示、后台取消、深色与大字体。
+
+## AI 聊天语音输入（Features/Chat）
+
+输入栏话筒切换「按住说话」与键盘。按住约 0.2 秒启动权限检查和 `AVAudioRecorder`，录制 AAC / `.m4a`；权限拒绝显示系统设置入口。录音时停止聊天音频和 TTS，显示真实音量波形、时长、取消及转文字目标，沿用 Tokens 的标准弹簧和 2 秒呼吸动画，支持减弱动态效果。
+
+- **三态手势**：以按下时按钮坐标为基准，按钮上方 40 点进入选择区；横向比例 `<0.4` 为取消、`>0.6` 为转文字，中间含边界保持语音。松手原地上传语音，取消区删除本地文件，文字区仅回填可编辑草稿，不发送回合。小于 1 秒丢弃；120 秒上限按 Web 规则强制结束为语音，即使手指在取消或转文字区。系统触摸取消始终丢弃，不走发送。
+- **二进制接口**：`POST /api/v1/ai/conversations/transcription`，multipart 只有 `file`，文件名固定 `recording.m4a`、MIME `audio/mp4`，不做 base64。最多 10 MiB，客户端超时 90 秒。默认 voice 路径由服务端选择 Gemini/ASR 并完成回落；文字模式显式 `?mode=text`，只走 ASR。本接口不支持上传幂等，失败只在用户重试时再次上传，不自行回落或自动重传。
+- **结果与来源**：解析大写 `COMPLETED / FAILED / UNAVAILABLE`、`transcript / audioId / audioUrl / pronunciationFeedback / pronunciationIssues`。成功普通语音继续把原正文、UUID `audioId`、空图片列表和默认英文回复提交给现有 SSE 回合。用户气泡标注「语音转写」且不混入点评；AI 建议默认折叠，最终 `suggestion` 存在时不重复展示原点评。DTO 没有 provider/source 字段，客户端不猜测具体提供商，也不把发音建议称为精确评分。`transcriptionAvailable=true` 仅表明默认路由可用，文字模式仍可能返回 `UNAVAILABLE`。
+- **草稿与重试**：转文字追加到已有键盘草稿并切回键盘，不创建回合。上传/转写失败保留原文件、操作模式，提供重试/丢弃；成功转写但暂时不能新增回合时缓存转写结果。回合发送失败保留同一个音频 ID、正文、幂等键和本机文件，重试不重复上传；确认服务端 failed/pending 后使用原轮次 retry。GET 不能仅凭同文或附件推断原请求已确认。普通语音发送不会清空键盘草稿。
+- **文件与生命周期**：聊天使用不参与备份的 `Application Support/ChatRecordings/<进程UUID>` 独立目录，文件由独占对象管理；下次进程首次准备聊天录音目录时清理旧进程的 UUID 目录，不触碰课文录音或未知文件。松手读取录音器即时长度，避免用上次波形采样误判 1 秒边界。短录音、手势取消、明确丢弃、成功转文字、正式回合完成及本次登录模型释放时删除本地文件；失败/pending 保留。权限期间松手阻止迟到授权启动录音；后台、离页和音频中断保存有效录音待用户重试，不自动发送。异步上传取消后忽略迟到结果。会话列表缓存模型，因此返回会话可继续重试；不承诺 App 被杀后恢复未发送草稿。
+
+对齐依据为允许只读的后端 `conversation/`、`speaking/`，Web `ConversationRecorder.vue` 与 `shared/domain/recordingGesture.ts`；视觉参考 `wechat-337-19311.png`、`wechat-337-19321.png`、`wechat-337-19331.png`、`anim-refs/voice-recorder-1-825.png`。iOS 松手后才上传完整录音，没有发送录音中的片段做实时文字预览；不声称像素级复刻。Web PR #55–#58 的远端核验情况见本次 PR 描述。
+
+新增 `ChatRecordingGestureTests`、`ChatRecordingFileTests`、`ChatVoiceInputModelTests`、`ChatVoiceServiceTests`、`ChatVoiceHistoryTests`，用 mock 录音器、可控 continuation 和 URLProtocol 验证边界、权限迟到、取消/超时、文件删除与失败保留、multipart 原始字节、状态/结果解析、账号隔离、转文字不发送、语音原键重试及正式建议单次展示。测试由现有 XcodeGen scheme 自动纳入。Linux 静态检查不能证明这些 XCTest 或 iOS archive 通过；合入方须触发现有 workflow，检查实际执行的非零 XCTest 计数、零失败及 Release archive 成功，并保留 `.xcresult`。真机补验权限首次授权/拒绝恢复、长按滑动/滑回、录音中来电/后台、120 秒、离线重试、深色/大字体/减弱动态效果。
 
 ## 课文逐句跟读（Features/Lessons）
 

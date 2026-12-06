@@ -44,7 +44,8 @@ targets:
         CFBundleDisplayName: 英语学习
         CFBundleDevelopmentRegion: zh-Hans
         # iOS 在首次录音前展示这段用途说明；缺少该键会让系统拒绝麦克风权限请求。
-        NSMicrophoneUsageDescription: 用于录制课文逐句跟读，供你回放并上传转写，与原句进行文本对照。
+        # 同一权限同时用于课文跟读与聊天；明确说明音频将上传转写及生成发音建议。
+        NSMicrophoneUsageDescription: 用于课文逐句跟读和 AI 聊天语音输入，录音可回放并上传转写，生成文本对照或发音建议。
         # 只声明竖屏，不通过强制旋转代码改变系统方向。
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
