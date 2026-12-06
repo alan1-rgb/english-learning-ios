@@ -55,15 +55,11 @@ jobs:
         id: prepare-simulator
         run: |
           # 先完成当前 Xcode 的首次启动初始化，确保 CoreSimulator 服务可以连接。
-          # 输出已安装的 runtime，只有缺少可用 iOS runtime 时才下载，不切换 archive 的 SDK。
+          # runner 已核实预装 iOS runtime；输出清单用于诊断，不下载平台或切换 archive 的 SDK。
           xcodebuild -runFirstLaunch
           mkdir -p build
           xcrun simctl list runtimes
-          xcrun simctl list --json available > build/simulators.json
-          if ! python3 -I -c 'import json; import sys; data = json.load(open("build/simulators.json")); sys.exit(0 if any(r["isAvailable"] and ".iOS-" in r["identifier"] for r in data["runtimes"]) else 1)'; then
-            xcodebuild -downloadPlatform iOS
-            xcrun simctl list --json available > build/simulators.json
-          fi
+          xcrun simctl list --json > build/simulators.json
           python3 -I - <<'PY'
           import json
           import os
@@ -79,11 +75,13 @@ jobs:
               major, minor, patch = (parts + [0, 0])[:3]
               return (major << 16) | (minor << 8) | patch
 
-          runtimes = sorted(
-              (item for item in inventory["runtimes"]
-               if item["isAvailable"] and ".iOS-" in item["identifier"]),
-              key=lambda item: version_number(item["version"]), reverse=True,
-          )
+          # 镜像可能同时安装多代 Xcode 的 runtime，选与当前 Simulator SDK 一致的版本。
+          sdk = subprocess.check_output([
+              "xcrun", "--sdk", "iphonesimulator", "--show-sdk-version",
+          ], text=True).strip()
+          runtimes = [item for item in inventory["runtimes"]
+                      if item["isAvailable"] and ".iOS-" in item["identifier"]
+                      and version_number(item["version"]) == version_number(sdk)]
           for runtime in runtimes:
               version = version_number(runtime["version"])
               devices = [item for item in inventory["devicetypes"]
