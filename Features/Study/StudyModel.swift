@@ -51,6 +51,8 @@ final class StudyModel: ObservableObject {
     let wordbookService: WordbookService
     // 语法与闪卡共享同一登录客户端，但答题状态由语法页面独立管理，不改变闪卡队列。
     let grammarService: GrammarService
+    // 配对只读取题目，不复用闪卡的评分流程；依赖从这里传入，不必改动根 Tab 或新建全局客户端。
+    let matchingService: MatchingService
     private let sessionContext: SessionContext
     private let sessionIdentifier: UUID
     private var pending: PendingReview?
@@ -60,6 +62,7 @@ final class StudyModel: ObservableObject {
         self.service = service
         wordbookService = WordbookService(client: service.client)
         grammarService = GrammarService(client: service.client)
+        matchingService = MatchingService(client: service.client)
         self.sessionContext = sessionContext
         sessionIdentifier = sessionContext.identifier
     }
