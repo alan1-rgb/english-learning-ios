@@ -130,6 +130,22 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 
 **验证交接**：Linux 上只运行工程/资源静态检查和 Swift 语法解析，未运行 Swift 类型检查、XCTest、模拟器或 archive。合入后由合入方触发 `.github/workflows/ios-ipa.yml`，确认 XCTest 实际执行、计数非零且零失败，保存 `xctest-results`，并确认 Release archive 成功。人工验收应覆盖：空词书与新建、启停和优先级失败回滚、超过 50 词的分页、标签切换及清除、搜索加词及重复添加、移词后列表与词数、已学词仍按原排期复习、深色与大字体。
 
+## 口语任务、自评与完成历史（Features/SpeakingTasks）
+
+从「学习」页内容区的「口语任务」进入，沿用 Study 的导航栈，不新增 Tab。目录通过 `GET /api/v1/speaking-tasks` 加载完整模板，按 `category` 分组并保留类别和条目的服务端顺序；条目显示 `title`、`scenario` 摘要，以 `taskId` 合并完成次数与最近自评。历史首次加载失败显示「待加载」，不会误报为完成零次。
+
+- **详情与点读**：展示完整 `scenario`、`goal` 和逐条 `patterns`，直接复用 `TTSReadingModel` / `TTSService` 单句播放；切句停止上一句，离页或进入后台停止朗读。TTS 不可用时仍可阅读和完成任务。列表已含完整详情，刷新模板仍调用任务列表接口，不构造不存在的单任务 GET。
+- **自评口径**：沿用 Web「本次自评（1 = 需要帮助，5 = 独立流畅完成）」，默认 3，选项仅 1–5，不添加中间等级文案或机器评分。复盘笔记允许空字符串，最多 2000 个 UTF-16 单位；保留空格、换行和原始文本，超长时提示并禁用提交，不静默截断。
+- **提交与幂等**：`POST /api/v1/speaking-tasks/{id}/completions` 只发送 `{templateVersion: task.version, selfRating, reflection}`，每次新练习生成 UUID `Idempotency-Key`。请求前锁定编辑与重复点击；成功后以服务端回执立即合并列表和历史，按记录 ID 去重。网络中断、取消、5xx 或损坏的成功响应保留原键与正文，使用「重试保存本次完成记录」确认；明确 4xx 解除待确认。409 清理旧请求并刷新模板，刷新失败仍禁止提交旧版；404 提示模板不可用。
+- **历史与统计范围**：`GET /api/v1/me/speaking-task-completions` 当前最多返回最近 100 条，按真实时间倒序展示，同刻以十进制记录 ID 倒序排列；显示完成时的标题快照、本人自评、原始复盘和时间。次数只统计已加载的历史窗口，页面明确提示这一限制，不声称全量累计。历史中的旧版本及已移除任务记录仍可展示；空复盘沿用「未填写复盘笔记」。`targetPatterns` 快照按换行字符串解析，不当作句型数组。
+- **状态与会话**：列表、详情和历史共享记录，POST 回执不会被迟到的旧 GET 覆盖；列表与历史页共用在途历史请求，切页取消一个等待者不会漏载。返回列表再进入同任务保留草稿及待确认键；缓存只存在当前模块内存，退出模块、登出或终止 App 后不持久化。所有请求及 TTS 绑定进入模块时的登录会话，不能借用新账号 token。
+
+新增 `Tests/SpeakingTasksServiceTests.swift`、`SpeakingTasksModelTests.swift`、`SpeakingTaskDetailModelTests.swift` 和独立夹具 `SpeakingTasksTestSupport.swift`，通过现有 `NetworkTestHarness` / `MockURLProtocol` 与真实 APIClient 验证请求路径、Bearer、字段与 UUID、DTO/大 ID/可选字段、日期及时区、分组与合并、100 条窗口、不确定提交原键重试、重复点击与取消、UTF-16 边界、版本冲突恢复、历史请求切页与迟到响应、缓存复用及账号隔离。
+
+只读参考后端 `tasks/` 与 Web `SpeakingView.vue`。新增功能源码放在 `Features/SpeakingTasks`，Study 仅添加入口与服务依赖；不改 `RootTabView`、`Core`、`project.yml` 或 workflow，不引入第三方 iOS 库。现有 XcodeGen 的 `Features` / `Tests` 目录规则自动包含新源码和测试。
+
+**验证交接**：本机 Linux 仅执行工程/资源静态检查、Swift 语法解析和补丁格式检查，未运行 Swift 类型检查、XCTest、模拟器或 archive。合入后由合入方手动触发现有「未签名 IPA 与 SideStore 分发」workflow，确认 `xcodebuild test` 真实执行、测试计数非零且失败为零，并保留 `xctest-results` 中的 `XCTest.xcresult` 和测试计数摘要，再确认 Release archive 成功。人工验收覆盖：分组与空态、任务全文/长句点读、TTS 不可用与后台停止、1–5 自评、空白/超长复盘、连点与断网原键重试、版本更新及刷新失败、返回列表统计更新、任务历史/全局历史、深色/大字体/VoiceOver。本次创建 PR，不自行合入或触发 workflow。
+
 ## 语法学习与答题记录（Features/Grammar）
 
 从「学习」页左上角「语法」进入，沿用 Study 的导航栈，返回后保留闪卡进度。语法列表按 `category` 分组、显示 `title`，支持空态与下拉刷新；以 `pointId` 合并个人汇总，分别展示首答和重试的正确次数、总次数及整数百分比。分母为零显示「未作答」，汇总缺失显示「暂无统计」；汇总请求失败仍可浏览语法点，并提示已有统计可能未更新。
