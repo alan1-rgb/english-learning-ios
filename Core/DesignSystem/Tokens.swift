@@ -71,6 +71,25 @@ enum Tokens {
         // Tab 专用动画独立于标准 spring，不能拿通用弹簧替换参考节点里的 ease-out。
         static let tabSelectionDuration: Double = 0.30
         static let tabSelection = Animation.easeOut(duration: tabSelectionDuration)
+
+        // flashcard-3d.json 1:88 ↔ 1:89、swipe-flipping-cards.json 21:936 → 21:937：
+        // 两者都是 SMART_ANIMATE / EASE_OUT / 300ms，独立于通用 spring 和页面转场。
+        static let flashcardDuration: Double = 0.30
+        static let flashcard = Animation.easeOut(duration: flashcardDuration)
+    }
+
+    enum Flashcard {
+        // flashcard-3d 的卡面为 300×400、圆角 16；iPhone 以可用宽度等比放大。
+        static let aspectRatio: CGFloat = 300.0 / 400.0
+        static let flipAngle: Double = 180
+        // Figma 未规定三维轴与透视；绕 Y 轴和 0.45 透视是 iOS 的交互适配值。
+        static let perspective: CGFloat = 0.45
+        // swipe-cards 首张滑出中心位移约 (-400.1032, 68.1796)，参考屏宽 390。
+        // 按屏宽归一化，适配不同 iPhone；退出倾角来自节点 13:644。
+        static let exitXRatio: CGFloat = -400.1032 / 390
+        static let exitYRatio: CGFloat = 68.1796 / 390
+        static let exitAngle: Double = -19.4845
+        static let rearAngle: Double = 7
     }
 
     enum TabBar {
