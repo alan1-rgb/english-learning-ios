@@ -59,11 +59,19 @@ struct ChatUserMessage {
     let createdAt: String
 }
 
-/// 建议是已有历史的静态投影：语言建议、发音总结、逐词问题统一放在 AI 建议区。
+/// Web 的最终 suggestion 已综合发音信息，不能再把原始发音字段追加一遍。
+/// 尚无最终建议时（例如语音轮次失败），才用结构化字段兜底；它们仍只属于折叠的建议区。
 struct ChatSuggestions {
     let language: String?
     let pronunciation: String?
     let issues: [ChatPronunciationIssue]
+
+    init(language: String?, pronunciation: String?, issues: [ChatPronunciationIssue]) {
+        let text = language.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        self.language = text
+        self.pronunciation = text == nil ? pronunciation : nil
+        self.issues = text == nil ? issues : []
+    }
 
     var isEmpty: Bool { language == nil && pronunciation == nil && issues.isEmpty }
 }

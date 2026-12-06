@@ -24,6 +24,15 @@ final class ChatListModel: ObservableObject {
     private let service: ChatService
     private var creationKeys: [String: UUID] = [:]
     private var listGeneration = UUID()
+    // 导航返回后保留未发送草稿和失败回合的幂等键；整个列表模型随退出登录一起释放。
+    private var histories: [String: ChatHistoryModel] = [:]
+
+    func history(id: String) -> ChatHistoryModel {
+        if let model = histories[id] { return model }
+        let model = ChatHistoryModel(conversationId: id, service: service)
+        histories[id] = model
+        return model
+    }
 
     init(service: ChatService) { self.service = service }
 

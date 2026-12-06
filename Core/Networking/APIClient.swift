@@ -11,6 +11,16 @@ struct APIClient {
     private let sessionContext: SessionContext
     private var expectedSessionIdentifier: UUID?
 
+    /// SSE 复用当前客户端的连接、鉴权、地址和通知中心，方便业务服务使用同一套网络配置。
+    /// 显式传递已绑定的代次：旧 APIClient 即使在换账号后才访问此属性，也不能借用新账号发请求。
+    var sseClient: SSEClient {
+        SSEClient(
+            tokenStore: requestBuilder.tokenStore, session: session, baseURL: requestBuilder.baseURL,
+            notificationCenter: notificationCenter, sessionContext: sessionContext,
+            expectedSessionIdentifier: expectedSessionIdentifier
+        )
+    }
+
     /// 延迟保存必须绑定创建它的登录会话，不能在换账号后读取新 token 并提交旧进度。
     func scopedToCurrentSession() -> APIClient {
         var scoped = self

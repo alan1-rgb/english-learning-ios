@@ -4,11 +4,12 @@ import SwiftUI
 struct ChatHistoryView: View {
     @StateObject private var model: ChatHistoryModel
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var session: AuthSession
     private let service: ChatService
 
-    init(conversationId: String, service: ChatService) {
+    init(model: ChatHistoryModel, service: ChatService) {
         self.service = service
-        _model = StateObject(wrappedValue: ChatHistoryModel(conversationId: conversationId, service: service))
+        _model = StateObject(wrappedValue: model)
     }
 
     var body: some View {
@@ -17,14 +18,15 @@ struct ChatHistoryView: View {
                 LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                     if let conversation = model.conversation {
                         scenarioHeader(conversation)
-                        if conversation.turns.isEmpty {
-                            Text("对话已创建，暂无历史消息。")
+                        if model.turns.isEmpty {
+                            Text("对话已创建，发送一句话开始交流。")
                                 .foregroundStyle(Tokens.Colors.textSecondary)
                                 .frame(maxWidth: .infinity, alignment: .center)
                                 .padding(.vertical, Tokens.Spacing.xl)
                         }
-                        ForEach(conversation.turns) { turn in
-                            ChatTurnView(turn: turn, model: model, service: service)
+                        ForEach(model.turns) { turn in
+                            ChatTurnView(turn: turn, model: model, service: service,
+                                         lookAhead: session.readingPreferences.lookAhead)
                                 .id(turn.id)
                         }
                     }
@@ -47,9 +49,12 @@ struct ChatHistoryView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .refreshable { await model.load() }
-            // 初次打开定位到最近一轮；没有给服务器的数组重新排序或截成 contextRounds 条。
-            .onChange(of: model.conversation?.turns.last?.id) { id in
+            // 新轮次定位到最新气泡；流式正文变化也跟随底部，避免输入框遮住刚收到的内容。
+            .onChange(of: model.turns.last?.id) { id in
                 if let id = id { proxy.scrollTo(id, anchor: .bottom) }
+            }
+            .onChange(of: model.turns.last?.reply) { _ in
+                if model.isSending, let id = model.turns.last?.id { proxy.scrollTo(id, anchor: .bottom) }
             }
         }
         .background(Tokens.Colors.background)
@@ -58,19 +63,61 @@ struct ChatHistoryView: View {
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle(model.conversation?.title ?? "对话历史")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) {
-            Text("当前仅支持查看历史消息。")
-                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textSecondary)
-                .padding(Tokens.Spacing.sm)
-                .frame(maxWidth: .infinity)
-                .background(Tokens.Colors.background)
-        }
-        .onAppear { Task { await model.load() } }
-        .onDisappear { model.stopAudio() }
+        .safeAreaInset(edge: .bottom) { composer }
+        .task { await model.activate() }
+        .onDisappear { model.deactivate() }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { model.stopAudio() }
+            if phase != .active { model.deactivate() }
+            else { Task { await model.activate() } }
         }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            if let message = model.capabilityMessage {
+                ChatCapabilityNotice(message: message, isChecking: model.isCheckingCapabilities) {
+                    Task { await model.refreshCapabilities() }
+                }
+            }
+            if let notice = model.reading.notice {
+                HStack {
+                    Text(notice)
+                    Button("检查朗读") { Task { await model.reading.refreshCapability() } }
+                        .disabled(model.reading.isChecking)
+                }
+                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+            }
+            if model.reading.isReading {
+                Button { model.reading.stop() } label: {
+                    Label("停止朗读", systemImage: "stop.fill")
+                }
+            }
+            HStack(alignment: .bottom, spacing: Tokens.Spacing.sm) {
+                TextField("输入英文消息", text: $model.draft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .padding(Tokens.Spacing.sm)
+                    .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
+                    .accessibilityIdentifier("chat.input")
+                Button { Task { await model.send() } } label: {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .disabled(!model.canSend)
+                .accessibilityLabel("发送消息")
+                .accessibilityIdentifier("chat.send")
+            }
+            if model.draft.utf16.count > model.maxTextLength {
+                Text("消息过长，请缩短后发送（上限 \(model.maxTextLength) 字符，表情可能占多个字符）。")
+                    .foregroundStyle(.red)
+            }
+            if !model.isSending, let last = model.turns.last, last.status == .pending {
+                Text("上一轮仍在处理中。可下拉刷新，或点击该轮的「检查并重试」。")
+                    .foregroundStyle(Tokens.Colors.textSecondary)
+            }
+        }
+        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+        .padding(Tokens.Spacing.sm)
+        .background(Tokens.Colors.background)
     }
 
     private func scenarioHeader(_ conversation: ChatConversationDetail) -> some View {
@@ -88,27 +135,68 @@ struct ChatHistoryView: View {
 
 @MainActor
 private struct ChatTurnView: View {
-    let turn: ChatTurn
+    let turn: ChatTurnState
     @ObservedObject var model: ChatHistoryModel
     let service: ChatService
-    // 每轮首次呈现都折叠。这里只展示已保存的文字，不附带发送、再生成或动态纠错操作。
-    @State private var showsSuggestions = false
+    let lookAhead: Bool
+    // 折叠状态保存在轮次模型，增量和最终快照更新不会让建议自行展开。
+    private var showsSuggestions: Binding<Bool> {
+        Binding(get: { turn.showsSuggestions }, set: { _ in model.toggleSuggestions(id: turn.id) })
+    }
 
     var body: some View {
         VStack(spacing: Tokens.Spacing.sm) {
-            ChatUserBubble(message: turn.userMessage, model: model, service: service)
+            if !turn.hidesUserMessage {
+                ChatUserBubble(message: turn.userMessage, model: model, service: service)
+            }
             HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     Text("AI").fontWeight(.semibold)
                         .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
                         .foregroundStyle(Tokens.Colors.textSecondary)
-                    Text(turn.assistantText).textSelection(.enabled)
+                    if turn.hidesUserMessage {
+                        Text("历史中已有相同内容的新消息，原发送结果仍待确认。")
+                            .foregroundStyle(Tokens.Colors.textSecondary)
+                    }
+                    if turn.status == .pending && model.isSending {
+                        ChatWaitingView()
+                    } else if !turn.reply.isEmpty {
+                        Text(turn.reply).textSelection(.enabled)
+                    } else if turn.status == .pending {
+                        Text("AI 回复处理中，下拉刷新可查看最新状态。")
+                    } else if turn.status == .done {
+                        // 兼容已有空回复历史，不能只留下一个没有解释的空白 AI 气泡。
+                        Text("暂无 AI 回复。")
+                    }
+                    if turn.status == .streaming {
+                        Text("正在生成…").foregroundStyle(Tokens.Colors.textSecondary)
+                    }
+                    if turn.status == .failed {
+                        Text(turn.failureMessage ?? "此轮 AI 回复失败，原消息已保留。")
+                            .foregroundStyle(Tokens.Colors.textSecondary)
+                    }
+                    if !model.isSending && (turn.status == .failed || turn.status == .pending) {
+                        Button(turn.idempotencyKey != nil ? "确认原发送结果" : "检查并重试") {
+                            Task { await model.retry(id: turn.id) }
+                        }
+                        .disabled(!model.canRetry(turn))
+                        .accessibilityIdentifier("chat.retry.\(turn.id)")
+                    }
+                    if turn.status == .done || turn.status == .streaming {
+                        Button {
+                            model.toggleReading(id: turn.id, lookAhead: lookAhead)
+                        } label: {
+                            Label(model.reading.turnID == turn.id && model.reading.isReading ? "停止朗读" : "朗读回复",
+                                  systemImage: model.reading.turnID == turn.id && model.reading.isReading ? "stop.fill" : "speaker.wave.2")
+                        }
+                        .disabled(!model.reading.configured || model.reading.isChecking || turn.reply.isEmpty)
+                    }
                     if !turn.suggestions.isEmpty {
-                        DisclosureGroup(isExpanded: $showsSuggestions) {
+                        DisclosureGroup(isExpanded: showsSuggestions) {
                             ChatSuggestionContent(suggestions: turn.suggestions)
                                 .padding(.top, Tokens.Spacing.xs)
                         } label: {
-                            Text("AI 建议")
+                            Text("表达建议")
                                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
                         }
                         .accessibilityIdentifier("chat.suggestions.\(turn.id)")

@@ -73,7 +73,8 @@ struct ChatView: View {
                 }
             }
             .navigationDestination(for: String.self) { id in
-                ChatHistoryView(conversationId: id, service: service)
+                // 列表保存每个会话模型，返回再进入时仍能重放尚未确认的原请求。
+                ChatHistoryView(model: model.history(id: id), service: service)
             }
             .refreshable { await model.refresh() }
             // 与现有目录一致：首次读取独立完成，切 Tab 不会把正在检查的能力留在半途。
