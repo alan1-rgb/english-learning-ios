@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、跨设备会话同步、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、跨设备会话同步、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典支持防抖查词、完整词条、词形变化、英美真人发音及 TTS 回落。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -20,7 +20,8 @@ Features/
   Study/                    DTO、服务、学习状态、3D 闪卡与评分
   Lessons/                  课程分页、逐句阅读、AVPlayer 与进度保存
   Chat/                     会话列表、场景创建、流式回合、失败重试、回复朗读与媒体回放
-  Dictionary/ Settings/     词典占位、设置与登出入口
+  Dictionary/               防抖查词、完整词条、词形展示与真人发音/TTS 回落
+  Settings/                 账号朗读/口音偏好与登出入口
 Resources/Assets.xcassets/    七组明暗颜色与占位 AppIcon
 Tests/                       导航、网络、Keychain、认证、今日与学习状态测试
 Scripts/                     资源生成、静态校验、未签名打包与 SideStore source 工具
@@ -55,6 +56,20 @@ xcodebuild test \
 测试检查五个 Tab 的顺序和 ID 唯一性，并覆盖 JSON 成功解码、401/500、请求编码、鉴权、错误分类、SSE 多事件和半行拼接、续传参数、取消连接及不自动重试/重连。新增认证测试覆盖真实 Keychain 存取/更新/删除、可访问级别、登录成功/失败/取消、防重复提交、启动恢复、持久化失败、登出 204/离线/错误、401 通知和旧凭据保护。所有网络测试使用 URLProtocol mock，不访问部署环境。
 
 **当前开发环境为 Linux，未执行工程生成、Swift 编译、XCTest 或模拟器验证。现有手动 / tag workflow 会先在干净的 iPhone Simulator 上真实执行 XCTest、汇总结果并上传 `.xcresult`，通过后再执行 Release archive。它不监听 PR，创建 PR 本身不会产生编译结果；合入后由合入方触发 workflow 验证。**
+
+## 词典查词（Features/Dictionary）
+
+词典 Tab 提供输入、搜索中、无结果、网络错误与显式重试状态。输入停止 300 毫秒后查询，清空时不请求；输入变化取消旧任务，同时用请求代次阻止迟到结果覆盖新输入。搜索结果展示服务端词头、单一音标、首段简释，并为 `source == "youdao"` 标注「来源：有道词典」。词形还原、有道兜底和结果排序完全以服务端返回为准，不在 iOS 内实现第二套词库逻辑。
+
+- **搜索契约兼容**：任务接口为 `GET /api/v1/words?q=...`；获准只读参考的 `VocabularyController.java` 与 Web `DictionaryView.vue` 当前仍使用必填 `query`。因此同一次 GET 同时发送等值的 `q` 和 `query`，由 `URLQueryItem` 编码，没有二次兜底请求。返回值是直接词条数组，`[]` 仅显示未找到结果，不推测有道是否配置或临时失败。
+- **详情与 W1**：每次打开独立请求 `GET /api/v1/words/{id}`，保留字符串大 ID、`word / phonetic / definition / translation / pos / collins / oxford / bnc / frq / exchange / tags / source` 全部字段。中文和英文释义分区、分行展示，字面 `\\n`、`\\r\\n` 仅在展示层转换，DTO 原文不变。`exchange` 按服务端编码显示过去式、过去分词、现在分词、第三人称单数、比较级、最高级、复数、原形及多个变体；未知编码不猜测，完整原文可以展开查看。
+- **W2 与回落**：优先 `GET /api/v1/words/{id}/pronunciation?accent=us|uk`，复用 Bearer 鉴权下载临时文件，使用系统 `AVAudioPlayer` 播放；下载、解码、开播或播放途中失败时，单次回落现有 `POST /api/v1/tts/speech`，只发送服务端返回的词头 `{text}`。TTS 失败显示重试提示，下一次点击重新从真人发音开始。主动停止、切换口音、离开详情、切 Tab、进入后台、拔出耳机或系统音频中断均停止播放；中断不触发 TTS，临时文件随播放结束或取消删除。
+- **口音设置**：iOS 此前只有按账号保存的朗读前瞻开关，没有口音字段。本次在同一偏好记录增加英美音，默认 `us`，设置页和查词页共享，按 API origin + 登录账号隔离并在重新登录时恢复。旧偏好 JSON 自动兼容，未知口音回退美音且保留原前瞻开关。此偏好属于当前设备，不声称与 Web 或其他设备同步；TTS 合成声音继续遵循现有服务端配置，W2 的口音参数不扩展到 TTS 请求。
+- **可复用入口**：`DictionaryLookupView(service:initialQuery:)` 接受外部选中的文本；`DictionaryWordDetailView(wordID:service:)` 接受已知词条 ID；`DictionaryResultRow` 与 `DictionaryWordContent` 是纯展示组件。此页依赖现有登录会话环境。课文和闪卡的长按接入仍待单独确认，本次没有添加对应手势。
+
+`DictionaryServiceTests`、`DictionarySearchTests`、`DictionaryDetailTests`、`DictionaryPresentationTests`、`DictionaryPronunciationTests` 以及 `TTSReadingPreferencesTests` 新增共 32 个 XCTest，覆盖 URL 编码/参数兼容/Bearer、全部字段/null/大 ID、空结果/错误、W1 展示数据、词形解析、可控时钟防抖、迟到响应/取消/重试、W2 两种口音、发音失败回落/重复回调/停止、账号隔离和旧偏好迁移。网络由进程内 `URLProtocol` mock，播放器用可控句柄；新增文件由现有 XcodeGen 目录和 XCTest scheme 自动纳入，不增加第三方 iOS 依赖。
+
+**协议核对边界与验证交接**：获准参考目录当前没有 W2 实现，也没有可确认的 Web 账号口音设置 API；W2 按任务提供的已部署音频接口接入。Linux 已完成工程/资源静态校验与 Swift 语法解析，未执行 Swift 类型检查、XCTest、模拟器或 archive。合入后由合入方手动触发 `.github/workflows/ios-ipa.yml`，确认真实 XCTest 非零执行且零失败、保留 `xctest-results`，并确认 Release archive 成功。真机还需确认已部署搜索参数兼容、词形还原、有道来源、字面换行、英美发音差异、断网/损坏音频回落、切页/后台停止、账号切换和大字体/深色外观。
 
 ## GitHub Actions 未签名 IPA 分发
 
