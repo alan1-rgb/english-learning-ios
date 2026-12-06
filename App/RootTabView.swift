@@ -6,11 +6,14 @@ struct RootTabView: View {
     @State private var selection: AppTab = .home
     @StateObject private var today: TodayModel
     @StateObject private var study: StudyModel
+    // 课程和学习共用同一个 APIClient；LessonsService 将延迟保存绑定到本次登录。
+    @State private var lessonsService: LessonsService
 
     /// 根 Tab 持有本次登录的业务模型；退出登录后整棵视图移除，下一次登录创建全新队列。
     init(service: StudyService) {
         _today = StateObject(wrappedValue: TodayModel(service: service))
         _study = StateObject(wrappedValue: StudyModel(service: service))
+        _lessonsService = State(initialValue: LessonsService(client: service.client))
     }
 
     var body: some View {
@@ -44,7 +47,7 @@ struct RootTabView: View {
                 selection = .study
             }
         case .study: StudyView(model: study)
-        case .lessons: LessonsView()
+        case .lessons: LessonsView(service: lessonsService)
         case .chat: ChatView()
         case .dictionary: DictionaryView()
         }

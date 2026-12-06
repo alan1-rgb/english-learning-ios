@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、设计令牌、占位图标和 Foundation JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；课文、对话和词典仍为占位。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；对话和词典仍为占位。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -17,7 +17,7 @@ Features/
   Auth/                      登录页、登录/登出服务和会话状态
   Home/                     今日额度、到期摘要与学习入口
   Study/                    DTO、服务、学习状态、3D 闪卡与评分
-  Lessons/                  课文占位页
+  Lessons/                  课程分页、逐句阅读、AVPlayer 与进度保存
   Chat/ Dictionary/ Settings/ 对话、词典、设置与登出入口
 Resources/Assets.xcassets/    七组明暗颜色与占位 AppIcon
 Tests/                       导航、网络、Keychain、认证、今日与学习状态测试
@@ -180,6 +180,25 @@ Web 参考为 `frontend/src/views/StudyView.vue` 与 `frontend/src/shared/stores
 新增 `Tests/SpellingModelTests.swift` 的 22 个 XCTest 使用 `StudyMockServer → URLProtocol → APIClient → StudyService` 的实际请求链路。覆盖模式/范围/刷新状态、释义清理、首次判定、纠错隔离、三档正确路径和首错 Again 路径、请求正文及幂等键、重复点击、取消与失败重试、业务拒绝恢复、旧会话和队列耗尽。它们与现有闪卡测试共用夹具，不访问真实 API。
 
 本阶段在 Linux 完成工程/资源静态校验及 tree-sitter Swift 语法解析，解析器只安装在被忽略的本地 `.venv`，不进入 App 或工程依赖。**未执行 Swift 类型检查、XCTest、模拟器或 archive；语法解析通过不能证明 iOS 编译通过。** 合入方需按前文运行 `xcodebuild test`，并在合入后手动触发现有 workflow 验证 Release archive。人工验收还应覆盖：小屏键盘避让、大字体/深色外观、检查前不泄题、纠错后首次仍记 Again、提交连点、断网重试、模式切换保留进度、只读上一词和队列完成态。
+
+## 课程、课文与音频（Features/Lessons）
+
+课文 Tab 展示“我的课程 → 课程目录 → 课文”。课程条目显示名称与说明，没有说明时显示“打开课文目录”；目录显示课文标题、当前版本和更新时间；课文页顶部显示课程名与课文标题，正文按服务器句子顺序逐行展示英文及非空中文译文。沿用现有颜色、字号、深色外观与 Dynamic Type，当前句使用边框和辅助功能选中状态标记，减弱动态效果时不执行滚动动画。
+
+- **分页**：`GET /api/v1/courses`、`GET /api/v1/courses/{id}/lessons` 固定 `limit=50`。首屏不传 `afterId`，之后原样传递 `nextAfterId`，`null` 停止。下拉刷新从第一页替换，触底追加并按 ID 去重；刷新代次保护防止旧追加页迟到污染新列表。首屏、刷新及追加失败都可重试，已有行不会因失败清空。空态不包含本阶段尚未提供的新建/导入入口。
+- **恢复与句子定位**：`GET /api/v1/lessons/{id}` 返回的 `progress.contentVersion` 必须等于 `lesson.version`，并且句子索引、毫秒值合法，才恢复索引、位置和完成标记；否则从头开始。时间使用 `[startMs, endMs)`，句间空隙不高亮，重叠时取正文中首个命中句。无时间轴仍可阅读和选择句子，但不推算该句音频时间。点有时间轴的句子会定位并播放，下载/准备过程中点句也会更新待播放目标。
+- **媒体与播放**：`GET /api/v1/lessons/{id}/media` 的空正文/204 或 JSON `null` 表示无媒体，不显示播放器；查询失败显示重试入口，正文继续可读。媒体请求固定使用媒体 ID 构造 `/api/v1/media/{id}/content`，经现有客户端携带 Bearer。采用公开 `URLSession.download(for:)` 下载到临时文件，再由 AVPlayer 播放，**首次播放须等待整个文件下载完成**；不依赖未公开 HTTP header 选项，不将 token 放入 URL，不采用响应中的任意 `contentUrl`。临时文件在退出、重试或释放时删除，不提供持久化离线缓存。
+- **控件与生命周期**：播放/暂停、时间展示、拖动定位、逐句高亮和自动滚动；无可用音频或准备失败时禁用播放控件。切 Tab、返回目录或应用失活时暂停并保存，恢复前台不自动播放；退出时释放本播放器激活的系统音频会话，通知被中断的其他音频恢复。本阶段不声明后台播放。
+- **进度**：`PUT /api/v1/me/lessons/{id}/progress` 只发送 `contentVersion / sentenceIndex / positionMs / completed` 四个 camelCase 字段。位置变化按 3 秒窗口合并；退出/失活时立即排空待保存快照。相同课文在本次登录内共用串行保存器，重进时先等待此前保存再读取详情，防止旧页面慢请求覆盖新位置。空正文不提交非法索引。失败保持安静、不阻塞播放，后续变化或退出再试；409 使旧版本停止写入，重进读取新版本后恢复保存。未实现持久化离线队列，断网后终止 App 可能丢失尚未确认的进度。
+- **会话隔离**：课程服务绑定创建时的登录代次，在读取 token 前后及响应落地前检查，旧页面的延迟保存不会借用新账号凭据。
+
+DTO 只读依据为后端 `content/`；页面结构和可见文案只读参考指定 `CoursesPage.vue`、`LessonPage.vue`、`shared/api/content.ts` 和 `listening.ts`。`LessonPage.vue` 委托外部组件的内部文案不在本次读取范围，播放器使用 iOS 常规“播放 / 暂停 / 播放进度”表述。本阶段不提供 TTS 队列、跟读录音、逐句详解、听写、查词或内容编辑。
+
+测试位于 `Tests/LessonsTests.swift`、`Tests/LessonProgressTests.swift`，覆盖课程/课文游标流转、刷新重置、去重、失败重试、过期响应、取消恢复、课文解析、版本不一致丢弃进度、时间边界/空隙/重叠、无媒体与错误区分、鉴权下载、四字段请求体、节流合并、串行补存、共享保存队列、409 停写与账号隔离。使用现有 URLProtocol mock 和可控 continuation，不访问真实服务器。
+
+Linux 已通过工程与资源静态检查、55 个 Swift 文件的 tree-sitter 语法解析和 `git diff --check`。**未执行 Swift 类型检查、XCTest、模拟器或 archive；语法解析不能证明 iOS 编译通过。** 合入方需在 macOS 执行前文 `xcodebuild test`，合入后手动触发现有 workflow 验证 Release archive。本条不触发 workflow，也不修改其触发方式。
+
+人工验收请覆盖：超过 50 项的两级列表、断网刷新与追加重试、无音频课文、媒体失败重试、带/不带时间轴的正文、播放/暂停/拖动/点句、高亮跨句及间隙、准备期间连续点句、快速切 Tab 与返回重进、正文更新后恢复归零、退出时慢网络保存、切换账号、后台暂停、其他应用音频恢复，以及小屏大字体与深色外观。
 
 ## 设计来源与数值
 

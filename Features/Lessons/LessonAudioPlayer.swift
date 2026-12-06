@@ -1,0 +1,207 @@
+import AVFoundation
+import Combine
+import Foundation
+
+/// AVPlayer 只负责播放与时间观察；课程接口和进度接口由 LessonModel 管理。
+/// 音频下载到临时文件后才启用控件，文件随播放器释放，不能当作离线缓存长期保留。
+@MainActor
+final class LessonAudioPlayer: ObservableObject {
+    @Published private(set) var isReady = false
+    @Published private(set) var isPlaying = false
+    @Published private(set) var positionMs = 0
+    @Published private(set) var durationMs = 0
+    @Published private(set) var errorMessage: String?
+    var onPositionChange: ((Int) -> Void)?
+
+    private let player = AVPlayer()
+    private var timeObserver: Any?
+    private var statusObserver: NSKeyValueObservation?
+    private var endObserver: NSObjectProtocol?
+    private var failureObserver: NSObjectProtocol?
+    private var fileURL: URL?
+    private var seekGeneration = UUID()
+    private var isSeeking = false
+    private var playAfterSeek = false
+    private var preparationGeneration = UUID()
+    private var requestedPositionMs = 0
+    private var ownsAudioSession = false
+
+    init() {
+        // 每四分之一秒更新一次高亮即可；保存另有节流，不会每个播放 tick 都请求服务器。
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 4), queue: .main
+        ) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isReady, !self.isSeeking else { return }
+                self.updatePosition(time)
+                self.isPlaying = self.player.timeControlStatus != .paused
+            }
+        }
+    }
+
+    func prepare(fileURL: URL, positionMs: Int, playWhenReady: Bool = false) async throws {
+        reset()
+        let generation = preparationGeneration
+        requestedPositionMs = positionMs
+        playAfterSeek = playWhenReady
+        self.fileURL = fileURL
+        let asset = AVURLAsset(url: fileURL)
+        let duration = try await asset.load(.duration)
+        let playable = try await asset.load(.isPlayable)
+        try Task.checkCancellation()
+        guard preparationGeneration == generation else { throw CancellationError() }
+        guard playable, duration.seconds.isFinite, duration.seconds > 0,
+              duration.seconds < Double(Int.max / 1_000) else {
+            throw APIError.invalidRequest("音频暂时无法播放。")
+        }
+        durationMs = Int(duration.seconds * 1_000)
+        let item = AVPlayerItem(asset: asset)
+        // 状态可能在后台更新，统一切回 MainActor。校验 item 身份，忽略重试前的迟到回调。
+        statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.player.currentItem === item else { return }
+                switch item.status {
+                case .readyToPlay:
+                    // 就绪前的点句可以更新目标；不能使用 prepare 调用时捕获的旧位置。
+                    self.seek(to: self.requestedPositionMs, play: self.playAfterSeek, preparing: true)
+                case .failed:
+                    self.fail()
+                default:
+                    break
+                }
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.player.currentItem === item else { return }
+                self.pause()
+                self.updatePosition(self.player.currentTime())
+            }
+        }
+        failureObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.player.currentItem === item else { return }
+                self.fail()
+            }
+        }
+        player.replaceCurrentItem(with: item)
+    }
+
+    func togglePlayback() {
+        guard isReady, !isSeeking else { return }
+        if isPlaying {
+            pause()
+        } else if positionMs >= durationMs {
+            seek(to: 0, play: true)
+        } else {
+            play()
+        }
+    }
+
+    func pause() {
+        // 允许定位完成，但清除自动播放意图；系统暂时失活时不会丢失尚未恢复的位置。
+        playAfterSeek = false
+        player.pause()
+        if isReady, !isSeeking { updatePosition(player.currentTime()) }
+        isPlaying = false
+        releaseAudioSession()
+    }
+
+    func seek(to milliseconds: Int, play: Bool, preparing: Bool = false) {
+        requestedPositionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
+        playAfterSeek = play
+        guard isReady || preparing || isSeeking else { return }
+        let target = min(requestedPositionMs, durationMs)
+        seekGeneration = UUID()
+        let generation = seekGeneration
+        isSeeking = true
+        playAfterSeek = play
+        player.pause()
+        player.seek(to: CMTime(value: Int64(target), timescale: 1_000),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.seekGeneration == generation else { return }
+                self.isSeeking = false
+                guard finished else {
+                    if preparing { self.fail() }
+                    return
+                }
+                self.isReady = true
+                self.updatePosition(self.player.currentTime())
+                self.isPlaying = false
+                if self.playAfterSeek { self.play() }
+            }
+        }
+    }
+
+    func reset() {
+        preparationGeneration = UUID()
+        seekGeneration = UUID()
+        player.currentItem?.cancelPendingSeeks()
+        isSeeking = false
+        pause()
+        statusObserver?.invalidate()
+        statusObserver = nil
+        if let observer = endObserver { NotificationCenter.default.removeObserver(observer) }
+        if let observer = failureObserver { NotificationCenter.default.removeObserver(observer) }
+        endObserver = nil
+        failureObserver = nil
+        player.replaceCurrentItem(with: nil)
+        if let fileURL = fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        fileURL = nil
+        isReady = false
+        errorMessage = nil
+        positionMs = 0
+        durationMs = 0
+    }
+
+    private func play() {
+        do {
+            // 使用系统播放会话，即使静音开关开启也能听课；本阶段不声明后台播放能力。
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+            try AVAudioSession.sharedInstance().setActive(true)
+            ownsAudioSession = true
+            player.play()
+            isPlaying = true
+        } catch {
+            fail()
+        }
+    }
+
+    private func releaseAudioSession() {
+        guard ownsAudioSession else { return }
+        // 仅释放本播放器激活的会话，让此前被中断的音乐 App 有机会恢复。
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        ownsAudioSession = false
+    }
+
+    private func updatePosition(_ time: CMTime) {
+        guard time.seconds.isFinite, time.seconds >= 0,
+              time.seconds < Double(Int.max / 1_000) else { return }
+        positionMs = min(Int(time.seconds * 1_000), durationMs)
+        onPositionChange?(positionMs)
+    }
+
+    private func fail() {
+        pause()
+        isReady = false
+        errorMessage = "音频加载失败，请重试。"
+    }
+
+    deinit {
+        // 回调闭包只弱引用播放器；移除观察者并暂停，避免页面释放后继续发声或持有文件。
+        player.pause()
+        if ownsAudioSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        if let observer = timeObserver { player.removeTimeObserver(observer) }
+        statusObserver?.invalidate()
+        if let observer = endObserver { NotificationCenter.default.removeObserver(observer) }
+        if let observer = failureObserver { NotificationCenter.default.removeObserver(observer) }
+        if let fileURL = fileURL { try? FileManager.default.removeItem(at: fileURL) }
+    }
+}
