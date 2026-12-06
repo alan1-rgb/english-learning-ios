@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct ChatHistoryView: View {
     @StateObject private var model: ChatHistoryModel
+    @StateObject private var camera = ChatCameraModel()
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var session: AuthSession
     @FocusState private var inputFocused: Bool
@@ -66,11 +67,18 @@ struct ChatHistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { composer }
         .task { await model.activate() }
-        .onDisappear { model.deactivate() }
+        .onDisappear {
+            // 相机是本页主动展示的全屏界面，不把这次遮挡当作退出会话。
+            if !camera.showsCamera { camera.suspend(); model.deactivate() }
+        }
         .onChange(of: scenePhase) { phase in
             // 权限弹窗本身会短暂 inactive；手指松开仍由触摸控件取消，不能把弹窗误当成离页。
-            if phase == .background || (phase == .inactive && model.voice.phase != .permission) { model.deactivate() }
-            else if phase == .active { Task { await model.activate() } }
+            if phase == .background {
+                camera.suspend()
+                model.deactivate()
+            } else if phase == .inactive && model.voice.phase != .permission && !camera.isRequestingPermission {
+                model.deactivate()
+            } else if phase == .active { Task { await model.activate() } }
         }
         .onChange(of: model.voice.usesVoice) { usesVoice in inputFocused = !usesVoice }
     }
@@ -99,12 +107,16 @@ struct ChatHistoryView: View {
                     Label("停止朗读", systemImage: "stop.fill")
                 }
             }
+            if !model.voice.usesVoice {
+                ChatImageInputView(model: model, camera: camera)
+            }
             HStack(alignment: .bottom, spacing: Tokens.Spacing.sm) {
                 Button { model.voice.usesVoice.toggle() } label: {
                     Image(systemName: model.voice.usesVoice ? "keyboard" : "mic.fill")
                         .font(.title3).frame(minWidth: 44, minHeight: 44)
                 }
-                .disabled(model.voice.isBusy || model.voice.file != nil)
+                .disabled(model.voice.isBusy || model.voice.file != nil || !model.images.items.isEmpty
+                          || model.images.isBusy || camera.isRequestingPermission)
                 .accessibilityLabel(model.voice.usesVoice ? "切换键盘输入" : "切换语音输入")
                 .accessibilityIdentifier("chat.inputMode")
                 if model.voice.usesVoice {
@@ -120,7 +132,7 @@ struct ChatHistoryView: View {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
                             .frame(minWidth: 44, minHeight: 44)
                     }
-                    .disabled(!model.canSend)
+                    .disabled(!model.canSend || camera.isRequestingPermission)
                     .accessibilityLabel("发送消息")
                     .accessibilityIdentifier("chat.send")
                 }
@@ -260,8 +272,16 @@ private struct ChatUserBubble: View {
         HStack(alignment: .top, spacing: 0) {
             Spacer(minLength: Tokens.Spacing.xxl)
             VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                ForEach(message.images) { image in
-                    ChatHistoryImageView(image: image, service: service)
+                if !message.images.isEmpty {
+                    // 服务端返回多少张就展示多少张；5 张限制只用于新发送，不裁剪旧历史。
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Tokens.Spacing.xs),
+                                             count: message.images.count == 1 ? 1 : 2),
+                              spacing: Tokens.Spacing.xs) {
+                        ForEach(message.images) { image in
+                            ChatHistoryImageView(image: image, service: service,
+                                                 localData: message.localImageData[image.id])
+                        }
+                    }
                 }
                 if let audioId = message.audioId {
                     ChatHistoryAudioButton(audioId: audioId, model: model)

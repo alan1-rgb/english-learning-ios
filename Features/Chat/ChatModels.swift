@@ -57,6 +57,9 @@ struct ChatUserMessage {
     let audioId: String?
     let images: [ChatImage]
     let createdAt: String
+    // 乐观气泡优先显示本次发送保留的 JPEG，上传后的服务端引用仍是 images 的唯一身份来源。
+    // 历史消息保持空字典，继续走带 Bearer 的媒体下载，绝不直连 DTO 中的任意 URL。
+    var localImageData: [String: Data] = [:]
 }
 
 /// Web 的最终 suggestion 已综合发音信息，不能再把原始发音字段追加一遍。

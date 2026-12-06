@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本流式回合、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -100,9 +100,9 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 
 ## AI 聊天列表、历史与流式回合（2.6 / 2.7，Features/Chat）
 
-对话 Tab 展示当前账号的会话列表，支持选择场景、历史回看、文本发送、语音输入、流式回复、失败重试与 AI 回复朗读。历史图片和用户原录音可查看、回放；当前没有图片上传或删除入口。
+对话 Tab 展示当前账号的会话列表，支持选择场景、历史回看、文本发送、语音输入、流式回复、失败重试与 AI 回复朗读。支持相册/拍照选图、上传重试及图文或纯图片发送；历史图片和用户原录音可查看、回放。图片草稿可删除，不提供服务端图片删除入口。
 
-- **发送与状态**：`POST /api/v1/ai/conversations/{id}/turns/stream` 携带原始 `text`、空 `imageIds`、默认 `replyLanguage=english` 和 `Idempotency-Key`；纯文字不提供 `audioId`，语音回合携带转写接口返回的原 `audioId`。服务能力与文本长度控制发送按钮，长度使用后端一致的 UTF-16 单位。界面状态为 `pending / streaming / done / failed`，其中 `done` 对应服务器 `completed`。等待动画采用参考图的暖色双星和柔光，支持减弱动态效果。
+- **发送与状态**：`POST /api/v1/ai/conversations/{id}/turns/stream` 携带原始 `text`、有序的 `imageIds`（没有图片时为 `[]`）、默认 `replyLanguage=english` 和 `Idempotency-Key`；纯文字不提供 `audioId`，语音回合携带转写接口返回的原 `audioId`。服务能力与文本长度控制发送按钮，长度使用后端一致的 UTF-16 单位。界面状态为 `pending / streaming / done / failed`，其中 `done` 对应服务器 `completed`。等待动画采用参考图的暖色双星和柔光，支持减弱动态效果。
 - **SSE 契约**：复用 `SSEClient` 的 POST 和 Bearer 支持。`delta` 必须只有字符串 `text`；其中是原始 JSON 分块，增量解析顶层 `reply` 后才呈现和朗读，`suggestion` 不预览。`reset` 必须为空对象，会清空预览解析器和 TTS 队列。`result` 的完整 Detail 是已落库权威结果；`error` 严格读取 `code / message`，映射对应 HTTP 状态。未知事件、畸形 payload 或缺少 result 的 EOF 均失败，不自动重连或自动重发。
 - **轮次重试与草稿**：发送失败保留原输入和原键，用户随后修改输入框也不会改变原请求。未确认发送仍重放原 `turns/stream`，拿到正式结果后才转为轮次重试；已保存末轮使用 `POST /{id}/turns/{turnId}/retry/stream`，无正文、无新键。服务端 pending 租约有效时可能只返回 pending，页面保留处理状态并允许刷新或再次检查。上一轮未完成时禁止新增消息，重复点击不创建并发发送。
 - **恢复与生命周期**：进入会话、返回前台和下拉刷新读取 GET 详情；已有流进行中时不以并发 GET 覆盖预览。GET 不含幂等键，不能根据同文消息猜测本地发送成功，因此未确认请求继续保留并可用原键确认。离页、切 Tab 和后台取消 SSE、音频与 TTS，迟到响应按代次丢弃。列表模型在本次登录内缓存会话模型，返回再进入不会丢失草稿和请求键；App 重启后只恢复服务器 GET 历史，不承诺未发送草稿持久化。
@@ -122,6 +122,23 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 新增 `Tests/ChatStreamTests.swift` 覆盖事件严格校验、错误映射、跨块 JSON/Unicode 解析、状态流转、缺失 result、reset、原键重放、retry 无正文、GET pending 恢复、编辑草稿不被旧结果清空、重复发送、取消和建议折叠/单一展示来源；`Tests/ChatReadingModelTests.swift` 用假合成句柄覆盖聊天分组、前瞻、预合成、短尾和清理；`Tests/SSEClientTests.swift` 补充 POST、401 和会话隔离。所有测试均自动纳入现有 XcodeGen scheme，不接真实后端。
 
 本机 Linux 的工程/资源及 Tree-sitter Swift 语法检查不能证明 Swift 类型检查、XCTest 或 archive 通过。合入方需手动触发现有 workflow，确认 XCTest **实际执行、计数非零且零失败**，再确认 Release archive 成功，并保留 `xctest-results`。人工验收需检查：发送前等待动画、逐段回复、断线重试不新增同一消息、pending 刷新恢复、流式和历史朗读、停止/新回合清队列、前瞻开关账号隔离、建议折叠及发音单次展示、后台取消、深色与大字体。
+
+## AI 聊天图片发送（Features/Chat）
+
+键盘输入区提供「相册」与「拍照」，同一草稿累计最多 5 张。使用 iOS 16 `PhotosPicker` 有序多选和系统相机，不引入第三方 iOS 库；相册选择器只交付明确选择的照片，不申请整个相册权限。相机请求 `.video` 权限，未授权时说明原因并提供设置入口，受限或无相机时单独提示；后台/离页后的迟到授权不自动打开相机。`NSCameraUsageDescription` 配置在 `project.yml`。
+
+- **本地处理与预览**：相册以系统交付文件导入，通过 ImageIO 降采样，拍照使用确认后的 UIImage；最长边限制为 2048 像素，应用方向、透明区域铺白底、重新编码 JPEG，不复制原图 EXIF/定位元数据。处理后的单图限制为 **5 MiB（客户端自设保护值，不是已核实的服务端上限）**。多选按用户顺序加入，累计超限提示且不替换已有图片。发送前可查看缩略图/大图并删除。
+- **上传与进度**：选图完成后逐张 `POST /api/v1/ai/conversations/images`；multipart 只有 `file`，固定安全文件名 `image.jpg`、MIME `image/jpeg`，不使用 base64，不发送会话 ID 或幂等键。通过同一 APIClient 的任务 delegate 读取实际发送字节数，100% 代表请求体发送完成，收到合法 `id/url/contentType` 后才显示「已上传」。服务端限制或错误原样经统一错误层显示。删除只移除草稿；接口没有已核实的服务端删除操作，已上传文件不会因此删除。
+- **失败与重试**：原 JPEG、本地身份、排列顺序及已成功上传的引用都保留。显式「重试未完成的上传」只重传失败/等待项；成功项不重新上传。单张导入失败不清空其他图片；取消上传或后台暂停不丢选图，迟到的结果不能复活删除项。所有图片上传成功前禁止提交回合。上传接口没有幂等承诺，断线后重试可能产生孤立上传文件，不声称客户端能清理它们。
+- **随回合发送**：上传返回规范 UUID，按原顺序放入 `imageIds`，最多 5 个且不允许重复。支持纯图片：显式发送 `text: ""`，不能省略正文或使用 `null`。图文正文保留原始空白并遵守 2000 UTF-16 上限。发送时图片从草稿移交为不可变的回合快照，SSE 失败后在气泡中用原图片 ID/顺序、正文和幂等键重放，不重新上传。正式 failed/pending 结果则沿用服务端轮次 retry。GET 和 result 匹配同时核对正文、音频及有序图片引用；同文但不同图片不能误判为同轮。
+- **能力与输入模式**：`configured` 与 `visionAvailable` 均可用时才能新增图片和发送图片回合，能力查询失败或丢失不会丢掉草稿；无图片时纯文字不受视觉能力影响。有图片草稿/正在导入时禁止切入自动发送语音，避免未确认图片被语音顺带发送；可以删除图片后恢复语音输入。
+- **气泡与历史**：新回合立即使用保留的本地 JPEG；历史使用服务端 `turns[].images`，按原顺序显示单列或双列网格，点击进入可双指缩放/拖动的大图预览。沿用已有的按附件 ID 构建本站媒体路径和 Bearer 下载，不直连任意 DTO URL。历史下载仍做 1024 像素有界解码，预览不是原始照片无损查看。历史不因新发送的 5 张限制而被截断。正式完成后回合释放本地 JPEG 备份；草稿及失败请求只在本次登录内保留，不承诺 App 重启恢复。
+
+本次只读外部契约来源限于后端 `conversation/`：`ConversationController`、`ConversationDtos.Send/Image/Turn` 与 `ConversationService`。该目录将媒体格式/体积限制与资源下载实现委托给范围外模块，因此未扩展读取、未把未知限制写成已确认约定；现有媒体下载路径继续复用 iOS 项目已实现的服务。不需要修改 workflow 触发方式。
+
+新增 XCTest：`ChatCameraTests`、`ChatImageServiceTests` / `ChatImageUploadProgressTests`、`ChatImageInputModelTests`、`ChatImageHistoryTests`、`ChatImagePayloadTests`。覆盖相机权限与迟到回调、累计上限、multipart 原始字节/Bearer、真实字节进度计算、非法引用与纯图片请求、上传失败和取消的状态、成功项不重传、删除后迟到结果、回合原键重试/正式轮次 retry、图片归属匹配、视觉能力变化及图片降采样。网络全部使用 URLProtocol，不调用真实后端；mock 不制造真实上传进度，进度公式单独调用 delegate 验证。
+
+**验证交接**：Linux 的工程/资源、脚本测试和 Swift 语法检查不等于 Swift 类型检查或 XCTest 通过。合入后由合入方手动触发 `.github/workflows/ios-ipa.yml`，确认 `xcodebuild test` 实际执行、测试计数非零且零失败，保存 `xctest-results`，再确认 Release archive 成功。本次不自行合入或触发 workflow。真机需补验：相册/iCloud/HEIC、5 张及超限提示、相机首次允许/拒绝/设置恢复、选图删除/放大、慢网上传进度、部分失败只重试失败图片、纯图片/图文、断线回合重试不重复上传、历史网格、后台取消、深色与大字体。
 
 ## AI 聊天语音输入（Features/Chat）
 

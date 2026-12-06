@@ -101,13 +101,14 @@ struct APIClient {
     /// 转写可能等待提供商返回，调用方可显式放宽超时，但不会隐式重试 POST。
     func sendMultipart<Response: Decodable>(
         path: String, body: Data, boundary: String, idempotencyKey: UUID? = nil,
-        queryItems: [URLQueryItem] = [], timeout: TimeInterval = 30
+        queryItems: [URLQueryItem] = [], timeout: TimeInterval = 30,
+        uploadProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> Response {
         let data = try await performData(
             // 聊天转写用 mode=text 选择 ASR，且没有上传幂等承诺；课文调用仍传原来的键。
             path: path, method: .post, queryItems: queryItems, body: body,
             idempotencyKey: idempotencyKey, contentType: "multipart/form-data; boundary=\(boundary)",
-            timeout: timeout
+            timeout: timeout, uploadProgress: uploadProgress
         )
         do { return try JSONDecoder().decode(Response.self, from: data) }
         catch { throw APIError.decoding(error) }
@@ -254,7 +255,8 @@ struct APIClient {
         body: Data?,
         idempotencyKey: UUID? = nil,
         contentType: String? = nil,
-        timeout: TimeInterval = 30
+        timeout: TimeInterval = 30,
+        uploadProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> Data {
         // 在读取 token 前记录代次，期间即使退出并重新登录，响应仍归属原会话。
         try checkSession()
@@ -270,7 +272,10 @@ struct APIClient {
         do {
             // bytes(for:) 在响应头到达时返回；不等整个响应体读完，断流或长响应也不会漏掉 401。
             // 仍然只建立一次请求，收集完整响应体后才做普通 JSON 解码。
-            let (bytes, response) = try await session.bytes(for: request)
+            // 使用本次任务的 delegate 获取系统实际发送的字节数，不用计时器伪造百分比。
+            // 不替换共享 session，已有 URLProtocol 注入、取消及 401 处理因此保持一致。
+            let delegate = uploadProgress.map { APIUploadProgressDelegate(report: $0) }
+            let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
             defer { bytes.task.cancel() }
             AuthenticationEvents.reportIfUnauthorized(
                 response, request: request, sessionIdentifier: sessionIdentifier, center: notificationCenter

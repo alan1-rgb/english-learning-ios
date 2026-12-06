@@ -45,23 +45,30 @@ struct ChatService {
     var ttsService: TTSService { TTSService(client: client) }
 
     /// 幂等请求必须保留原正文，不能在重试时 trim 或重新读取输入框里的新文字。
-    func sendTurn(conversationID: String, text: String, key: UUID, audioID: String? = nil) throws -> AsyncStream<Result<SSEEvent, APIError>> {
+    func sendTurn(conversationID: String, text: String, key: UUID, audioID: String? = nil,
+                  imageIDs: [String] = []) throws -> AsyncStream<Result<SSEEvent, APIError>> {
         try Self.validateID(conversationID)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf16.count <= 2_000 else {
-            throw APIError.invalidRequest("请输入 1 至 2000 个 UTF-16 单位的正文。")
+        // 图片引用必须是规范的小写 UUID，且顺序参与服务端幂等比较；不能自动排序或去重。
+        guard imageIDs.count <= 5, Set(imageIDs).count == imageIDs.count,
+              imageIDs.allSatisfy(Self.isImageID) else {
+            throw APIError.invalidRequest("每轮最多发送 5 张不同图片，图片引用必须有效。")
+        }
+        guard (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !imageIDs.isEmpty),
+              text.utf16.count <= 2_000 else {
+            throw APIError.invalidRequest("请输入正文或选择图片，正文不得超过 2000 个 UTF-16 单位。")
         }
         // 语音先经二进制转写接口保存附件；回合必须同时提交转写正文和原 audioId。
         // 同一失败回合重试时沿用这两个值，不能退化成一条纯文字消息。
         if let audioID = audioID { try Self.validateID(audioID) }
         struct Send: Encodable {
             let text: String
-            let imageIds: [String] = []
+            let imageIds: [String]
             let audioId: String?
             let replyLanguage = "english"
         }
         return client.sseClient.stream(
             path: "\(Self.path)/\(conversationID)/turns/stream", method: .post,
-            body: try JSONEncoder().encode(Send(text: text, audioId: audioID)), idempotencyKey: key
+            body: try JSONEncoder().encode(Send(text: text, imageIds: imageIDs, audioId: audioID)), idempotencyKey: key
         )
     }
 
@@ -89,6 +96,23 @@ struct ChatService {
         try Self.validateID(id)
         // 只根据 ID 构造本站媒体路径，不把 Bearer 发送到 DTO 中可能被篡改的任意 URL。
         return try await client.download(path: "\(Self.path)/media/\(id)/content")
+    }
+
+    /// 上传不带幂等键，也不自动重传。收到有效引用之后才允许将图片附加到回合。
+    func uploadImage(data: Data, progress: @escaping @Sendable (Double) -> Void) async throws -> ChatImage {
+        let multipart = try ChatImageMultipart.make(data: data)
+        let image: ChatImage = try await client.sendMultipart(
+            path: "\(Self.path)/images", body: multipart.body, boundary: multipart.boundary,
+            timeout: 90, uploadProgress: progress
+        )
+        guard Self.isImageID(image.id), image.contentType.lowercased().hasPrefix("image/") else {
+            throw APIError.invalidResponse
+        }
+        return image
+    }
+
+    private static func isImageID(_ id: String) -> Bool {
+        UUID(uuidString: id)?.uuidString.lowercased() == id
     }
 
     func downloadImage(id: String) async throws -> URL {
