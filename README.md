@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、跨设备会话同步、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、生词本与词书管理、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、跨设备会话同步、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -18,6 +18,7 @@ Features/
   Auth/                      登录页、登录/登出服务和会话状态
   Home/                     今日额度、到期摘要与学习入口
   Study/                    DTO、服务、学习状态、3D 闪卡与评分
+  Wordbook/                 词书管理、选书设置、单词分页、搜索加词与移词
   Lessons/                  课程分页、逐句阅读、AVPlayer 与进度保存
   Chat/                     会话列表、场景创建、流式回合、失败重试、回复朗读与媒体回放
   Dictionary/ Settings/     词典占位、设置与登出入口
@@ -97,6 +98,22 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 固定 source 地址随 GitHub 的 Latest Release 更新，但每份 JSON 内的 IPA URL 不使用 `latest`，避免查询 source 与下载 IPA 之间出现跨版本混用。每份 source 只列出该 Release 的一个版本；旧版本仍可从对应 Release 页面手动下载。若仓库还有其他类型的 Release，应确保标记为 Latest 的 Release 同样包含这三份资产。
 
 **尚未发布首个 Release、Release 仍为草稿、仓库转为私有，或 Latest Release 缺少资产时，该公开 source 地址不可用。** SideStore 不会继承浏览器中的 GitHub 登录状态，不要把 GitHub token 放进 source URL。Fork 后请将上面的固定地址替换为自己的 `owner/repo`；生成脚本会自动使用 workflow 所在仓库生成各资产 URL。
+
+## 生词本与词书管理（Features/Wordbook）
+
+从「学习」页右上角的「生词本」进入，返回后保留原学习卡片与未确认评分。词书列表显示名称、词数、启用状态、新词优先级、来源、类型、来源版本、标签、bookKey 与 ID；支持空态、下拉刷新和新建词书。新功能复用已有 APIClient，不新增第三方 iOS 依赖，不修改 RootTabView、Core、project.yml 或 workflow。
+
+- **选书设置**：`PUT /api/v1/me/books/{bookId}` 同时提交 camelCase 的 `enabled` 和 `newWordPriority`，接受空正文 204。开关与优先级先本地响应，失败恢复两字段原值并提示。保存与列表刷新互斥，防止旧 GET 覆盖刚保存的设置。优先级限制为 0–1000；允许范围内的参考代码未说明数值的优先方向，界面不自行推断升降序。
+- **创建词书**：`POST /api/v1/books` 只发送 `{name}`，名称去首尾空白，长度按 Java UTF-16 的 255 上限校验。201 后保留返回的 BookView 并 GET 刷新；若刷新失败，创建仍视为成功并关闭表单，避免用户误建第二本同名词书。创建本身不会自动启用。
+- **单词分页**：`GET /api/v1/books/{bookId}/words` 每页 `limit=50`，仅按服务端 `nextAfterId` 续传 `afterId`；不会按页长或末行 ID 推断结束。重复词条去重、重复或循环游标停止继续加载。标签使用单个区分大小写的原始 token，筛选词条的 tags，不把词书 tags 当成筛选目录；切换标签清空旧行与游标，旧响应不能混入新页。释义复用 W1 的 `StudyText.readable`，字面 `\\n` 转换为换行，中文释义为空时回退英文定义。
+- **本页搜索加词**：`GET /api/v1/words` 返回 WordView 数组。**契约兼容差异**：任务指定 `q`，当前允许读取的 `VocabularyController` 要求 `query`；客户端同时发送同值的 `q` 和 `query`，均通过 URLQueryItem 编码。搜索输入变化立即废弃旧结果，迟到响应不覆盖新查询。添加用无正文 PUT，204 后标记已加入、刷新当前词书首屏和词书列表；接口幂等且未返回新增数量，所以词数以 GET 为准，不自行加一。
+- **移词语义**：DELETE 204 后即时移除当前行并刷新词书列表，失败保留原行；增删期间废弃在途旧页，防止已移除词条复活。确认框和页面均说明：**移除只改变新词来源，已学词条仍按原排期复习。** 不调用学习卡片删除或排期接口。
+- **权限与生命周期**：公共词书可浏览和选用；界面只对 `type=custom` 显示成员编辑入口。BookView 不含所有者字段，这只是 UI 提示，实际编辑权限仍以服务端 owner 校验为准；拒绝时保留状态并显示错误。服务绑定创建时的登录会话，旧页面不能借用新账号凭据。
+- **视觉与可访问性**：逐张参考 `swipe-cards-21-936~939.png` 的层叠书封，使用原生图形、主题色和现有圆角，未复制参考封面图片。选择反馈参考 `swipe-flipping-cards.json` 的 ease-out 300ms，支持减弱动态效果；正文支持深色模式、Dynamic Type 和长释义换行。这是词书列表适配，不是滑卡动画的逐像素复刻。
+
+`Tests/Wordbook*.swift` 通过现有 URLProtocol mock 与真实 APIClient 检查字段解析、搜索兼容参数、游标、筛选、选书回滚、新建刷新和成员增删状态；不访问真实后端。源码和测试由现有 XcodeGen 目录规则自动收录。外部只读参考限定为后端 `vocabulary/`、Web `StudyView.vue` / `study.ts` 及指定动画参考；这两个 Web 文件不含完整词书管理页面，本文不声称已核对范围外页面。
+
+**验证交接**：Linux 上只运行工程/资源静态检查和 Swift 语法解析，未运行 Swift 类型检查、XCTest、模拟器或 archive。合入后由合入方触发 `.github/workflows/ios-ipa.yml`，确认 XCTest 实际执行、计数非零且零失败，保存 `xctest-results`，并确认 Release archive 成功。人工验收应覆盖：空词书与新建、启停和优先级失败回滚、超过 50 词的分页、标签切换及清除、搜索加词及重复添加、移词后列表与词数、已学词仍按原排期复习、深色与大字体。
 
 ## AI 聊天列表、历史与流式回合（2.6 / 2.7，Features/Chat）
 

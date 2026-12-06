@@ -47,6 +47,8 @@ final class StudyModel: ObservableObject {
     @Published private(set) var lastCompletedCard: StudyCompletedCard?
 
     private let service: StudyService
+    // 生词本复用本次登录的客户端；由学习模型提供入口依赖，不必修改 RootTabView 或 Core。
+    let wordbookService: WordbookService
     private let sessionContext: SessionContext
     private let sessionIdentifier: UUID
     private var pending: PendingReview?
@@ -54,6 +56,7 @@ final class StudyModel: ObservableObject {
 
     init(service: StudyService, sessionContext: SessionContext = .shared) {
         self.service = service
+        wordbookService = WordbookService(client: service.client)
         self.sessionContext = sessionContext
         sessionIdentifier = sessionContext.identifier
     }
