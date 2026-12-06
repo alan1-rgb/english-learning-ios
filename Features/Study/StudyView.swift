@@ -21,6 +21,16 @@ struct StudyView: View {
                         }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("study.speakingTasks")
+                        // 配对使用学习页现有的导航栈，不增加 Tab，也不清除当前闪卡或待确认的评分。
+                        NavigationLink {
+                            MatchingView(service: model.matchingService)
+                        } label: {
+                            Label("配对练习", systemImage: "square.grid.2x2")
+                                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Tokens.Colors.primary)
+                        .accessibilityIdentifier("study.matching")
                         modePicker
                         scopePicker
                         progress

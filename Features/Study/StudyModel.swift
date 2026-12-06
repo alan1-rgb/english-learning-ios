@@ -53,6 +53,8 @@ final class StudyModel: ObservableObject {
     let grammarService: GrammarService
     // 口语任务沿用学习页的登录客户端，页面自己管理自评与历史，不影响闪卡进度。
     let speakingTasksService: SpeakingTasksService
+    // 配对只读取题目，不复用闪卡的评分流程；依赖从这里传入，不必改动根 Tab 或新建全局客户端。
+    let matchingService: MatchingService
     private let sessionContext: SessionContext
     private let sessionIdentifier: UUID
     private var pending: PendingReview?
@@ -63,6 +65,7 @@ final class StudyModel: ObservableObject {
         wordbookService = WordbookService(client: service.client)
         grammarService = GrammarService(client: service.client)
         speakingTasksService = SpeakingTasksService(client: service.client)
+        matchingService = MatchingService(client: service.client)
         self.sessionContext = sessionContext
         sessionIdentifier = sessionContext.identifier
     }

@@ -349,6 +349,23 @@ Web 参考为 `frontend/src/views/StudyView.vue` 与 `frontend/src/shared/stores
 
 本阶段在 Linux 完成工程/资源静态校验及 tree-sitter Swift 语法解析，解析器只安装在被忽略的本地 `.venv`，不进入 App 或工程依赖。**未执行 Swift 类型检查、XCTest、模拟器或 archive；语法解析通过不能证明 iOS 编译通过。** 合入方需按前文运行 `xcodebuild test`，并在合入后手动触发现有 workflow 验证 Release archive。人工验收还应覆盖：小屏键盘避让、大字体/深色外观、检查前不泄题、纠错后首次仍记 Again、提交连点、断网重试、模式切换保留进度、只读上一词和队列完成态。
 
+## 配对练习（Features/Matching）
+
+从「学习」页正文的「配对练习」进入，沿用 Study 导航栈，不增加 Tab，也不清除闪卡队列或待确认评分。选择 `today / favorite / mistaken / book` 四种来源和 8–12 任意整数数量，默认 `today / 10`；指定词书时复用 `WordbookService` 的 `GET /api/v1/books`，未启用的可访问词书也可用于配对。
+
+- **取题契约**：每局重新 `GET /api/v1/matching/round?source=...&count=...`，仅 `book` 来源传 `bookId`。响应为 `{items: [{id, word, meaning}], requestedCount, availableCount}`；ID 原样保留为字符串，释义直接采用 Matching DTO，不另查词典。服务校验请求范围、正 Long 词书 ID、响应数量一致性与重复 ID。
+- **数量不足**：`availableCount` 是本次候选池筛选后实际挑出的数量，上限为请求数量，不是词书总词数。8 个以上但不足请求量时按实际题量开局并提示；少于 8 个时，后端 `items=[]`，页面提示当前数量和至少 8 个的限制，不虚构题目或空局完成态。
+- **配对规则**：两列独立洗牌；若整列次序相同则旋转释义列，与 Web 一致，不保证每一行都错开。可先选任意一侧，同侧再点取消或改选。两侧选齐后只按 ID 判定，成功标记并禁用对应卡，失败只累计一次错误，每次尝试后清空选择。匹配后的卡保留位置，长释义可换行滚动。
+- **提示与计时**：错配后可以立即继续，不设锁定期。Web 的提示由下一次尝试覆盖；iOS 按本任务增加 **800ms 非阻塞提示**，使用独立提示 ID 防止旧清理任务抹掉新错误。题目就绪即按单调时钟计时，网络等待不计入；每 200ms 更新显示，向下取整为 `mm:ss`，最后一对成功时冻结精确耗时。后台不额外暂停计时；离开页面或切 Tab 清除本局。
+- **重开、缓存与账号隔离**：进行中可结束后更换配置，也可直接重新抽词；取题中或进行中禁改配置。重开清除旧卡、选择、时间、错误和提示，必须重新 GET，失败不会回用旧题。沿用现有 `reloadIgnoringLocalCacheData`、无 `URLCache` 的正式 ephemeral session，以及后端 `Cache-Control: no-store, private`；不持久化题目或成绩。服务绑定登录代次，页面按根视图会话重建，模型与请求代次也阻止旧账号或离页后的迟到响应写回。
+- **纯本地成绩**：只展示当前局用时与错误次数，不调用任何成绩提交、正式评分或学习排期接口，不承诺历史记录和跨设备同步。离开后重新进入必须重新取题。
+
+只读对齐来源限于 `backend/src/main/java/dev/englishlearning/matching/` 与 `frontend/src/views/MatchingView.vue`。新增 30 个 XCTest 位于 `Tests/MatchingServiceTests.swift`、`MatchingGameTests.swift`、`MatchingModelTests.swift`，共用 `MatchingTestSupport.swift` 和已有 `NetworkTestHarness` / `MockURLProtocol`，不访问真实 API。覆盖四种来源与全部数量、鉴权与缓存策略、词书复用、非法参数和坏响应、大 ID、成功／失败／完成、先选释义／取消／改选、提示清理竞态、计时冻结、题量不足、重开重新请求、网络失败与重试、双击防重、取消、离页后的旧响应、词书请求交错及账号隔离。
+
+源码与测试由现有 `Features` / `Tests` 目录规则自动收录，未修改 `RootTabView`、`Core`、`project.yml` 或 workflow，无第三方 iOS 库。本机 Linux 的 Swift 语法解析和工程／资源静态检查不能证明类型检查、XCTest 或 archive 通过。**合入后由合入方触发现有 workflow，确认 XCTest 真正执行、计数非零且失败为零，保留 `xctest-results` 的 `.xcresult` 与计数摘要，再确认 Release archive 成功；本次不自行合入或触发 workflow。**
+
+人工验收建议：四种来源、空词书与列表重试、8/9/10/11/12 个选项、不足 8 个和缩水局、两侧选择／错配／全部完成、快速重开与断网重试、返回学习页不影响闪卡、切 Tab／换账号不留旧题，以及小屏、大字体、深色外观和 VoiceOver。
+
 ## 逐句听写（Features/Dictation）
 
 从课文页顶部的「逐句听写」进入，复用已加载的 `LessonDetail` 和 `version`。入口展示全账号首答次数、首答正确次数和重试次数；进入听写页后按句号选择题目，成功提交前不显示正文、译文或历史答案。界面句号从 1 开始，提交保留正文数组的 0-based 索引，不因时间轴缺失而重排。
