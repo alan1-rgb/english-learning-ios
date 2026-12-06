@@ -54,17 +54,65 @@ struct StudyReviewRequest: Encodable, Equatable {
     let rating: StudyRating
 }
 
+/// practice 只判断当前输入，不保存成绩；正文不能带 rating、版本或正式评分的幂等键。
+struct StudySpellingPracticeRequest: Encodable, Equatable {
+    let wordId: String
+    let answer: String
+}
+
+/// correct 必须以服务端判定为准；normalizedAnswer 只用于协议解码，不能覆盖首次原始答案。
+struct StudySpellingPracticeResult: Decodable {
+    let wordId: String
+    let correct: Bool
+    let normalizedAnswer: String
+}
+
+/// 对应 StudyRequests.Spelling。answer 永远取首次输入，纠错框的内容不会进入此请求。
+struct StudySpellingRequest: Encodable, Equatable {
+    let wordId: String
+    let expectedVersion: Int64
+    let answer: String
+    let rating: StudyRating
+}
+
+/// 将 ECDICT 的字面转义符转换为可读文本；不对输入答案做转换，以免改变用户首次作答。
+enum StudyText {
+    static func readable(_ value: String?) -> String? {
+        guard let value = value else { return nil }
+        let text = value
+            .replacingOccurrences(of: "\\r\\n", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\r", with: "\n")
+            .replacingOccurrences(of: "\\t", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+}
+
 /// 只解码界面需要的 Result 字段；不在客户端复制后端的排期算法或完整 CardSnapshot。
 struct StudyReviewResult: Decodable {
     let wordId: String
     let version: Int64
     let dueAt: String
     let rating: StudyRating
+    // 闪卡返回 null，拼写返回首次是否正确；正式成功响应也要校验它，防止误认其他成绩。
+    let firstCorrect: Bool?
     let reviewedAt: String
     let localDate: String
     let timezone: String
     let newWordsUsed: Int
     let dailyNewLimit: Int
+}
+
+/// 上一词只保存最近一次已经确认的结果，供回看；它不重新加入队列，也不提供第二次评分入口。
+struct StudyCompletedCard {
+    let word: StudyWord
+    let result: StudyReviewResult
+
+    var intervalText: String {
+        // 已保存结果用实际 dueAt / reviewedAt，当前未提交的卡仍使用 preview 中的预计间隔。
+        StudyPreview.Schedule(due: result.dueAt, lastReview: result.reviewedAt).intervalText
+    }
 }
 
 /// Preview.ratings 的值是 CardSnapshot；study 包的服务实际使用 due() 表示下一次到期时间。

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct StudyView: View {
     @ObservedObject var model: StudyModel
+    @State private var showingPreviousCard = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -11,6 +12,7 @@ struct StudyView: View {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(spacing: Tokens.Spacing.xl) {
+                        modePicker
                         scopePicker
                         progress
                         if !model.schedulingEnabled {
@@ -22,11 +24,17 @@ struct StudyView: View {
                         }
                         ZStack {
                             if let card = model.currentCard {
-                                FlashcardView(
-                                    card: card, word: model.word, isFlipped: model.isFlipped,
-                                    width: max(1, geometry.size.width - Tokens.Spacing.xl * 2),
-                                    flip: model.flip
-                                )
+                                Group {
+                                    if model.mode == .spelling {
+                                        SpellingCardView(model: model)
+                                    } else {
+                                        FlashcardView(
+                                            card: card, word: model.word, isFlipped: model.isFlipped,
+                                            width: max(1, geometry.size.width - Tokens.Spacing.xl * 2),
+                                            flip: model.flip
+                                        )
+                                    }
+                                }
                                 .id(card.id)
                                 .transition(cardTransition(width: geometry.size.width))
                             }
@@ -35,7 +43,7 @@ struct StudyView: View {
                         .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.currentCard?.id)
 
                         if model.currentCard != nil {
-                            if model.isFlipped { ratings }
+                            if model.mode == .flashcard && model.isFlipped { ratings }
                             if model.isPreparingCard {
                                 Text("正在读取词条与评分间隔…")
                                     .foregroundStyle(Tokens.Colors.textSecondary)
@@ -47,6 +55,19 @@ struct StudyView: View {
                         } else if model.hasLoaded {
                             Button("读取后续队列") { Task { await model.loadMore() } }
                                 .buttonStyle(.borderedProminent)
+                        }
+                        if model.lastCompletedCard != nil {
+                            // 次级回看入口不改队列或当前输入，提交期间也不需要用全屏锁挡住它。
+                            Button {
+                                showingPreviousCard = true
+                            } label: {
+                                Label("上一词", systemImage: "arrow.left")
+                                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(Tokens.Colors.primary)
+                            .accessibilityHint("回看上一词已保存的结果，不会重复计分")
+                            .accessibilityIdentifier("study.previous")
                         }
                         if !model.hasPendingReview {
                             Button("刷新卡片与间隔") { Task { await model.load(scope: model.scope) } }
@@ -62,6 +83,30 @@ struct StudyView: View {
             .navigationTitle("学习")
             .navigationBarTitleDisplayMode(.inline)
             .task(id: model.scope) { await model.loadIfNeeded() }
+            .sheet(isPresented: $showingPreviousCard) {
+                if let card = model.lastCompletedCard {
+                    StudyPreviousCardView(card: card)
+                }
+            }
+        }
+    }
+
+    private var modePicker: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            // Binding 的写入经模型校验；不能让分段控件绕过首次答案及待确认提交的保护。
+            Picker("练习模式", selection: Binding(get: { model.mode }, set: model.changeMode)) {
+                ForEach(StudyModel.Mode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(!model.canChangeMode)
+            .accessibilityIdentifier("study.mode")
+            Text(model.mode == .spelling
+                 ? "根据释义输入单词。首次错误记 Again；正确后选择回忆难度。"
+                 : "先在心里回忆，翻面后如实选择记忆程度。")
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.textSecondary)
         }
     }
 

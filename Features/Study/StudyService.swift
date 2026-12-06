@@ -36,6 +36,22 @@ struct StudyService {
         return try await client.send(path: "api/v1/words/\(wordId)")
     }
 
+    /// 初次判定和纠错使用同一个无计分接口；不传 Idempotency-Key，也不更新复习排期。
+    func practice(_ request: StudySpellingPracticeRequest) async throws -> StudySpellingPracticeResult {
+        try await client.send(
+            path: "api/v1/study/spelling/practice", method: .post, body: request,
+            keyEncodingStrategy: .useDefaultKeys
+        )
+    }
+
+    /// 正式拼写与闪卡共用鉴权和错误处理，但必须发送到独立的拼写端点。
+    func spelling(_ request: StudySpellingRequest, idempotencyKey: UUID) async throws -> StudyReviewResult {
+        try await client.send(
+            path: "api/v1/study/spelling", method: .post, body: request,
+            keyEncodingStrategy: .useDefaultKeys, idempotencyKey: idempotencyKey
+        )
+    }
+
     func review(_ request: StudyReviewRequest, idempotencyKey: UUID) async throws -> StudyReviewResult {
         try await client.send(
             path: "api/v1/reviews", method: .post, body: request,
