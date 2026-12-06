@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；对话和词典仍为占位。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建与历史回看、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。聊天本阶段不提供发送回合。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -19,7 +19,8 @@ Features/
   Home/                     今日额度、到期摘要与学习入口
   Study/                    DTO、服务、学习状态、3D 闪卡与评分
   Lessons/                  课程分页、逐句阅读、AVPlayer 与进度保存
-  Chat/ Dictionary/ Settings/ 对话、词典、设置与登出入口
+  Chat/                     会话列表、场景创建、历史气泡与鉴权媒体回放
+  Dictionary/ Settings/     词典占位、设置与登出入口
 Resources/Assets.xcassets/    七组明暗颜色与占位 AppIcon
 Tests/                       导航、网络、Keychain、认证、今日与学习状态测试
 Scripts/                     资源生成、静态校验、未签名打包与 SideStore source 工具
@@ -96,6 +97,23 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 固定 source 地址随 GitHub 的 Latest Release 更新，但每份 JSON 内的 IPA URL 不使用 `latest`，避免查询 source 与下载 IPA 之间出现跨版本混用。每份 source 只列出该 Release 的一个版本；旧版本仍可从对应 Release 页面手动下载。若仓库还有其他类型的 Release，应确保标记为 Latest 的 Release 同样包含这三份资产。
 
 **尚未发布首个 Release、Release 仍为草稿、仓库转为私有，或 Latest Release 缺少资产时，该公开 source 地址不可用。** SideStore 不会继承浏览器中的 GitHub 登录状态，不要把 GitHub token 放进 source URL。Fork 后请将上面的固定地址替换为自己的 `owner/repo`；生成脚本会自动使用 workflow 所在仓库生成各资产 URL。
+
+## AI 聊天列表与历史（2.6，Features/Chat）
+
+对话 Tab 展示当前账号的会话列表，支持新建时选择场景、进入会话回看历史，以及下拉刷新、空态、错误提示和手动重试。本阶段没有发送消息、录音上传、重新生成轮次、SSE 订阅或删除入口；这些操作不会因打开历史而自动触发。
+
+- **接口与排序**：统一使用 `/api/v1/ai/conversations`。列表 GET 返回裸数组，按接口顺序展示，不按创建时间、标题或格式化日期再次排序；服务端当前按 `updated_at DESC, id ASC` 返回最近最多 100 个会话，没有分页参数。场景和能力的完整路径分别是 `/api/v1/ai/conversations/scenarios`、`/api/v1/ai/conversations/capabilities`。
+- **能力门控**：能力未知、检查中、查询失败或 `configured=false` 时禁用新建，并说明原因、提供重新检查。`transcriptionAvailable`、`visionAvailable` 不控制本阶段的场景创建。列表和历史 GET 独立运行，AI 未配置时仍可回看。打开场景选择器会重新检查能力；空场景或场景读取失败时不能创建。
+- **创建与重试**：POST 只发送 `{ "scenarioId": "…" }`，明确使用 camelCase，并携带必需的 `Idempotency-Key`。同一场景的失败/取消请求保留原键，关闭并重新打开选择器仍可重试；只有收到成功响应才释放该键。提交期间锁定按钮、场景选择及关闭手势。成功后关闭选择器并进入详情 GET，列表重新向服务器读取；较旧 GET 的迟到响应不能覆盖新列表。键仅保存在本次登录的内存里，不承诺跨 App 重启恢复。
+- **历史与气泡**：详情中的每一项 `turns` 同时包含用户输入和 AI 回复，保持接口顺序，完整保留 `pending / completed / failed`，不按 `contextRounds` 截断。用户气泡只显示原文/转写、原录音和已有图片。时间以小字放在气泡内部，采用设备本地时区；DTO 只有轮次 `createdAt`，因此两侧共用该时间，不虚构 AI 回复完成时间。
+- **建议与发音**：`suggestion`、`pronunciationFeedback`、`pronunciationIssues` 汇合到 AI 气泡的「AI 建议」区，默认折叠，展开后仅静态呈现已有文字。旧历史的发音字段缺省、null 或空数组均兼容；只有发音建议而没有语言建议时仍能展示。无建议时不生成占位点评，用户气泡的展示模型不含发音字段。2.7 的动态发送、纠错和交互细节不在本阶段实现。
+- **媒体与会话隔离**：音频按点击下载，复用现有 AVPlayer；同页只播放一段，切录音、离页、切 Tab、进入后台会取消下载并停止播放。已有图片按可见行读取并生成受尺寸限制的缩略图，失败可重试。所有媒体根据附件 ID 构造本站 API 路径，通过 Bearer 下载为临时文件，不直连 DTO 的任意 URL；不新增第三方库。服务绑定创建时的登录代次，旧页面不能在换账号后使用新凭据。
+
+参考范围严格限于允许的后端 `conversation/`、移动页面及对应 `shared/api/`。移动 `FeaturePage.vue` 实际引用范围外的共用 `views/ConversationsView.vue`，本次未读取该文件或 PR 内容；内部页面文案与时间的精确格式无法逐字核实。气泡内时间、发音仅归属 AI 建议和默认折叠按任务明确给定的 Web PR #57/#58 口径实现，不声称完成像素级复刻。禁用提示参考已核实的服务端文案，去掉本阶段未提供的删除操作指引。
+
+`Tests/ChatServiceTests.swift`、`Tests/ChatListModelTests.swift`、`Tests/ChatHistoryTests.swift` 使用现有 `MockURLProtocol` 和真实 `APIClient` 覆盖列表字段与顺序、空/错误/刷新重试、场景/能力门控、camelCase 与 Bearer、创建幂等及重复点击、配置失效、旧请求取消、历史状态/大 ID/可选发音字段/建议归属、时间解析、媒体鉴权与下载取消、账号隔离和非法路径。`Tests/ChatTestSupport.swift` 只提供夹具和网络构造工具。新源码与测试自动纳入现有 XcodeGen 目录和 XCTest scheme。
+
+本机 Linux 的工程/资源及 Tree-sitter Swift 语法检查不能证明 Swift 类型检查、XCTest 或 archive 通过。合入方需手动触发现有 workflow，确认 XCTest **实际执行、计数非零且零失败**，再确认 Release archive 成功，并保留 `xctest-results`。人工验收需检查：列表空态/断网/刷新、AI 未配置仍读历史、场景失败/空列表、创建失败重试不重复、用户/AI 气泡及内嵌时间、发音仅在默认折叠的 AI 建议中、录音切换/后台停止、图片失败重试，以及深色与大字体。
 
 ## 课文逐句跟读（Features/Lessons）
 

@@ -1,0 +1,147 @@
+import Foundation
+
+/// 会话 ID 是 UUID，轮次 ID 是十进制字符串；两者都按原样保存，不转成浮点数。
+/// 列表已经由服务器按 updatedAt 倒序、相同时间按 ID 升序排列，客户端不再排序。
+struct ChatConversationSummary: Decodable, Identifiable {
+    let id: String
+    let scenarioId: String
+    let title: String
+    let scenario: String
+    let goal: String
+    let createdAt: String
+    let updatedAt: String
+}
+
+struct ChatConversationDetail: Decodable, Identifiable {
+    let id: String
+    let scenarioId: String
+    let title: String
+    let scenario: String
+    let goal: String
+    let createdAt: String
+    let updatedAt: String
+    let turns: [ChatTurn]
+}
+
+struct ChatScenario: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let scenario: String
+    let goal: String
+}
+
+/// 新建只依赖 configured；转写和看图不可用不应阻止纯文字会话的创建或历史阅读。
+struct ChatCapabilities: Decodable {
+    let configured: Bool
+    let transcriptionAvailable: Bool
+    let visionAvailable: Bool?
+    let contextRounds: Int
+    let maxTextLength: Int
+}
+
+struct ChatImage: Decodable, Identifiable {
+    let id: String
+    let url: String
+    let contentType: String
+}
+
+struct ChatPronunciationIssue: Decodable {
+    let word: String
+    let issue: String
+    let severity: String
+}
+
+/// 用户气泡使用单独的展示模型，里面没有发音点评字段，避免把点评误拼到转写正文。
+struct ChatUserMessage {
+    let text: String
+    let audioId: String?
+    let images: [ChatImage]
+    let createdAt: String
+}
+
+/// 建议是已有历史的静态投影：语言建议、发音总结、逐词问题统一放在 AI 建议区。
+struct ChatSuggestions {
+    let language: String?
+    let pronunciation: String?
+    let issues: [ChatPronunciationIssue]
+
+    var isEmpty: Bool { language == nil && pronunciation == nil && issues.isEmpty }
+}
+
+/// 后端的一项 turns 同时包含用户输入和 AI 回复，不是两项带 role 的消息。
+struct ChatTurn: Decodable, Identifiable {
+    enum Status: String, Decodable { case pending, completed, failed }
+
+    let id: String
+    let userText: String
+    let reply: String?
+    let suggestion: String?
+    let status: Status
+    let createdAt: String
+    let images: [ChatImage]
+    let audioId: String?
+    let audioUrl: String?
+    let replyLanguage: String
+    let pronunciationFeedback: String?
+    let pronunciationIssues: [ChatPronunciationIssue]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, userText, reply, suggestion, status, createdAt, images, audioId, audioUrl
+        case replyLanguage, pronunciationFeedback, pronunciationIssues
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        userText = try values.decode(String.self, forKey: .userText)
+        reply = try values.decodeIfPresent(String.self, forKey: .reply)
+        suggestion = try values.decodeIfPresent(String.self, forKey: .suggestion)
+        status = try values.decode(Status.self, forKey: .status)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+        images = try values.decodeIfPresent([ChatImage].self, forKey: .images) ?? []
+        audioId = try values.decodeIfPresent(String.self, forKey: .audioId)
+        audioUrl = try values.decodeIfPresent(String.self, forKey: .audioUrl)
+        replyLanguage = try values.decodeIfPresent(String.self, forKey: .replyLanguage) ?? "english"
+        pronunciationFeedback = try values.decodeIfPresent(String.self, forKey: .pronunciationFeedback)
+        // 新字段缺省、null 和 [] 都代表没有问题；数组已结构化，不能当 JSON 字符串再次解析。
+        pronunciationIssues = try values.decodeIfPresent([ChatPronunciationIssue].self, forKey: .pronunciationIssues) ?? []
+    }
+
+    var userMessage: ChatUserMessage {
+        ChatUserMessage(text: userText, audioId: audioId, images: images, createdAt: createdAt)
+    }
+
+    var suggestions: ChatSuggestions {
+        ChatSuggestions(language: Self.nonempty(suggestion), pronunciation: Self.nonempty(pronunciationFeedback),
+                        issues: pronunciationIssues)
+    }
+
+    var assistantText: String {
+        switch status {
+        case .completed: return Self.nonempty(reply) ?? "暂无 AI 回复。"
+        case .pending: return "AI 回复处理中。下拉刷新可查看最新历史。"
+        case .failed: return "此轮 AI 回复失败。"
+        }
+    }
+
+    private static func nonempty(_ text: String?) -> String? {
+        guard let text = text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+}
+
+/// 保留秒和小数秒两种 Instant 表达；展示用设备本地时区，解析失败时保留原文，不编造时间。
+enum ChatTimestamp {
+    static func date(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
+    }
+
+    static func text(_ value: String) -> String {
+        guard let date = date(value) else { return value }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+}
