@@ -1,0 +1,76 @@
+import Foundation
+
+/// 所有路径都相对于 Config 的 API origin，版本前缀只添加一次；不使用媒体响应中的任意 URL。
+struct LessonsService {
+    static let pageLimit = 50
+    private let client: APIClient
+    private let progressStore: LessonProgressStore
+
+    @MainActor
+    init(client: APIClient) {
+        self.client = client.scopedToCurrentSession()
+        progressStore = LessonProgressStore()
+    }
+
+    /// 同一登录里的页面实例共享每篇课文的保存队列，防止退出页的慢请求覆盖重新进入后的新进度。
+    @MainActor
+    func progressSaver(lessonId: String) -> LessonProgressSaver {
+        progressStore.saver(lessonId: lessonId) { [client] progress in
+            // 只捕获客户端，不捕获 service/store，避免 store → saver → store 的强引用环。
+            try Self.validateID(lessonId)
+            try await client.sendIgnoringResponse(
+                path: "api/v1/me/lessons/\(lessonId)/progress", method: .put, body: progress
+            )
+        }
+    }
+
+    func courses(afterId: String?) async throws -> ContentPage<LessonCourse> {
+        try await client.send(path: "api/v1/courses", queryItems: pageQuery(afterId: afterId))
+    }
+
+    func lessons(courseId: String, afterId: String?) async throws -> ContentPage<LessonSummary> {
+        try Self.validateID(courseId)
+        return try await client.send(
+            path: "api/v1/courses/\(courseId)/lessons", queryItems: pageQuery(afterId: afterId)
+        )
+    }
+
+    func lesson(id: String) async throws -> LessonDetail {
+        try Self.validateID(id)
+        return try await client.send(path: "api/v1/lessons/\(id)")
+    }
+
+    func media(lessonId: String) async throws -> LessonMedia? {
+        try Self.validateID(lessonId)
+        return try await client.sendOptional(path: "api/v1/lessons/\(lessonId)/media")
+    }
+
+    func downloadMedia(id: String) async throws -> URL {
+        try Self.validateID(id)
+        return try await client.download(path: "api/v1/media/\(id)/content")
+    }
+
+    func saveProgress(lessonId: String, progress: LessonProgress) async throws {
+        try Self.validateID(lessonId)
+        try await client.sendIgnoringResponse(
+            path: "api/v1/me/lessons/\(lessonId)/progress", method: .put, body: progress
+        )
+    }
+
+    private func pageQuery(afterId: String?) throws -> [URLQueryItem] {
+        var query = [URLQueryItem(name: "limit", value: String(Self.pageLimit))]
+        if let afterId = afterId {
+            try Self.validateID(afterId)
+            query.append(URLQueryItem(name: "afterId", value: afterId))
+        }
+        return query
+    }
+
+    private static func validateID(_ id: String) throws {
+        // 路径和游标仅接受正十进制 long；防止意外路径片段，也不把超大数交给服务器解析。
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let value = Int64(id), value > 0 else {
+            throw APIError.invalidRequest("课程、课文或媒体 ID 无效。")
+        }
+    }
+}
