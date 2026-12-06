@@ -7,10 +7,8 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                Text("更多设置即将推出。")
-                    .foregroundStyle(Tokens.Colors.textSecondary)
-            }
+            // 子视图直接观察偏好对象，开关改变时不依赖 AuthSession 再发布一次状态。
+            ReadingPreferenceControls(preferences: session.readingPreferences)
             Section {
                 Button(role: .destructive) {
                     // 此任务不依赖页面的 .task 生命周期；登出移除视图时仍能完成本地清理。
@@ -29,6 +27,23 @@ struct SettingsView: View {
         .background(Tokens.Colors.background)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 开关只影响下一轮朗读；当前正在播放的队列保留开始时的选择。
+@MainActor
+private struct ReadingPreferenceControls: View {
+    @ObservedObject var preferences: TTSReadingPreferences
+
+    var body: some View {
+        Section {
+            Toggle("朗读前瞻一组", isOn: $preferences.lookAhead)
+                .accessibilityIdentifier("settings.ttsLookAhead")
+        } header: {
+            Text("朗读")
+        } footer: {
+            Text("开启后，首句会等下一句开始准备再播放；仅有一句时直接播放。设置保存在此设备，按登录账号分别记忆。")
+        }
     }
 }
 

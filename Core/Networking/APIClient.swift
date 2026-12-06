@@ -138,6 +138,55 @@ struct APIClient {
         }
     }
 
+    /// TTS 专用的增量传输：响应头先校验，正文按小块交给解码器，不等整段音频下载完。
+    /// 回调带背压：消费完一块才继续读取，且同一请求始终绑定原登录会话。
+    func streamSpeech(
+        text: String,
+        receive: @escaping (Data) async throws -> Void
+    ) async throws {
+        struct SpeechBody: Encodable { let text: String }
+        try checkSession()
+        let sessionIdentifier = sessionContext.identifier
+        var request = try await requestBuilder.makeRequest(
+            path: "api/v1/tts/speech", method: .post, queryItems: [],
+            body: JSONEncoder().encode(SpeechBody(text: text)), accept: "audio/mpeg, audio/wav"
+        )
+        request.timeoutInterval = 25
+        try checkSession()
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            defer { bytes.task.cancel() }
+            AuthenticationEvents.reportIfUnauthorized(
+                response, request: request, sessionIdentifier: sessionIdentifier, center: notificationCenter
+            )
+            try APIResponseValidator.validate(response, data: Data())
+            guard let mime = response.mimeType?.lowercased(), ["audio/mpeg", "audio/wav"].contains(mime) else {
+                throw APIError.invalidResponse
+            }
+            // 4 KiB 已足够装入数帧 MP3；无需等 EOF 就能喂给 AudioFileStream。
+            // 上限防止异常服务器无限发送；正文与当前/下一组都只在本轮内存中存在。
+            var chunk = Data()
+            var received = 0
+            for try await byte in bytes {
+                try Task.checkCancellation()
+                try checkSession()
+                received += 1
+                guard received <= 25 * 1_024 * 1_024 else { throw APIError.invalidResponse }
+                chunk.append(byte)
+                if chunk.count == 4_096 {
+                    try await receive(chunk)
+                    chunk.removeAll(keepingCapacity: true)
+                }
+            }
+            try Task.checkCancellation()
+            try checkSession()
+            guard received > 0 else { throw APIError.invalidResponse }
+            if !chunk.isEmpty { try await receive(chunk) }
+        } catch {
+            throw APIResponseValidator.transportError(error)
+        }
+    }
+
     private func perform<Response: Decodable>(
         path: String,
         method: HTTPMethod,

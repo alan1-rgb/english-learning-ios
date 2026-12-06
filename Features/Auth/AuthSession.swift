@@ -21,12 +21,16 @@ final class AuthSession: ObservableObject {
     private var activeToken: String?
     private var hasRestored = false
     private let sessionContext: SessionContext
+    // 账号级朗读偏好由会话切换驱动；视图退出后不会把上一账号的设置带入下一账号。
+    let readingPreferences: TTSReadingPreferences
 
     /// 测试可注入独立代次对象；生产客户端与会话默认共享同一个上下文。
-    init(tokenStore: any SessionTokenStore, service: AuthService, sessionContext: SessionContext = .shared) {
+    init(tokenStore: any SessionTokenStore, service: AuthService, sessionContext: SessionContext = .shared,
+         readingPreferences: TTSReadingPreferences? = nil) {
         self.tokenStore = tokenStore
         self.service = service
         self.sessionContext = sessionContext
+        self.readingPreferences = readingPreferences ?? TTSReadingPreferences()
     }
 
     var sessionIdentifier: UUID { sessionContext.identifier }
@@ -38,11 +42,13 @@ final class AuthSession: ObservableObject {
         do {
             let token = try await tokenStore.readToken()
             guard let token = token, !token.isEmpty else {
+                readingPreferences.reset()
                 phase = .signedOut
                 return
             }
             sessionContext.advance()
             activeToken = token
+            readingPreferences.restore(token: token)
             phase = .signedIn
         } catch {
             errorMessage = "无法读取安全存储，请解锁设备后重试。"
@@ -74,6 +80,7 @@ final class AuthSession: ObservableObject {
             // 持久化成功后才发布已登录状态，避免 UI 成功而重启后又丢失会话。
             sessionContext.advance()
             activeToken = token
+            readingPreferences.activate(username: username, token: token)
             phase = .signedIn
         } catch is CancellationError {
             // 页面任务被取消不属于登录失败，不向用户显示网络错误。
@@ -127,6 +134,7 @@ final class AuthSession: ObservableObject {
         // 先让所有在途请求失去当前身份，再等待 Keychain 删除，防止旧通知影响下一次登录。
         sessionContext.advance()
         activeToken = nil
+        readingPreferences.reset()
         do {
             try await tokenStore.setToken(nil)
             errorMessage = message

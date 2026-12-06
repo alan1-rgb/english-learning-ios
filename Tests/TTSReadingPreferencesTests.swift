@@ -1,0 +1,193 @@
+import Foundation
+import XCTest
+@testable import EnglishLearning
+
+@MainActor
+final class TTSReadingPreferencesTests: XCTestCase {
+    func testNewAndUnboundPreferencesDefaultToFalse() throws {
+        let defaults = try isolatedDefaults()
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        XCTAssertFalse(preferences.lookAhead)
+        preferences.restore(token: UUID().uuidString)
+        XCTAssertFalse(preferences.lookAhead)
+        // 未登录时修改开关不应误写成某个账号的偏好；重建对象仍应默认关闭。
+        preferences.lookAhead = true
+        let fresh = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        XCTAssertFalse(fresh.lookAhead)
+        fresh.activate(username: "alice", token: UUID().uuidString)
+        XCTAssertFalse(fresh.lookAhead)
+    }
+
+    func testAccountsKeepIndependentPreferences() throws {
+        let defaults = try isolatedDefaults()
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        preferences.activate(username: "alice", token: UUID().uuidString)
+        preferences.lookAhead = true
+        preferences.activate(username: "bob", token: UUID().uuidString)
+        XCTAssertFalse(preferences.lookAhead)
+        preferences.lookAhead = false
+        preferences.activate(username: "alice", token: UUID().uuidString)
+        XCTAssertTrue(preferences.lookAhead)
+        preferences.activate(username: "bob", token: UUID().uuidString)
+        XCTAssertFalse(preferences.lookAhead)
+    }
+
+    func testSameAccountRestoresAfterLoginChangesToken() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://one.example.invalid"
+        let first = TTSReadingPreferences(defaults: defaults, origin: origin)
+        first.activate(username: "alice", token: UUID().uuidString)
+        first.lookAhead = true
+        let newToken = UUID().uuidString
+        let relogin = TTSReadingPreferences(defaults: defaults, origin: origin)
+        relogin.activate(username: "alice", token: newToken)
+        XCTAssertTrue(relogin.lookAhead, "账号偏好不能以每次都会变化的 token 作主键")
+        let restarted = TTSReadingPreferences(defaults: defaults, origin: origin)
+        restarted.restore(token: newToken)
+        XCTAssertTrue(restarted.lookAhead)
+    }
+
+    func testBoundTokenRestoresPreferenceAfterObjectRecreation() throws {
+        let defaults = try isolatedDefaults()
+        let token = UUID().uuidString
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        preferences.activate(username: "alice", token: token)
+        preferences.lookAhead = true
+        let restored = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        restored.restore(token: token)
+        XCTAssertTrue(restored.lookAhead)
+        restored.lookAhead = false
+        let again = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        again.restore(token: token)
+        XCTAssertFalse(again.lookAhead, "恢复身份后仍须把开关变更写回正确账号")
+    }
+
+    func testMismatchedTokenFallsBackAndCannotOverwritePreviousAccount() throws {
+        let defaults = try isolatedDefaults()
+        let token = UUID().uuidString
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        preferences.activate(username: "alice", token: token)
+        preferences.lookAhead = true
+        preferences.restore(token: UUID().uuidString)
+        XCTAssertFalse(preferences.lookAhead)
+        // 失配后 accountKey 应清空；切换开关不能偷偷覆盖刚退出的账号。
+        preferences.lookAhead = true
+        preferences.lookAhead = false
+        preferences.activate(username: "alice", token: token)
+        XCTAssertTrue(preferences.lookAhead)
+    }
+
+    func testMalformedJSONAndStringFalseNeverEnableLookAhead() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://one.example.invalid"
+        let token = UUID().uuidString
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        preferences.activate(username: "alice", token: token)
+        preferences.lookAhead = true
+        let key = try storedKey(prefix: "english-learning:reading-preferences:", defaults: defaults)
+        // JSON 的 Bool false、字符串 "false" 和损坏 JSON 是不同类型；损坏数据统一回退 false。
+        let corruptValues: [Any] = [
+            Data("not-json".utf8),
+            Data(#"{"lookAhead":"false"}"#.utf8),
+            Data(#"{"lookAhead":"true"}"#.utf8),
+            Data(#"{"lookAhead":1}"#.utf8),
+            Data(#"{"lookAhead":null}"#.utf8),
+            Data("{}".utf8),
+            "false"
+        ]
+        for value in corruptValues {
+            defaults.set(value, forKey: key)
+            let restored = TTSReadingPreferences(defaults: defaults, origin: origin)
+            restored.restore(token: token)
+            XCTAssertFalse(restored.lookAhead, "非 Bool 偏好值不能被当成 true")
+        }
+    }
+
+    func testMalformedIdentityFallsBackWithoutDeletingAccountPreference() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://one.example.invalid"
+        let token = UUID().uuidString
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        preferences.activate(username: "alice", token: token)
+        preferences.lookAhead = true
+        let key = try storedKey(prefix: "english-learning:reading-identity:", defaults: defaults)
+        defaults.set(Data("{broken".utf8), forKey: key)
+        let restored = TTSReadingPreferences(defaults: defaults, origin: origin)
+        restored.restore(token: token)
+        XCTAssertFalse(restored.lookAhead)
+        restored.activate(username: "alice", token: UUID().uuidString)
+        XCTAssertTrue(restored.lookAhead)
+    }
+
+    func testLogoutClearsIdentityButKeepsAccountPreferenceForNextLogin() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://one.example.invalid"
+        let token = UUID().uuidString
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        preferences.activate(username: "alice", token: token)
+        preferences.lookAhead = true
+        preferences.reset()
+        XCTAssertFalse(preferences.lookAhead)
+        let restored = TTSReadingPreferences(defaults: defaults, origin: origin)
+        restored.restore(token: token)
+        XCTAssertFalse(restored.lookAhead, "退出已清除 token 与账号的本地映射")
+        restored.activate(username: "alice", token: UUID().uuidString)
+        XCTAssertTrue(restored.lookAhead, "重新成功登录相同账号应恢复原来的开关")
+    }
+
+    func testDifferentOriginsIsolatePreferenceAndTokenBinding() throws {
+        let defaults = try isolatedDefaults()
+        let token = UUID().uuidString
+        let first = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        first.activate(username: "alice", token: token)
+        first.lookAhead = true
+        let other = TTSReadingPreferences(defaults: defaults, origin: "https://two.example.invalid")
+        other.restore(token: token)
+        XCTAssertFalse(other.lookAhead, "相同 token 也不能恢复另一台服务器的身份")
+        other.activate(username: "alice", token: token)
+        XCTAssertFalse(other.lookAhead)
+        other.lookAhead = false
+        let restored = TTSReadingPreferences(defaults: defaults, origin: "https://one.example.invalid")
+        restored.restore(token: token)
+        XCTAssertTrue(restored.lookAhead)
+        other.reset()
+        restored.restore(token: token)
+        XCTAssertTrue(restored.lookAhead, "退出另一 origin 不能清除当前 origin 的身份")
+    }
+
+    func testIdentityPointingOutsideCurrentOriginIsRejected() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://one.example.invalid"
+        let token = UUID().uuidString
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        preferences.activate(username: "alice", token: token)
+        preferences.lookAhead = true
+        let identityKey = try storedKey(prefix: "english-learning:reading-identity:", defaults: defaults)
+        let identityData = try XCTUnwrap(defaults.data(forKey: identityKey))
+        var identity = try XCTUnwrap(JSONSerialization.jsonObject(with: identityData) as? [String: String])
+        // 保留正确 token 摘要，只把账号 key 换成另一命名空间，验证第二层 origin 校验。
+        let foreignKey = "english-learning:reading-preferences:another-origin:alice"
+        defaults.set(Data(#"{"lookAhead":true}"#.utf8), forKey: foreignKey)
+        identity["accountKey"] = foreignKey
+        defaults.set(try JSONSerialization.data(withJSONObject: identity), forKey: identityKey)
+        let restored = TTSReadingPreferences(defaults: defaults, origin: origin)
+        restored.restore(token: token)
+        XCTAssertFalse(restored.lookAhead)
+    }
+
+    /// 每个测试只使用自己的随机 suite；结束后清除该 suite，不接触 standard 或真实账号配置。
+    private func isolatedDefaults() throws -> UserDefaults {
+        let name = "TTSReadingPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
+    /// 从本测试实际写入的数据找到 key，不在测试中重复实现 SHA256 等生产细节。
+    private func storedKey(prefix: String, defaults: UserDefaults) throws -> String {
+        let keys = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) }
+        XCTAssertEqual(keys.count, 1)
+        return try XCTUnwrap(keys.first)
+    }
+}

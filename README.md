@@ -13,6 +13,7 @@ Core/
   DesignSystem/              Tokens、Dynamic Type 字体修饰器、通用空页
   Networking/                JSON / SSE 客户端、错误模型、401 通知与只读 token 协议
   Storage/                   KeychainTokenStore 与可写会话存储协议
+  TTS/                       保守分句、Web 分组队列、流式音频、账号偏好与朗读状态
 Features/
   Auth/                      登录页、登录/登出服务和会话状态
   Home/                     今日额度、到期摘要与学习入口
@@ -52,7 +53,7 @@ xcodebuild test \
 
 测试检查五个 Tab 的顺序和 ID 唯一性，并覆盖 JSON 成功解码、401/500、请求编码、鉴权、错误分类、SSE 多事件和半行拼接、续传参数、取消连接及不自动重试/重连。新增认证测试覆盖真实 Keychain 存取/更新/删除、可访问级别、登录成功/失败/取消、防重复提交、启动恢复、持久化失败、登出 204/离线/错误、401 通知和旧凭据保护。所有网络测试使用 URLProtocol mock，不访问部署环境。
 
-**当前开发环境为 Linux，未执行工程生成、Swift 编译、XCTest 或模拟器验证。仓库现提供手动 / tag 触发的未签名 IPA workflow，但不监听 PR，也不运行 Swift XCTest；创建 PR 本身不会自动产生编译结果。上述 XCTest 仍需在 macOS 开发机执行。**
+**当前开发环境为 Linux，未执行工程生成、Swift 编译、XCTest 或模拟器验证。现有手动 / tag workflow 会先在干净的 iPhone Simulator 上真实执行 XCTest、汇总结果并上传 `.xcresult`，通过后再执行 Release archive。它不监听 PR，创建 PR 本身不会产生编译结果；合入后由合入方触发 workflow 验证。**
 
 ## GitHub Actions 未签名 IPA 分发
 
@@ -95,6 +96,21 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 固定 source 地址随 GitHub 的 Latest Release 更新，但每份 JSON 内的 IPA URL 不使用 `latest`，避免查询 source 与下载 IPA 之间出现跨版本混用。每份 source 只列出该 Release 的一个版本；旧版本仍可从对应 Release 页面手动下载。若仓库还有其他类型的 Release，应确保标记为 Latest 的 Release 同样包含这三份资产。
 
 **尚未发布首个 Release、Release 仍为草稿、仓库转为私有，或 Latest Release 缺少资产时，该公开 source 地址不可用。** SideStore 不会继承浏览器中的 GitHub 登录状态，不要把 GitHub token 放进 source URL。Fork 后请将上面的固定地址替换为自己的 `owner/repo`；生成脚本会自动使用 workflow 所在仓库生成各资产 URL。
+
+## 句子流式 TTS
+
+`Core/TTS` 不引入第三方 iOS 库。`TTSSentenceSplitter` 只输出已经确认的完整句子；`TTSPlaybackQueue` 默认采用 Web 的首组“两句或 40 个 Unicode scalar”、后续最多两句、只预合成下一组的规则。句末标点、连续标点和闭引号需等后续字符或 `final` 才确认；长半句不会因达到 40 字符而被截断。停止后的追加、旧组的完成事件都不能重启队列。
+
+- **Web 对齐依据**：允许读取的 `ttsPlaybackQueue.ts`、`useReadAloud.ts` 和 `ttsSentences.test.mjs`。测试包含该 Web 测试集全部 37 个明确输入/期望，以及每个合法 Unicode scalar 分块位置。未读取未授权的 `ttsSentences.ts`；Swift `String` 不能携带孤立 UTF-16 代理项，因此不复制 Web 的非法代理对拆分方式。网络音频使用字节流，与文本分句无关。
+- **课文的最终规则**：有绑定音频时继续使用原播放器和 `startMs` 定位；确认没有媒体时，整篇朗读按服务端课文行逐句入队，一句一组，并预合成下一句。点句可单句 TTS，长按也提供单句朗读入口。课文模式保留原始行索引，播放器实际启动时才更新共用的当前句/高亮状态；不估算组内时间。媒体查询失败时提供原有重试入口，不当作无媒体。
+- **与 Web 的接入差异**：当前 Web `readAloud` 的课文仍使用单次请求，Web 两句队列用于聊天。按本任务补充定案，iOS 课文使用明确的单句模式，通用队列的默认模式仍对齐 Web，供后续聊天复用。
+- **传输和播放**：`GET /api/v1/tts/status` 只读取 `configured`，false 或查询失败时禁用朗读按钮并提示，正文仍可阅读、定位。`POST /api/v1/tts/speech` 仅发送 `{text}`，沿用 iOS Bearer 会话；文本和凭据不放进 URL。响应校验 HTTP 与 MP3/WAV MIME，按 4 KiB 增量送入系统 `AudioFileStream` / `AudioQueue`，首段可解码音频到达后即可播放。网络总时限 25 秒、每组最多 25 MiB；不保存离线音频。EOF 只关闭输入并排空音频队列，声音真正结束才换句。
+- **取消与优先级**：停止、换句、重新整篇朗读、切课文、切 Tab、退后台会取消当前/下一组的下载和声音，旧回调由轮次与组身份共同隔离。原课文音频开播时优先取消 TTS；暂停音频的迟到 tick 不覆盖朗读高亮。
+- **账号设置**：设置页“朗读前瞻一组”默认关闭，每轮开始时快照；开启后首组只等下一组开始合成，全文结束也会放行。现有 iOS token-login 不含账号 ID，采用 API origin + 成功登录的精确用户名摘要作为本地偏好键，并用 token 的 SHA-256 摘要绑定启动恢复记录；不存储原 token。退出保留账号选择。首次升级的旧会话若没有账号映射，先用默认关闭，下次重新登录建立映射。不同用户名拼写按不同本地命名空间处理；将来登录接口提供稳定账号 ID 后可迁移。
+
+`Tests/TTSSentenceSplitterTests.swift`、`Tests/TTSPlaybackQueueTests.swift` 覆盖分句和 Web 分组时序；`Tests/TTSServiceTests.swift`、`Tests/TTSReadingModelTests.swift`、`Tests/TTSReadingPreferencesTests.swift` 用 mock 网络/播放器覆盖增量传输、播放闸门、EOF 与播完区分、取消、超时、401、能力状态、逐句预合成、高亮和账号隔离。测试由现有 XcodeGen `Tests` 目录自动纳入 scheme，无需修改 workflow 触发方式。
+
+本地 Linux 只能运行工程/资源与 Swift 语法静态校验，不能证明 Swift 类型检查、系统音频行为或 XCTest 成功。合入方需手动触发现有 workflow，确认真实 XCTest 通过且 Release archive 成功；模拟器/真机还需试听 MP3/WAV 首块播放、网络慢流、最后一句完整播完、切页立即停止和音频/TTS 切换。
 
 ## 使用 SideStore 安装与续签
 
