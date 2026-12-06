@@ -1,15 +1,44 @@
 import SwiftUI
 
-/// 设置模块保留独立空页；本阶段不接入导航，确保底部仍然只有五个入口。
+/// 设置通过首页进入，和其他已登录页面共享根节点注入的会话对象。
+@MainActor
 struct SettingsView: View {
+    @EnvironmentObject private var session: AuthSession
+
     var body: some View {
-        PlaceholderPage(title: "设置", message: "暂无设置项。")
+        List {
+            Section {
+                Text("更多设置即将推出。")
+                    .foregroundStyle(Tokens.Colors.textSecondary)
+            }
+            Section {
+                Button(role: .destructive) {
+                    // 此任务不依赖页面的 .task 生命周期；登出移除视图时仍能完成本地清理。
+                    Task { await session.logout() }
+                } label: {
+                    HStack(spacing: Tokens.Spacing.sm) {
+                        if session.isSigningOut { ProgressView() }
+                        Text(session.isSigningOut ? "正在退出…" : "退出登录")
+                    }
+                }
+                .disabled(session.isSigningOut)
+                .accessibilityIdentifier("settings.logout")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Tokens.Colors.background)
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-// 设置页暂时没有运行时入口，可在 Xcode Canvas 中单独预览。
 struct SettingsView_Previews: PreviewProvider {
-    static var previews: some View {
-        SettingsView()
+    @MainActor static var previews: some View {
+        // 预览使用内存存储，不触碰开发者设备中的 Keychain，也不会自动请求接口。
+        let store = InMemoryTokenStore()
+        let session = AuthSession(tokenStore: store, service: AuthService(client: APIClient(tokenStore: store)))
+        NavigationStack {
+            SettingsView().environmentObject(session)
+        }
     }
 }

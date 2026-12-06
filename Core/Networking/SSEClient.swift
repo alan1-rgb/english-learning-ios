@@ -5,12 +5,19 @@ import Foundation
 struct SSEClient {
     private let session: URLSession
     private let requestBuilder: APIRequestBuilder
+    // SSE 握手也可能返回 401，必须与普通 JSON 请求共用失效通知。
+    private let notificationCenter: NotificationCenter
+    private let sessionContext: SessionContext
 
     init(
         tokenStore: any TokenStore,
-        session: URLSession = .shared,
-        baseURL: URL? = Config.apiBaseURL
+        session: URLSession = APISession.shared,
+        baseURL: URL? = Config.apiBaseURL,
+        notificationCenter: NotificationCenter = .default,
+        sessionContext: SessionContext = .shared
     ) {
+        self.notificationCenter = notificationCenter
+        self.sessionContext = sessionContext
         self.session = session
         self.requestBuilder = APIRequestBuilder(baseURL: baseURL, tokenStore: tokenStore)
     }
@@ -31,6 +38,8 @@ struct SSEClient {
                         items.removeAll { $0.name == "lastSeq" }
                         items.append(URLQueryItem(name: "lastSeq", value: lastSeq))
                     }
+                    // 与 JSON 请求一样记录所属会话，不把本地代次发给服务器。
+                    let sessionIdentifier = sessionContext.identifier
                     let request = try await requestBuilder.makeRequest(
                         path: path, method: .get, queryItems: items, accept: "text/event-stream"
                     )
@@ -40,6 +49,10 @@ struct SSEClient {
                     guard let httpResponse = response as? HTTPURLResponse else {
                         throw APIError.invalidResponse
                     }
+                    // 收到响应头就报告 401，不等待错误体结束，以免长连接延迟退出登录。
+                    AuthenticationEvents.reportIfUnauthorized(
+                        response, request: request, sessionIdentifier: sessionIdentifier, center: notificationCenter
+                    )
                     if !(200..<300).contains(httpResponse.statusCode) {
                         // 错误响应通常是短 JSON；限制读取量，避免把大错误页面无限积累在内存。
                         var body = Data()

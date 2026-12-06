@@ -45,6 +45,8 @@ struct APIRequestBuilder {
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.httpMethod = method.rawValue
+        // iOS 使用独立 Bearer 会话，不发送 URLSession 可能保存的 Web 登录 Cookie。
+        request.httpShouldHandleCookies = false
         request.httpBody = body
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if body != nil {
