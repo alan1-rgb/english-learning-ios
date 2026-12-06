@@ -7,12 +7,15 @@ import XCTest
 @MainActor
 final class GrammarListModelTests: XCTestCase {
     func testRefreshGroupsServerOrderAndJoinsSummaryByPointID() async throws {
-        let script = GrammarResponseScript([
-            try grammarJSON([grammarPointSummary("3", category: "时态"),
-                             grammarPointSummary("1", category: "从句"),
-                             grammarPointSummary("2", category: "时态")]),
-            try grammarJSON([grammarSummary("2", first: 3, correct: 2), grammarSummary("1")])
-        ])
+        // 先分别构造目录和汇总的 JSON 数组，再组装响应，保留服务器原有的返回顺序。
+        let points: [[String: Any]] = [
+            grammarPointSummary("3", category: "时态"),
+            grammarPointSummary("1", category: "从句"),
+            grammarPointSummary("2", category: "时态")
+        ]
+        let summaries: [[String: Any]] = [grammarSummary("2", first: 3, correct: 2), grammarSummary("1")]
+        let responses: [MockHTTPResponse] = [try grammarJSON(points), try grammarJSON(summaries)]
+        let script = GrammarResponseScript(responses)
         let harness = try NetworkTestHarness(handler: script.handle)
         let model = GrammarListModel(service: grammarTestService(harness))
         XCTAssertFalse(model.hasLoaded)
@@ -23,7 +26,11 @@ final class GrammarListModelTests: XCTestCase {
         XCTAssertNil(model.summaryError)
         XCTAssertEqual(model.points.map(\.id), ["3", "1", "2"])
         XCTAssertEqual(model.categories.map(\.name), ["时态", "从句"])
-        XCTAssertEqual(model.categories.map { $0.points.map(\.id) }, [["3", "2"], ["1"]])
+        // 给嵌套 map 明确的输入和输出类型，XCTest 只需比较两个二维字符串数组。
+        let groupedPointIDs: [[String]] = model.categories.map { (category: GrammarCategory) -> [String] in
+            category.points.map(\GrammarPointRow.id)
+        }
+        XCTAssertEqual(groupedPointIDs, [["3", "2"], ["1"]])
         XCTAssertEqual(model.categories[0].points[0].firstRateText, "暂无统计")
         XCTAssertEqual(model.categories[0].points[1].firstRateText, "2/3（67%）")
         XCTAssertEqual(model.categories[1].points[0].firstRateText, "未作答")
