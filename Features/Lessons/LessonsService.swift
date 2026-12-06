@@ -5,11 +5,13 @@ struct LessonsService {
     static let pageLimit = 50
     private let client: APIClient
     private let progressStore: LessonProgressStore
+    private let speakingStore: LessonSpeakingStore
 
     @MainActor
     init(client: APIClient) {
         self.client = client.scopedToCurrentSession()
         progressStore = LessonProgressStore()
+        speakingStore = LessonSpeakingStore()
     }
 
     /// 同一登录里的页面实例共享每篇课文的保存队列，防止退出页的慢请求覆盖重新进入后的新进度。
@@ -26,6 +28,16 @@ struct LessonsService {
 
     /// 与课文共用绑定本次登录的客户端，换账号后旧朗读不能借用新 token。
     var ttsService: TTSService { TTSService(client: client) }
+
+    /// 跟读上传也绑定本次登录，防止退出账号后旧草稿使用另一个账号的 token。
+    @MainActor
+    var speakingService: LessonSpeakingService { LessonSpeakingService(client: client) }
+
+    /// 同一登录会话内重进课文复用草稿，上传失败后返回目录再回来仍可继续重试。
+    @MainActor
+    func speakingModel(lessonId: String) -> LessonSpeakingModel {
+        speakingStore.model(lessonId: lessonId, service: speakingService)
+    }
 
     func courses(afterId: String?) async throws -> ContentPage<LessonCourse> {
         try await client.send(path: "api/v1/courses", queryItems: pageQuery(afterId: afterId))

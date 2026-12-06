@@ -97,6 +97,21 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 
 **尚未发布首个 Release、Release 仍为草稿、仓库转为私有，或 Latest Release 缺少资产时，该公开 source 地址不可用。** SideStore 不会继承浏览器中的 GitHub 登录状态，不要把 GitHub token 放进 source URL。Fork 后请将上面的固定地址替换为自己的 `owner/repo`；生成脚本会自动使用 workflow 所在仓库生成各资产 URL。
 
+## 课文逐句跟读（Features/Lessons）
+
+每句正文下方提供「跟读」入口。开启后，先申请麦克风权限，再录制当前句；停止后可回放、重录或「上传并转写」。权限拒绝时提供系统设置入口。`AVAudioRecorder` 生成单声道 AAC / `.m4a`，上传 MIME 为 `audio/mp4`；真实音量驱动波形，时长上限取服务能力与 120 秒的较小值。光晕/时长动画参考 `voice-recorder-1-825.png` 和 `voice-recorder-anim.json` 的 2 秒 ease-in-out，波形使用 Tokens 标准弹簧；开启“减弱动态效果”时停止这些动画。
+
+- **能力门控**：`GET /api/v1/speaking/capabilities` 的 `transcriptionAvailable=false` 或查询失败时禁用跟读入口、显示原因并允许重试；历史数据和已录文件不会因能力查询失败被清空。
+- **上传契约**：`POST /api/v1/lessons/{id}/recordings` 使用 multipart，只发送 `file / contentVersion / sentenceIndex / durationMs`。文件为 `recording.m4a`，使用标准 CRLF 和独立 boundary；参考句由后端按版本、索引提取。每份录音生成一个 `Idempotency-Key`，失败重试复用原键，重录成功才替换文件和键。大小限制取服务能力与 10 MiB 的较小值。
+- **转写回填**：上传返回 201 `Recording` 后调用 `POST /api/v1/recordings/{id}/transcription`，最多等待 90 秒。接口通常同步返回终态；仅 `PROCESSING` 通过课文录音列表每 1.5 秒轮询，最多 40 次，不重复 POST。失败或超时保留本地文件和已有录音 ID，再次提交只重试尚未完成的阶段。
+- **对照口径**：展示录音保存的 `expectedText` 快照、转写全文及「文本不同 / 转写缺少 / 转写多出」。固定说明为「仅比较转写文本与参考句的词序，不是发音评分」，不展示数字分数。后端公开 `WORD_EDIT_DISTANCE_V1`；指定的 Web 页面容器和 `sentencePanel.ts` 未包含高亮算法，后端分词实现也在允许参考范围之外，因此不声称逐项复刻 Web。iOS 本机差异使用逐词编辑距离，忽略大小写和单词间标点，保留词内撇号、统一弯直撇号；任一边超过 512 词只展示全文，防止无界内存分配。
+- **历史归属**：`GET /api/v1/lessons/{id}/recordings` 返回最近最多 100 条；面板按 `lessonId + contentVersion + sentenceIndex` 筛选，并可展开每份录音的原句与转写。旧版本相同索引不会混进当前句。历史音频不自动下载；回放按钮播放当前句的本地录音。
+- **声音与生命周期**：录音/本地回放开始前停止原音频及 TTS；切句、离页、切 Tab、后台或音频中断时停止录音/回放。迟到的权限、上传、转写响应不能重启录音或覆盖新句；权限弹窗自身造成的短暂 inactive 不取消正在申请的权限。同一登录内复用每篇课文的草稿，返回目录再进入仍可重试。录音保存在不参与备份的 Application Support 子目录，网络失败不删除；重录成功会删除被替换的本地文件。本阶段没有跨重启的草稿索引或离线上传队列，不承诺 App 重启后自动恢复未提交草稿。
+
+`Tests/LessonSpeakingServiceTests.swift` 使用真实 APIClient 与 URLProtocol 核对 multipart、Bearer、幂等键、DTO、边界和会话隔离；`Tests/LessonSpeakingModelTests.swift` 通过 mock 录音器/服务验证状态流转、失败重试和并发迟到响应；`Tests/TranscriptComparisonTests.swift` 覆盖差异计算。测试由 XcodeGen 的 `Tests` 目录自动纳入现有 XCTest scheme，无需新增依赖或修改 workflow 触发方式。
+
+Linux 仅能完成工程/资源与 Swift 语法静态检查；真实 XCTest、Release archive 与系统音频行为需在 macOS/iPhone 验证。合入方手动触发现有 workflow，确认 `.xcresult` 有实际执行且零失败，再确认 archive 成功。人工验收还应覆盖：首次授权/拒绝后设置恢复、录音中来电与后台、最大时长、回放/重录、断网后原文件重试、PROCESSING/UNAVAILABLE、不同版本同索引的历史过滤，以及深色、大字体和减弱动态效果。
+
 ## 句子流式 TTS
 
 `Core/TTS` 不引入第三方 iOS 库。`TTSSentenceSplitter` 只输出已经确认的完整句子；`TTSPlaybackQueue` 默认采用 Web 的首组“两句或 40 个 Unicode scalar”、后续最多两句、只预合成下一组的规则。句末标点、连续标点和闭引号需等后续字符或 `final` 才确认；长半句不会因达到 40 字符而被截断。停止后的追加、旧组的完成事件都不能重启队列。

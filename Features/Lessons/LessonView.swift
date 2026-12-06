@@ -29,9 +29,31 @@ struct LessonView: View {
                         if lesson.sentences.isEmpty {
                             Text("暂无课文内容。")
                         }
+                        if let notice = model.speaking.capabilityMessage {
+                            // 入口禁用时仍说明原因，并保留能力查询的重试操作。
+                            Text(notice).foregroundStyle(Tokens.Colors.textSecondary)
+                            Button("重试跟读服务") { Task { await model.speaking.refreshCapability() } }
+                                .disabled(model.speaking.isChecking)
+                        }
                         ForEach(Array(lesson.sentences.enumerated()), id: \.offset) { index, sentence in
-                            sentenceRow(sentence, index: index)
-                                .id(index)
+                            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                                sentenceRow(sentence, index: index)
+                                // 跟读按钮独立于正文播放按钮，避免嵌套 Button 导致录音时误播原音。
+                                Button {
+                                    model.openSpeaking(index)
+                                } label: {
+                                    Label("跟读", systemImage: "mic")
+                                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                                }
+                                .disabled(model.speaking.capabilities?.transcriptionAvailable != true)
+                                .accessibilityLabel("跟读第 \(index + 1) 句")
+                                .accessibilityIdentifier("lesson.speaking.open.\(index)")
+                                if let target = model.speaking.target,
+                                   target.sentenceIndex == index, target.contentVersion == lesson.version {
+                                    LessonSpeakingView(model: model.speaking, target: target)
+                                }
+                            }
+                            .id(index)
                         }
                     }
                     if model.isLoading { ProgressView("正在读取课文…") }
@@ -72,9 +94,11 @@ struct LessonView: View {
         .onAppear { Task { await model.activate() } }
         // 能力查询与课文加载互不阻塞；离页时 SwiftUI 取消此请求，不影响阅读进度保存。
         .task { await model.reading.refreshCapability() }
+        .task { await model.speaking.refreshCapability() }
         .onDisappear { model.deactivate() }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { model.suspend() }
+            if phase == .background { model.suspend() }
+            else if phase == .inactive { model.suspend(preservingPermissionRequest: true) }
         }
     }
 
