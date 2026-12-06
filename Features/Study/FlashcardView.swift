@@ -68,8 +68,8 @@ struct FlashcardView: View {
     }
 
     private func nonempty(_ text: String?) -> String? {
-        guard let text = text, !text.isEmpty else { return nil }
-        return text
+        // 与拼写题面共用展示清理：ECDICT 的字面 \\n 应呈现为真正换行，不改动服务端原始数据。
+        StudyText.readable(text)
     }
 }
 

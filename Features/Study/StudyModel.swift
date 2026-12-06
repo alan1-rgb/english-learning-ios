@@ -9,12 +9,27 @@ final class StudyModel: ObservableObject {
         case due = "到期复习"
     }
 
+    enum Mode: String, CaseIterable {
+        case flashcard = "闪卡"
+        case spelling = "拼写"
+    }
+
     /// 这是一次逻辑评分，不是一次 HTTP 尝试；失败后保留它才能安全重试。
+    /// answer 为 nil 表示闪卡，否则固定使用拼写端点；重试时不再读取可编辑的输入框。
     private struct PendingReview {
         let body: StudyReviewRequest
+        let answer: String?
         let key: UUID
     }
 
+    @Published private(set) var mode: Mode = .flashcard
+    @Published private(set) var answer = ""
+    @Published private(set) var firstAnswer: String?
+    @Published private(set) var spellingCheck: StudySpellingPracticeResult?
+    @Published private(set) var correction = ""
+    @Published private(set) var correctionCheck: StudySpellingPracticeResult?
+    @Published private(set) var spellingRating: StudyRating = .good
+    @Published private(set) var isCheckingSpelling = false
     @Published private(set) var scope: Scope = .all
     @Published private(set) var cards: [StudyCard] = []
     @Published private(set) var completedCount = 0
@@ -29,6 +44,7 @@ final class StudyModel: ObservableObject {
     @Published private(set) var preview: StudyPreview?
     @Published private(set) var errorMessage: String?
     @Published private(set) var hasPendingReview = false
+    @Published private(set) var lastCompletedCard: StudyCompletedCard?
 
     private let service: StudyService
     private let sessionContext: SessionContext
@@ -44,12 +60,64 @@ final class StudyModel: ObservableObject {
 
     var currentCard: StudyCard? { cards.first }
     var isComplete: Bool { hasLoaded && cards.isEmpty && !isLoading && !needsMoreQueue }
-    var canRate: Bool {
-        isFlipped && currentCard != nil && word != nil && preview != nil && schedulingEnabled
-            && !isSubmitting && !isLoading && !isPreparingCard && pending == nil
+    /// 队列、详情和预览全部齐备才允许评分；三个网络阶段共用互斥条件，挡住连点与交错提交。
+    private var isReady: Bool {
+        isCurrentSession && currentCard != nil && word != nil && preview != nil && schedulingEnabled
+            && !isSubmitting && !isLoading && !isPreparingCard && !isCheckingSpelling && pending == nil
     }
-    var canReload: Bool { !isLoading && !isSubmitting && !isPreparingCard && pending == nil }
+    var canRate: Bool { mode == .flashcard && isFlipped && isReady }
+    var canReload: Bool {
+        !isLoading && !isSubmitting && !isPreparingCard && !isCheckingSpelling
+            && pending == nil && firstAnswer == nil
+    }
+    var canChangeMode: Bool { canReload && isCurrentSession }
+    var canEditAnswer: Bool { mode == .spelling && firstAnswer == nil && isReady }
+    var canCheckSpelling: Bool {
+        mode == .spelling && isReady && spellingPrompt != nil && spellingCheck == nil
+            && validSpellingLength(firstAnswer ?? answer)
+    }
+    var canCorrectSpelling: Bool {
+        mode == .spelling && isReady && spellingCheck?.correct == false && validSpellingLength(correction)
+    }
+    var canSubmitSpelling: Bool { mode == .spelling && isReady && spellingCheck != nil }
+    var shownSpellingRatings: [StudyRating] { [.hard, .good, .easy] }
+    var spellingPrompt: String? {
+        // 题面只读释义，不输出 word、音标或朗读按钮；空白译文也应继续尝试英文释义。
+        StudyText.readable(word?.translation) ?? StudyText.readable(word?.definition)
+    }
+    var spellingIntervalText: String {
+        preview?.intervalText(for: spellingCheck?.correct == false ? .again : spellingRating) ?? "正在读取…"
+    }
     private var isCurrentSession: Bool { sessionContext.identifier == sessionIdentifier }
+
+    func changeMode(_ mode: Mode) {
+        guard canChangeMode, self.mode != mode else { return }
+        self.mode = mode
+        // 只清除当前卡交互，不重取队列、不归零完成数，也不把闪卡英文带入拼写视图。
+        resetInteraction()
+        errorMessage = nil
+    }
+
+    func updateAnswer(_ text: String) {
+        guard canEditAnswer else { return }
+        answer = text
+    }
+
+    func updateCorrection(_ text: String) {
+        guard mode == .spelling, isReady, spellingCheck?.correct == false else { return }
+        correction = text
+        correctionCheck = nil
+    }
+
+    func selectSpellingRating(_ rating: StudyRating) {
+        guard canSubmitSpelling, spellingCheck?.correct == true, shownSpellingRatings.contains(rating) else { return }
+        spellingRating = rating
+    }
+
+    private func validSpellingLength(_ text: String) -> Bool {
+        // Java @Size(max = 255) 按 UTF-16 长度验证。空答案合法，服务端会将其判为错误。
+        text.utf16.count <= 255
+    }
 
     /// 首页先同步选好范围再切 Tab，避免页面的自动加载抢先发出另一个范围的请求。
     /// 同范围的未完成学习保持原卡；待确认答案也不能被入口按钮覆盖。
@@ -59,6 +127,7 @@ final class StudyModel: ObservableObject {
         cards = []
         completedCount = 0
         totalCount = 0
+        lastCompletedCard = nil
         hasLoaded = false
         needsMoreQueue = false
         errorMessage = nil
@@ -74,9 +143,12 @@ final class StudyModel: ObservableObject {
         }
     }
 
-    /// 刷新或切换范围才重置本轮进度；待确认评分不能被刷新丢掉。
-    func load(scope: Scope) async {
+    /// 同范围刷新保留卡片顺序、完成数和当前输入；切范围才开启新一轮。
+    /// 409/404 恢复通过 resetCurrentCard 强制撤销旧答案，不能把旧成绩套到新版本上。
+    func load(scope: Scope, resetCurrentCard: Bool = false) async {
         guard canReload, isCurrentSession else { return }
+        let preserveProgress = hasLoaded && self.scope == scope
+        let previousID = currentCard?.id
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -84,24 +156,34 @@ final class StudyModel: ObservableObject {
             let queue = try await fetchQueue(scope: scope)
             try Task.checkCancellation()
             guard isCurrentSession else { return }
+            if preserveProgress {
+                // 保留仍在服务端队列中的旧卡次序，再追加新出现的卡；被移除的词不会继续出题。
+                let oldIDs = Set(cards.map(\.wordId))
+                let refreshed = Dictionary(queue.items.map { ($0.wordId, $0) }, uniquingKeysWith: { _, last in last })
+                cards = cards.compactMap { refreshed[$0.wordId] }
+                    + queue.items.filter { !oldIDs.contains($0.wordId) }
+            } else {
+                cards = queue.items
+                completedCount = 0
+                lastCompletedCard = nil
+            }
             self.scope = scope
-            cards = queue.items
-            completedCount = 0
-            totalCount = cards.count
+            totalCount = completedCount + cards.count
             schedulingEnabled = queue.schedulingEnabled
             needsMoreQueue = false
             hasLoaded = true
-            resetCard()
+            if !preserveProgress || previousID != currentCard?.id || resetCurrentCard { resetCard() }
             await prepareCard()
         } catch is CancellationError {
             // 被取消的初次加载不会设置 hasLoaded，返回页面时可以再次尝试。
         } catch {
+            guard isCurrentSession else { return }
             errorMessage = "学习队列加载失败，请重试。"
         }
     }
 
     func flip() {
-        guard currentCard != nil else { return }
+        guard mode == .flashcard, currentCard != nil else { return }
         // 请求期间仍可翻看内容；评分锁只控制 canRate，不控制卡片本身。
         isFlipped.toggle()
     }
@@ -110,7 +192,79 @@ final class StudyModel: ObservableObject {
         guard canRate, isCurrentSession, let card = currentCard, let preview = preview else { return }
         pending = PendingReview(
             body: StudyReviewRequest(wordId: card.wordId, expectedVersion: preview.version, rating: rating),
-            key: UUID()
+            answer: nil, key: UUID()
+        )
+        hasPendingReview = true
+        await sendPending()
+    }
+
+    func checkSpelling() async {
+        guard canCheckSpelling, let card = currentCard else { return }
+        // 必须在第一个 await 之前冻结输入并上锁；即使请求失败，也只能重判这份首次答案。
+        if firstAnswer == nil { firstAnswer = answer }
+        guard let firstAnswer = firstAnswer else { return }
+        isCheckingSpelling = true
+        errorMessage = nil
+        defer { isCheckingSpelling = false }
+        do {
+            let check = try await service.practice(StudySpellingPracticeRequest(wordId: card.wordId, answer: firstAnswer))
+            try Task.checkCancellation()
+            guard isCurrentSession, currentCard?.id == card.id else { return }
+            guard check.wordId == card.wordId else { throw APIError.invalidResponse }
+            spellingCheck = check
+        } catch {
+            guard isCurrentSession else { return }
+            if await recoverUnavailableSpellingCard(error) { return }
+            if case APIError.http(let status, _, _) = error, status == 400 {
+                // 参数被明确拒绝时没有发生判定；允许修改原输入，避免只能反复提交非法正文。
+                resetInteraction()
+                answer = firstAnswer
+                errorMessage = "拼写参数无效，请检查输入后重试。"
+            } else {
+                errorMessage = "首次拼写尚未判定，请重试。重试会使用首次输入的答案。"
+            }
+        }
+    }
+
+    func checkCorrection() async {
+        guard canCorrectSpelling, let card = currentCard else { return }
+        isCheckingSpelling = true
+        correctionCheck = nil
+        errorMessage = nil
+        defer { isCheckingSpelling = false }
+        do {
+            let check = try await service.practice(StudySpellingPracticeRequest(wordId: card.wordId, answer: correction))
+            try Task.checkCancellation()
+            guard isCurrentSession, currentCard?.id == card.id else { return }
+            guard check.wordId == card.wordId else { throw APIError.invalidResponse }
+            // 纠错单独存放，不能覆盖 spellingCheck / firstAnswer，否则会把首次错误改成正确。
+            correctionCheck = check
+        } catch {
+            guard isCurrentSession else { return }
+            if await recoverUnavailableSpellingCard(error) { return }
+            errorMessage = "纠错判定失败，请重试；首次成绩不会改变。"
+        }
+    }
+
+    /// 词条移除等明确业务拒绝不能无限重判；先释放 practice 锁，再按当前范围恢复队列。
+    /// 网络断开或 5xx 不走这里，首次答案仍被冻结，避免重试改变首次成绩。
+    private func recoverUnavailableSpellingCard(_ error: Error) async -> Bool {
+        guard case APIError.http(let status, _, _) = error, status == 404 || status == 409 else { return false }
+        isCheckingSpelling = false
+        resetInteraction()
+        preview = nil
+        await load(scope: scope, resetCurrentCard: true)
+        if errorMessage == nil { errorMessage = "词条状态已改变，已刷新学习队列，请重新作答。" }
+        return true
+    }
+
+    func submitSpelling() async {
+        guard canSubmitSpelling, let card = currentCard, let preview = preview,
+              let firstAnswer = firstAnswer, let check = spellingCheck else { return }
+        pending = PendingReview(
+            body: StudyReviewRequest(wordId: card.wordId, expectedVersion: preview.version,
+                                     rating: check.correct ? spellingRating : .again),
+            answer: firstAnswer, key: UUID()
         )
         hasPendingReview = true
         await sendPending()
@@ -153,8 +307,18 @@ final class StudyModel: ObservableObject {
         return try await service.queue()
     }
 
-    private func resetCard() {
+    private func resetInteraction() {
         isFlipped = false
+        answer = ""
+        firstAnswer = nil
+        spellingCheck = nil
+        correction = ""
+        correctionCheck = nil
+        spellingRating = .good
+    }
+
+    private func resetCard() {
+        resetInteraction()
         word = nil
         preview = nil
     }
@@ -174,10 +338,15 @@ final class StudyModel: ObservableObject {
             guard word.id == card.wordId, preview == nil || preview?.wordId == card.wordId else {
                 throw APIError.invalidResponse
             }
+            // 普通同范围刷新只更新词义和排期，保留尚未检查的输入和翻面状态。
+            // 已冻结的首次答案禁止刷新；正式 409/404 则由专门恢复分支清除旧轮次。
             self.word = word
             self.preview = preview
         } catch is CancellationError {
         } catch {
+            guard isCurrentSession else { return }
+            // 保留可见词义，但不再允许拿刷新失败前的预览评分；重试成功后才恢复资格。
+            preview = nil
             errorMessage = "词条或评分间隔加载失败，请重试。"
         }
     }
@@ -193,13 +362,27 @@ final class StudyModel: ObservableObject {
         isSubmitting = true
         errorMessage = nil
         do {
-            let result = try await service.review(request.body, idempotencyKey: request.key)
+            let result: StudyReviewResult
+            if let answer = request.answer {
+                result = try await service.spelling(StudySpellingRequest(
+                    wordId: request.body.wordId, expectedVersion: request.body.expectedVersion,
+                    answer: answer, rating: request.body.rating
+                ), idempotencyKey: request.key)
+            } else {
+                result = try await service.review(request.body, idempotencyKey: request.key)
+            }
             try Task.checkCancellation()
             guard isCurrentSession else { isSubmitting = false; return }
             guard result.wordId == request.body.wordId, result.rating == request.body.rating,
                   result.version > request.body.expectedVersion else {
                 throw APIError.invalidResponse
             }
+            // 拼写响应必须明确确认首次对错；字段缺失或与该次请求矛盾时保留幂等键等待重试。
+            if request.answer != nil, result.firstCorrect != (request.body.rating != .again) {
+                throw APIError.invalidResponse
+            }
+            // 回看只记录已确认结果；超时或坏响应不能显示成“已保存”。
+            if let word = word { lastCompletedCard = StudyCompletedCard(word: word, result: result) }
             pending = nil
             hasPendingReview = false
             completedCount += 1
@@ -218,11 +401,12 @@ final class StudyModel: ObservableObject {
             guard isCurrentSession else { return }
             if case APIError.http(let status, let code, _) = error {
                 if status == 409 || status == 404 {
-                    // 旧版本已无效，不能继续重试；刷新队列，并要求用户重新翻面确认评分。
+                    // 旧版本已无效，先清除首次答案锁和预览；即使刷新失败也不能重交旧版本。
                     pending = nil
                     hasPendingReview = false
+                    resetInteraction()
                     preview = nil
-                    await load(scope: scope)
+                    await load(scope: scope, resetCurrentCard: true)
                     // 加载失败的提示优先保留，不能声称队列刷新成功。
                     if errorMessage == nil {
                         errorMessage = code == "CARD_VERSION_CONFLICT"
@@ -234,6 +418,9 @@ final class StudyModel: ObservableObject {
                 if status == 400 {
                     pending = nil
                     hasPendingReview = false
+                    // 400 是明确拒绝，释放首次作答锁并撤销预览，允许重新读取后重新确认。
+                    resetInteraction()
+                    preview = nil
                     errorMessage = "评分参数无效，请刷新卡片后重试。"
                     return
                 }
