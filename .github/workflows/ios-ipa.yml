@@ -54,11 +54,16 @@ jobs:
       - name: 准备干净的 iPhone Simulator
         id: prepare-simulator
         run: |
-          # macos-15 镜像不保证预装可运行的 iOS 模拟器；由当前 Xcode 下载对应平台。
-          # 已安装时 Xcode 会复用 runtime，不切换 Xcode，也不影响真机 archive 的 SDK。
-          xcodebuild -downloadPlatform iOS
+          # 先完成当前 Xcode 的首次启动初始化，确保 CoreSimulator 服务可以连接。
+          # 输出已安装的 runtime，只有缺少可用 iOS runtime 时才下载，不切换 archive 的 SDK。
+          xcodebuild -runFirstLaunch
           mkdir -p build
+          xcrun simctl list runtimes
           xcrun simctl list --json available > build/simulators.json
+          if ! python3 -I -c 'import json; import sys; data = json.load(open("build/simulators.json")); sys.exit(0 if any(r["isAvailable"] and ".iOS-" in r["identifier"] for r in data["runtimes"]) else 1)'; then
+            xcodebuild -downloadPlatform iOS
+            xcrun simctl list --json available > build/simulators.json
+          fi
           python3 -I - <<'PY'
           import json
           import os
