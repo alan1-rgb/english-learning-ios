@@ -1,13 +1,22 @@
 import SwiftUI
 
 /// TabView 负责页面与选中状态，底部的自定义视图只负责绘制和切换 Tab。
+@MainActor
 struct RootTabView: View {
     @State private var selection: AppTab = .home
+    @StateObject private var today: TodayModel
+    @StateObject private var study: StudyModel
+
+    /// 根 Tab 持有本次登录的业务模型；退出登录后整棵视图移除，下一次登录创建全新队列。
+    init(service: StudyService) {
+        _today = StateObject(wrappedValue: TodayModel(service: service))
+        _study = StateObject(wrappedValue: StudyModel(service: service))
+    }
 
     var body: some View {
         TabView(selection: $selection) {
             ForEach(AppTab.allCases) { tab in
-                tab.page
+                page(for: tab)
                     .tag(tab)
                     .tabItem {
                         Label(tab.title, systemImage: tab.symbol)
@@ -22,6 +31,22 @@ struct RootTabView: View {
                 .padding(.horizontal, Tokens.Spacing.md)
                 .padding(.vertical, Tokens.Spacing.xs)
                 .background(Tokens.Colors.background)
+        }
+    }
+
+    @ViewBuilder
+    private func page(for tab: AppTab) -> some View {
+        switch tab {
+        case .home:
+            HomeView(model: today) { scope in
+                // 同范围保留当前进度；待确认提交禁止切换范围，但仍可返回该卡重试。
+                study.open(scope: scope)
+                selection = .study
+            }
+        case .study: StudyView(model: study)
+        case .lessons: LessonsView()
+        case .chat: ChatView()
+        case .dictionary: DictionaryView()
         }
     }
 }
@@ -81,8 +106,8 @@ struct RootTabView_Previews: PreviewProvider {
         let store = InMemoryTokenStore()
         let session = AuthSession(tokenStore: store, service: AuthService(client: APIClient(tokenStore: store)))
         Group {
-            RootTabView().preferredColorScheme(.light)
-            RootTabView().preferredColorScheme(.dark)
+            RootTabView(service: StudyService(client: APIClient(tokenStore: store))).preferredColorScheme(.light)
+            RootTabView(service: StudyService(client: APIClient(tokenStore: store))).preferredColorScheme(.dark)
         }
         .environmentObject(session)
     }

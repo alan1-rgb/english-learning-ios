@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、设计令牌、占位图标和 Foundation JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；学习等业务页面仍为占位。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、设计令牌、占位图标和 Foundation JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；课文、对话和词典仍为占位。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -15,10 +15,12 @@ Core/
   Storage/                   KeychainTokenStore 与可写会话存储协议
 Features/
   Auth/                      登录页、登录/登出服务和会话状态
-  Home/ Study/ Lessons/      首页、学习、课文空页
+  Home/                     今日额度、到期摘要与学习入口
+  Study/                    DTO、服务、学习状态、3D 闪卡与评分
+  Lessons/                  课文占位页
   Chat/ Dictionary/ Settings/ 对话、词典、设置与登出入口
 Resources/Assets.xcassets/    七组明暗颜色与占位 AppIcon
-Tests/                       导航、网络、Keychain、认证状态与通知链路测试
+Tests/                       导航、网络、Keychain、认证、今日与学习状态测试
 Scripts/                     资源生成、静态校验、未签名打包与 SideStore source 工具
 .github/workflows/ios-ipa.yml  macOS 未签名 IPA 构建与 tag Release 发布
 project.yml                  XcodeGen 配置、Info.plist 属性及共享 Scheme
@@ -140,6 +142,21 @@ git diff --check
 ```
 
 测试覆盖二进制 / XML plist、版本和 URL 一致性、真实文件大小、非法 tag、模拟器产物、缺失字段、重复主 App、签名资料拒绝和 CLI 不覆盖已有文件。在 macOS 上额外执行使用合成 App 的 `ditto` 打包测试，检查 `Payload` 布局、执行权限、带空格路径和临时目录清理；Linux 会明确跳过该项。**这些测试不编译 Swift，不替代真实 archive、XCTest 或 SideStore 验证。**
+
+## 今日与学习闪卡
+
+首页展示服务器的 `newWordsUsed / dailyNewLimit`、`localDate / timezone` 和 `/study/due` 的到期数量。后端每页上限 100 且没有总数字段，到期列表满页显示 `100+`，避免把分页长度当成准确总数。今日学习与到期复习共用学习 Tab 的模型，同范围返回时保留当前卡与翻面状态。
+
+- **数据契约**：`StudyMapper.QueueRow`、`ReviewService.Queue / Preview / Result`、`StudyRequests.Review` 是学习模型依据；经确认补充读取 `VocabularyController.word` 与 `VocabularyMapper.WordView`，逐卡用 `/words/{id}` 读取音标、释义和词性。后端与 Web 闪卡均无例句字段/区域，因此按确认后的范围不显示例句区。
+- **四档评分**：`Again / Hard / Good / Easy`，中文分别为“遗忘 / 费力想起 / 正常回忆 / 轻松回忆”。间隔使用预览的 `due - lastReview`，先按秒四舍五入，再按 Web 阈值换算为“秒后 / 分钟后 / 小时后 / 天后”，不依赖手机当前时间。
+- **请求与重试**：`POST /api/v1/reviews` 发送 camelCase 的 `wordId / expectedVersion / rating`，版本取 `preview.version`。每次逻辑评分生成一个 UUID 放入 `Idempotency-Key`；网络失败、5xx 或成功正文损坏时保留原答案和 UUID，只允许“重试原提交”。同一模型未确认前不能刷新丢弃该答案。400 清除无效请求；404/409 撤销旧预览并重新读取，要求重新确认评分。
+- **交互与进度**：点按绕 Y 轴 3D 翻面，背面显示评分；异步提交保留整卡，只锁定评分及会丢弃当前答案的操作。成功后滑到下一张并回到正面；进度表示当前已加载任务的完成数/总数。每批耗尽后重读服务端队列，追加后续任务；读取为空才显示完成态，读取失败不假报完成，也不重交已成功评分。
+- **调度关闭**：首页保持学习入口并提示“自动调度尚未开启，暂时无法评级。可先选词书、查词或查看计划。”；学习页仍可浏览词详情与翻面，不请求 preview，不允许评级。
+- **动画依据**：`flashcard-3d.json` 的 `1:88 ↔ 1:89` 和 `swipe-flipping-cards.json` 的 `21:936 → 21:937` 均为 `EASE_OUT / 300ms`。翻面为 180°，卡片基准 300×400、圆角 16；退出位移按首张参考帧中心差 `(-400.1032, 68.1796)` 与屏宽 390 归一化，倾角 `-19.4845°`。Y 轴、透视 0.45 与新卡右侧滑入是 iOS 适配值，参考文件没有规定透视。开启“减弱动态效果”时立即切换。
+
+新增 mock 网络测试位于 `Tests/StudyModelTests.swift`、`Tests/TodayModelTests.swift`，测试 JSON 夹具位于 `Tests/StudyTestSupport.swift`。覆盖队列/到期范围/详情/预览、翻面、四档评分、camelCase 与 preview 版本、UUID 唯一性和重试复用、重复点击、取消、版本冲突、响应损坏、空队列、续读、摘要失败保留与间隔舍入边界。它们复用真实 APIClient 与 URLProtocol，不访问真实服务。测试执行方式见前文 `xcodebuild test`。
+
+本次 Linux 校验通过工程与资源静态检查及 Swift 语法解析；**未执行 Swift 类型检查、XCTest、模拟器或 archive**。合入方需在 macOS 执行测试，并按现有手动 workflow 验证 Release archive。真机/模拟器需确认小屏幕和大字体布局、点按翻面、评级期间翻看、下一张动画、失败重试、关闭调度与切换账号。待确认评分只保存在当前登录的内存中，退出登录或终止 App 不保留；本阶段未实现 Web 的离线持久化队列或后台任务调度。
 
 ## 设计来源与数值
 

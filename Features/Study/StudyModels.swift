@@ -1,0 +1,117 @@
+import Foundation
+
+/// 字段逐项对应 study/StudyMapper.java 的 QueueRow。
+/// wordId 是字符串，避免把后端的 64 位 ID 误当作可做算术的本地编号。
+struct StudyCard: Decodable, Equatable, Identifiable {
+    let wordId: String
+    let word: String
+    let translation: String?
+    let version: Int64
+    let dueAt: String?
+    let state: String
+
+    var id: String { wordId }
+}
+
+/// 对应 ReviewService.Queue；正式学习不使用词本专用的 source / nextAfterId。
+/// 日期保留后端原始字符串，今日额度以服务器的 localDate 和 timezone 为准。
+struct StudyQueue: Decodable {
+    let items: [StudyCard]
+    let localDate: String
+    let timezone: String
+    let newWordsUsed: Int
+    let dailyNewLimit: Int
+    let schedulingEnabled: Bool
+}
+
+/// 后端 StudyRequests.Rating 的大小写也是协议的一部分，不能直接发送中文按钮文案。
+enum StudyRating: String, Codable, CaseIterable, Identifiable {
+    case again = "Again"
+    case hard = "Hard"
+    case good = "Good"
+    case easy = "Easy"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .again: return "遗忘"
+        case .hard: return "费力想起"
+        case .good: return "正常回忆"
+        case .easy: return "轻松回忆"
+        }
+    }
+
+    // Preview 的键来自 scheduling.Rating，使用全大写；POST 的 Rating 则使用上面的首字母大写。
+    var previewKey: String { rawValue.uppercased() }
+}
+
+/// 正式评分只发送这三个字段，对应 StudyRequests.FormalReview。
+/// 同一次提交（包括失败后的重试）保存完整请求及 UUID，不能在重试时改变评分或版本。
+struct StudyReviewRequest: Encodable, Equatable {
+    let wordId: String
+    let expectedVersion: Int64
+    let rating: StudyRating
+}
+
+/// 只解码界面需要的 Result 字段；不在客户端复制后端的排期算法或完整 CardSnapshot。
+struct StudyReviewResult: Decodable {
+    let wordId: String
+    let version: Int64
+    let dueAt: String
+    let rating: StudyRating
+    let reviewedAt: String
+    let localDate: String
+    let timezone: String
+    let newWordsUsed: Int
+    let dailyNewLimit: Int
+}
+
+/// Preview.ratings 的值是 CardSnapshot；study 包的服务实际使用 due() 表示下一次到期时间。
+struct StudyPreview: Decodable {
+    struct Schedule: Decodable {
+        let due: String
+        let lastReview: String
+
+        /// 与 Web StudyView.vue 一致：先四舍五入秒数，再按秒/分钟/小时/天的阈值选择单位。
+        /// 使用两个服务端时间的差，手机时钟不准也不会改变评分间隔。
+        var intervalText: String {
+            guard let dueDate = Self.date(due), let reviewDate = Self.date(lastReview) else {
+                return "正在读取…"
+            }
+            let seconds = max(0, dueDate.timeIntervalSince(reviewDate).rounded())
+            if seconds < 60 { return "\(Int(seconds)) 秒后" }
+            if seconds < 3_600 { return "\(Int((seconds / 60).rounded())) 分钟后" }
+            if seconds < 86_400 { return "\(Int((seconds / 3_600).rounded())) 小时后" }
+            return "\(Int((seconds / 86_400).rounded())) 天后"
+        }
+
+        private static func date(_ value: String) -> Date? {
+            // Java Instant 可能有毫秒也可能没有；先试带小数秒的形式，再兼容整秒。
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = formatter.date(from: value) { return date }
+            formatter.formatOptions = [.withInternetDateTime]
+            return formatter.date(from: value)
+        }
+    }
+
+    let wordId: String
+    let version: Int64
+    let ratings: [String: Schedule]
+
+    func intervalText(for rating: StudyRating) -> String {
+        ratings[rating.previewKey]?.intervalText ?? "正在读取…"
+    }
+}
+
+/// 经允许补充核对 VocabularyMapper.WordView；仅声明闪卡实际展示的字段。
+/// 后端无例句字段，因此不编造例句，也不把 definition 错当成例句。
+struct StudyWord: Decodable {
+    let id: String
+    let word: String
+    let phonetic: String?
+    let definition: String?
+    let translation: String?
+    let pos: String?
+}

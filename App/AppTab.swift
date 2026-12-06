@@ -32,14 +32,5 @@ enum AppTab: String, CaseIterable, Identifiable {
         }
     }
 
-    @ViewBuilder
-    var page: some View {
-        switch self {
-        case .home: HomeView()
-        case .study: StudyView()
-        case .lessons: LessonsView()
-        case .chat: ChatView()
-        case .dictionary: DictionaryView()
-        }
-    }
+    // 页面实例由 RootTabView 注入业务模型；枚举仅描述导航，不自行创建网络依赖。
 }

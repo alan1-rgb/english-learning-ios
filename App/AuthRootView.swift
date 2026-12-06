@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor
 struct AuthRootView: View {
     @ObservedObject var session: AuthSession
+    // 与认证共用 App 创建的 APIClient，所有学习请求读取同一份 Keychain 凭据。
+    let studyService: StudyService
     var notificationCenter: NotificationCenter = .default
 
     var body: some View {
@@ -15,7 +17,9 @@ struct AuthRootView: View {
             case .signedOut:
                 LoginView(session: session)
             case .signedIn:
-                RootTabView()
+                RootTabView(service: studyService)
+                    // 身份代次变化时强制重建，旧账号的卡片与待确认答案不会显示给新账号。
+                    .id(session.sessionIdentifier)
                     .environmentObject(session)
             case .storageFailure:
                 VStack(spacing: Tokens.Spacing.lg) {

@@ -1,8 +1,181 @@
 import SwiftUI
 
-/// 学习模块占位；当前不创建学习计划、任务或进度。
+/// 今日入口与学习 Tab 观察同一个模型；网络评分在异步任务中进行，界面保持可滚动和可翻面。
+@MainActor
 struct StudyView: View {
+    @ObservedObject var model: StudyModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        PlaceholderPage(title: "学习", message: "暂无学习内容。")
+        NavigationStack {
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(spacing: Tokens.Spacing.xl) {
+                        scopePicker
+                        progress
+                        if !model.schedulingEnabled {
+                            Text("自动调度尚未开启，当前不能提交评级。")
+                                .foregroundStyle(Tokens.Colors.textSecondary)
+                        }
+                        if let message = model.errorMessage {
+                            errorNotice(message)
+                        }
+                        ZStack {
+                            if let card = model.currentCard {
+                                FlashcardView(
+                                    card: card, word: model.word, isFlipped: model.isFlipped,
+                                    width: max(1, geometry.size.width - Tokens.Spacing.xl * 2),
+                                    flip: model.flip
+                                )
+                                .id(card.id)
+                                .transition(cardTransition(width: geometry.size.width))
+                            }
+                        }
+                        // 只有 ID 改变才播放滑卡动画；预览和网络状态更新不触发整卡闪烁。
+                        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.currentCard?.id)
+
+                        if model.currentCard != nil {
+                            if model.isFlipped { ratings }
+                            if model.isPreparingCard {
+                                Text("正在读取词条与评分间隔…")
+                                    .foregroundStyle(Tokens.Colors.textSecondary)
+                            }
+                        } else if model.isLoading {
+                            ProgressView("正在读取学习队列…")
+                        } else if model.isComplete {
+                            completion
+                        } else if model.hasLoaded {
+                            Button("读取后续队列") { Task { await model.loadMore() } }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        if !model.hasPendingReview {
+                            Button("刷新卡片与间隔") { Task { await model.load(scope: model.scope) } }
+                                .disabled(!model.canReload)
+                        }
+                    }
+                    .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+                    .padding(Tokens.Spacing.xl)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .background(Tokens.Colors.background)
+            .navigationTitle("学习")
+            .navigationBarTitleDisplayMode(.inline)
+            .task(id: model.scope) { await model.loadIfNeeded() }
+        }
+    }
+
+    private var scopePicker: some View {
+        HStack(spacing: Tokens.Spacing.sm) {
+            ForEach(StudyModel.Scope.allCases, id: \.self) { scope in
+                Button {
+                    Task { await model.load(scope: scope) }
+                } label: {
+                    Text(scope.rawValue)
+                        .padding(Tokens.Spacing.sm)
+                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(scope == model.scope ? Tokens.Colors.onPrimary : Tokens.Colors.primary)
+                        .background(scope == model.scope ? Tokens.Colors.primary : Tokens.Colors.card,
+                                    in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                }
+                .disabled(!model.canReload)
+                .accessibilityAddTraits(scope == model.scope ? .isSelected : [])
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var progress: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            HStack {
+                Text("本轮进度")
+                Spacer()
+                Text("\(model.completedCount) / \(model.totalCount)")
+                    .monospacedDigit()
+            }
+            ProgressView(value: Double(model.completedCount), total: Double(max(1, model.totalCount)))
+                .accessibilityLabel("本轮学习进度")
+                .accessibilityValue("已完成 \(model.completedCount)，共 \(model.totalCount) 张")
+        }
+        .accessibilityIdentifier("study.progress")
+    }
+
+    private var ratings: some View {
+        VStack(spacing: Tokens.Spacing.sm) {
+            // 两列保证小屏幕及辅助功能大字体下仍有足够触摸空间，四个英文评分值保持清晰可见。
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Tokens.Spacing.sm) {
+                ForEach(StudyRating.allCases) { rating in
+                    Button {
+                        Task { await model.rate(rating) }
+                    } label: {
+                        VStack(spacing: Tokens.Spacing.xxs) {
+                            Text(rating.rawValue).fontWeight(.semibold)
+                            Text(rating.title)
+                            Text(model.preview?.intervalText(for: rating) ?? "正在读取…")
+                                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                        }
+                        .padding(Tokens.Spacing.sm)
+                        .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                        .foregroundStyle(Tokens.Colors.onPrimary)
+                        .background(Tokens.Colors.primary,
+                                    in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.canRate)
+                    .opacity(model.canRate ? 1 : 0.5)
+                    .accessibilityIdentifier("study.rating.\(rating.rawValue)")
+                }
+            }
+            if model.isSubmitting {
+                Text("正在保存评级…")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textSecondary)
+            }
+        }
+    }
+
+    private func errorNotice(_ message: String) -> some View {
+        VStack(spacing: Tokens.Spacing.sm) {
+            Text(message).accessibilityIdentifier("study.error")
+            if model.hasPendingReview {
+                Button("重试原提交") { Task { await model.retryReview() } }
+                    .disabled(model.isSubmitting)
+            } else if model.currentCard != nil && model.preview == nil {
+                Button("重新读取词条与间隔") { Task { await model.retryCard() } }
+                    .disabled(!model.canReload)
+            }
+        }
+        .padding(Tokens.Spacing.md)
+        .frame(maxWidth: .infinity)
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+    }
+
+    private var completion: some View {
+        VStack(spacing: Tokens.Spacing.lg) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 48))
+                .foregroundStyle(Tokens.Colors.primary)
+            Text(model.scope == .due ? "当前没有到期卡片" : "当前队列已完成")
+                .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .semibold)
+            Text("休息一下，稍后回来巩固记忆。新词也可以从词书中开始。")
+                .foregroundStyle(Tokens.Colors.textSecondary)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.vertical, Tokens.Spacing.xxl)
+        .accessibilityIdentifier("study.complete")
+    }
+
+    private func cardTransition(width: CGFloat) -> AnyTransition {
+        guard !reduceMotion else { return .identity }
+        let identity = StudyCardSlide(x: 0, y: 0, angle: 0)
+        return .asymmetric(
+            // 参考仅规定旧卡滑出；新卡从右侧进入是本任务要求的移动端适配。
+            insertion: .modifier(active: StudyCardSlide(x: width, y: 0, angle: Tokens.Flashcard.rearAngle), identity: identity),
+            removal: .modifier(active: StudyCardSlide(
+                x: width * Tokens.Flashcard.exitXRatio,
+                y: width * Tokens.Flashcard.exitYRatio,
+                angle: Tokens.Flashcard.exitAngle
+            ), identity: identity)
+        )
     }
 }

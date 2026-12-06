@@ -19,7 +19,8 @@ struct APIRequestBuilder {
         method: HTTPMethod,
         queryItems: [URLQueryItem],
         body: Data? = nil,
-        accept: String = "application/json"
+        accept: String = "application/json",
+        idempotencyKey: UUID? = nil
     ) async throws -> URLRequest {
         // path 只表示相对于 API 根路径的路径，查询参数必须走 queryItems 的百分号编码。
         // 禁止完整 URL 和上级目录，避免携带 Bearer token 的请求意外离开配置的 API 地址。
@@ -49,6 +50,10 @@ struct APIRequestBuilder {
         request.httpShouldHandleCookies = false
         request.httpBody = body
         request.setValue(accept, forHTTPHeaderField: "Accept")
+        // UUID 的字符和长度满足后端约束；重试时由业务层传回同一个值，服务器即可识别同一次评分。
+        if let idempotencyKey = idempotencyKey {
+            request.setValue(idempotencyKey.uuidString, forHTTPHeaderField: "Idempotency-Key")
+        }
         if body != nil {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
