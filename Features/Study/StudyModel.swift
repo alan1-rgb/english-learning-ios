@@ -49,6 +49,8 @@ final class StudyModel: ObservableObject {
     private let service: StudyService
     // 生词本复用本次登录的客户端；由学习模型提供入口依赖，不必修改 RootTabView 或 Core。
     let wordbookService: WordbookService
+    // 语法与闪卡共享同一登录客户端，但答题状态由语法页面独立管理，不改变闪卡队列。
+    let grammarService: GrammarService
     private let sessionContext: SessionContext
     private let sessionIdentifier: UUID
     private var pending: PendingReview?
@@ -57,6 +59,7 @@ final class StudyModel: ObservableObject {
     init(service: StudyService, sessionContext: SessionContext = .shared) {
         self.service = service
         wordbookService = WordbookService(client: service.client)
+        grammarService = GrammarService(client: service.client)
         self.sessionContext = sessionContext
         sessionIdentifier = sessionContext.identifier
     }

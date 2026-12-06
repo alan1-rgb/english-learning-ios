@@ -80,7 +80,9 @@ struct APIClient {
         body: Body,
         // 学习 DTO 使用 camelCase；显式选择编码策略，避免影响原有 snake_case 调用。
         keyEncodingStrategy: JSONEncoder.KeyEncodingStrategy = .convertToSnakeCase,
-        idempotencyKey: UUID? = nil
+        idempotencyKey: UUID? = nil,
+        // 业务可附带版本等请求头；默认空字典让已有调用保持原样，不必另建网络客户端。
+        headers: [String: String] = [:]
     ) async throws -> Response {
         let encodedBody: Data
         do {
@@ -93,7 +95,7 @@ struct APIClient {
         }
         return try await perform(
             path: path, method: method, queryItems: queryItems, body: encodedBody,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey, headers: headers
         )
     }
 
@@ -234,11 +236,12 @@ struct APIClient {
         method: HTTPMethod,
         queryItems: [URLQueryItem],
         body: Data?,
-        idempotencyKey: UUID? = nil
+        idempotencyKey: UUID? = nil,
+        headers: [String: String] = [:]
     ) async throws -> Response {
         let data = try await performData(
             path: path, method: method, queryItems: queryItems, body: body,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey, headers: headers
         )
         do {
             let decoder = JSONDecoder()
@@ -256,6 +259,7 @@ struct APIClient {
         queryItems: [URLQueryItem],
         body: Data?,
         idempotencyKey: UUID? = nil,
+        headers: [String: String] = [:],
         contentType: String? = nil,
         timeout: TimeInterval = 30,
         uploadProgress: (@Sendable (Double) -> Void)? = nil
@@ -267,6 +271,8 @@ struct APIClient {
             path: path, method: method, queryItems: queryItems, body: body,
             idempotencyKey: idempotencyKey
         )
+        // 附加头随同一次请求发送，语法题版本校验仍复用原来的鉴权、取消和错误处理。
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         // 只在显式传入时覆盖 JSON 类型；旧调用保持原有请求格式。
         if let contentType = contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         request.timeoutInterval = timeout
