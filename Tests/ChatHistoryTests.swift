@@ -50,9 +50,12 @@ final class ChatHistoryTests: XCTestCase {
         XCTAssertEqual(decoded.audioUrl, "/api/v1/ai/conversations/media/audio-1/content")
         XCTAssertEqual(decoded.userMessage.createdAt, decoded.createdAt, "时间使用原轮次时间，不制造 AI 回复时间")
         XCTAssertEqual(decoded.suggestions.language, "You can also say: I enjoy coffee.")
-        XCTAssertEqual(decoded.suggestions.pronunciation, "注意 coffee 的重音。")
-        XCTAssertEqual(decoded.suggestions.issues.map(\.word), ["coffee", "coffee"])
-        XCTAssertEqual(decoded.suggestions.issues.map(\.severity), ["medium", "low"])
+        // 最终 suggestion 是 Web 唯一展示来源；原始字段仍保留在 DTO，不能在 UI 再展示一遍。
+        XCTAssertNil(decoded.suggestions.pronunciation)
+        XCTAssertTrue(decoded.suggestions.issues.isEmpty)
+        XCTAssertEqual(decoded.pronunciationFeedback, "注意 coffee 的重音。")
+        XCTAssertEqual(decoded.pronunciationIssues.map(\.word), ["coffee", "coffee"])
+        XCTAssertEqual(decoded.pronunciationIssues.map(\.severity), ["medium", "low"])
         XCTAssertFalse(decoded.suggestions.isEmpty)
     }
 

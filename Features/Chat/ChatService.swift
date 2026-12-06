@@ -1,6 +1,6 @@
 import Foundation
 
-/// 列表、场景和历史统一复用现有 Bearer 客户端，不接入发送、重试轮次或 SSE。
+/// 列表、历史和流式回合共用本次登录的 Bearer 客户端；发送失败不在网络层自动重试。
 struct ChatService {
     private static let path = "api/v1/ai/conversations"
     private let client: APIClient
@@ -39,6 +39,36 @@ struct ChatService {
         return try await client.send(
             path: Self.path, method: .post, body: Create(scenarioId: scenarioId),
             keyEncodingStrategy: .useDefaultKeys, idempotencyKey: idempotencyKey
+        )
+    }
+
+    var ttsService: TTSService { TTSService(client: client) }
+
+    /// 幂等请求必须保留原正文，不能在重试时 trim 或重新读取输入框里的新文字。
+    func sendTurn(conversationID: String, text: String, key: UUID) throws -> AsyncStream<Result<SSEEvent, APIError>> {
+        try Self.validateID(conversationID)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf16.count <= 2_000 else {
+            throw APIError.invalidRequest("请输入 1 至 2000 个 UTF-16 单位的正文。")
+        }
+        struct Send: Encodable {
+            let text: String
+            let imageIds: [String] = []
+            let audioId: String? = nil
+            let replyLanguage = "english"
+        }
+        return client.sseClient.stream(
+            path: "\(Self.path)/\(conversationID)/turns/stream", method: .post,
+            body: try JSONEncoder().encode(Send(text: text)), idempotencyKey: key
+        )
+    }
+
+    /// 已保存轮次使用自己的重试入口，无正文也不生成新的幂等键。
+    /// 服务端负责判断 pending 租约是否可接手；客户端不根据本地时钟猜测。
+    func retryTurn(conversationID: String, turnID: String) throws -> AsyncStream<Result<SSEEvent, APIError>> {
+        try Self.validateID(conversationID)
+        try Self.validateID(turnID)
+        return client.sseClient.stream(
+            path: "\(Self.path)/\(conversationID)/turns/\(turnID)/retry/stream", method: .post
         )
     }
 
