@@ -2,7 +2,7 @@
 
 SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
-当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
+当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、课程与课文目录、逐句阅读与音频播放、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、跨设备会话同步、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典仍为占位。没有第三方 iOS 依赖。
 
 ## 目录
 
@@ -105,7 +105,7 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 - **发送与状态**：`POST /api/v1/ai/conversations/{id}/turns/stream` 携带原始 `text`、有序的 `imageIds`（没有图片时为 `[]`）、默认 `replyLanguage=english` 和 `Idempotency-Key`；纯文字不提供 `audioId`，语音回合携带转写接口返回的原 `audioId`。服务能力与文本长度控制发送按钮，长度使用后端一致的 UTF-16 单位。界面状态为 `pending / streaming / done / failed`，其中 `done` 对应服务器 `completed`。等待动画采用参考图的暖色双星和柔光，支持减弱动态效果。
 - **SSE 契约**：复用 `SSEClient` 的 POST 和 Bearer 支持。`delta` 必须只有字符串 `text`；其中是原始 JSON 分块，增量解析顶层 `reply` 后才呈现和朗读，`suggestion` 不预览。`reset` 必须为空对象，会清空预览解析器和 TTS 队列。`result` 的完整 Detail 是已落库权威结果；`error` 严格读取 `code / message`，映射对应 HTTP 状态。未知事件、畸形 payload 或缺少 result 的 EOF 均失败，不自动重连或自动重发。
 - **轮次重试与草稿**：发送失败保留原输入和原键，用户随后修改输入框也不会改变原请求。未确认发送仍重放原 `turns/stream`，拿到正式结果后才转为轮次重试；已保存末轮使用 `POST /{id}/turns/{turnId}/retry/stream`，无正文、无新键。服务端 pending 租约有效时可能只返回 pending，页面保留处理状态并允许刷新或再次检查。上一轮未完成时禁止新增消息，重复点击不创建并发发送。
-- **恢复与生命周期**：进入会话、返回前台和下拉刷新读取 GET 详情；已有流进行中时不以并发 GET 覆盖预览。GET 不含幂等键，不能根据同文消息猜测本地发送成功，因此未确认请求继续保留并可用原键确认。离页、切 Tab 和后台取消 SSE、音频与 TTS，迟到响应按代次丢弃。列表模型在本次登录内缓存会话模型，返回再进入不会丢失草稿和请求键；App 重启后只恢复服务器 GET 历史，不承诺未发送草稿持久化。
+- **恢复与生命周期**：进入会话和返回前台启动 events 订阅，同时读取 GET 详情；订阅 ready 与 seq 缺口会再次全量对齐，合并时保护本端发送预览。下拉刷新仍可读取历史。GET 不含幂等键，不能根据同文消息猜测本地发送成功，因此未确认请求继续保留并可用原键确认。离页、切 Tab 和后台取消发送 SSE、订阅、退避等待、音频与 TTS，迟到响应按代次丢弃。列表模型在本次登录内缓存会话模型，返回再进入不会丢失草稿、请求键和订阅游标；App 重启后只恢复服务器 GET 历史，不承诺未发送草稿持久化。
 - **回复朗读**：点击「朗读回复」可播放已完成回复或正在生成的预览。聊天显式使用队列 `.web` 模式：首组两句或完整长句达到 40 scalar，后续最多两句，只预合成下一组；不采用课文逐句模式。最终正文只追加尚未读入的尾部，若正式正文修正了预览则停止，避免重复或矛盾朗读。停止、reset、失败、新回合及离页都会清空队列。账号级「朗读前瞻一组」复用已有本地设置，默认关闭，每轮取快照。
 
 - **接口与排序**：统一使用 `/api/v1/ai/conversations`。列表 GET 返回裸数组，按接口顺序展示，不按创建时间、标题或格式化日期再次排序；服务端当前按 `updated_at DESC, id ASC` 返回最近最多 100 个会话，没有分页参数。场景和能力的完整路径分别是 `/api/v1/ai/conversations/scenarios`、`/api/v1/ai/conversations/capabilities`。
@@ -122,6 +122,24 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 新增 `Tests/ChatStreamTests.swift` 覆盖事件严格校验、错误映射、跨块 JSON/Unicode 解析、状态流转、缺失 result、reset、原键重放、retry 无正文、GET pending 恢复、编辑草稿不被旧结果清空、重复发送、取消和建议折叠/单一展示来源；`Tests/ChatReadingModelTests.swift` 用假合成句柄覆盖聊天分组、前瞻、预合成、短尾和清理；`Tests/SSEClientTests.swift` 补充 POST、401 和会话隔离。所有测试均自动纳入现有 XcodeGen scheme，不接真实后端。
 
 本机 Linux 的工程/资源及 Tree-sitter Swift 语法检查不能证明 Swift 类型检查、XCTest 或 archive 通过。合入方需手动触发现有 workflow，确认 XCTest **实际执行、计数非零且零失败**，再确认 Release archive 成功，并保留 `xctest-results`。人工验收需检查：发送前等待动画、逐段回复、断线重试不新增同一消息、pending 刷新恢复、流式和历史朗读、停止/新回合清队列、前瞻开关账号隔离、建议折叠及发音单次展示、后台取消、深色与大字体。
+
+## AI 聊天跨设备同步（Features/Chat）
+
+当前可见会话通过 Bearer 订阅 `GET /api/v1/conversations/{id}/events`，详情继续使用 `GET /api/v1/ai/conversations/{id}`。这两个路径的 `/ai` 差异来自后端实际 Controller；复用现有 `SSEClient` 和登录代次隔离，不新增第三方库、Cookie 鉴权或后台连接。
+
+- **订阅与生命周期**：每个会话模型只持有一条活动订阅，重复激活不会新建连接。使用 `SSEConnection.cancel` 显式关闭生产者，即使消费者正在等待 GET、解析失败或提前退出，也不会留下旧长连接。离页、切会话、切 Tab 和后台取消连接及重连等待，前台恢复携带最后成功应用的 `lastSeq`。不可见的旧页面忽略前台通知；旧连接和旧 GET 的迟到结果不能污染新连接。
+- **事件契约**：`ready` 为 `{seq, reset}`；`turn-created / turn-completed / turn-failed` 为 `{seq, turn}`，其中 turn 是完整轮次 DTO；`turn-delta` 为 `{seq, turnId, text}`，text 是已解码的新增回复正文，空字符串清除该轮预览。它与发送 POST 的原始 JSON `delta` 使用不同解析器。seq 保存为 Int64，并校验后端要求的非负安全整数范围。
+- **顺序与缺口**：旧序号及重复序号直接丢弃，只有成功全量对齐并应用事件后才推进游标。按任务要求，序号不连续时先 GET 对齐，再处理当前事件。后端 seq 是进程级分配，其他会话活动、发送者排除及丢弃临时 delta 也会产生正常跳号，因此该保守策略可能额外读取详情，不能将跳号等同于服务器丢失持久消息。
+- **断线续传**：网络失败、EOF 或损坏事件按 1、2、4、8、16、30 秒退避，后续上限 30 秒；真正应用新事件后重置退避。`ready.reset=false` 的 seq 是服务端水位，不能提前覆盖本端游标，否则会跳过接下来的历史补发。每次 ready 都读取详情。400/401/403/404 停止自动重连，401 仍走现有登录失效通知。
+- **64 条窗口**：服务端只缓存最近 64 条轮次生命周期事件，正文 delta 不缓存。是否超窗、通道过期或服务端重启由 `ready.reset=true` 决定，客户端不以 seq 差值推算窗口。reset 后先成功读取详情，再采用新的 ready 水位；全量读取失败保留旧游标重连。
+- **防重与竞态**：GET Detail 不含 seq，合并时按 turnId 保留新轮次，并按 `pending → failed → completed` 防止正式状态倒退；同状态重复通知不追加气泡。发送 result 仍复用原本地气泡 ID。每个会话模型的 UUID 同时放入订阅 `clientId` 和发送/重试的 `X-Conversation-Client-Id`；服务器只排除本端正文 delta，生命周期通知仍会送达。本端发送尚未确认时，同文、同附件的新历史仅临时复用展示位置，保留原幂等键，不能当作请求确认。
+- **临时预览与重试**：断线重连或 seq 缺口清除远端临时预览，避免把两次尝试或不连续正文拼接起来；本端独立 POST 流继续保留自己的预览。远端重试的空 delta 即使尚无正文也建立临时 pending，不能被旧 failed 缓存覆盖；新同步快照与终态通知负责结束该临时状态。本端已保存轮次 retry 断线时，保留刚发生的错误和预览，不能立即用旧 pending 历史掩盖失败。正在生成的远端文本可能只有重连后的片段，收到终态轮次后由完整落库正文替换。远端事件不会自动朗读，也不写入草稿。跨设备同步受服务端进程内广播能力约束，不承诺跨后端实例的持久事件日志语义。
+
+新增 `Tests/ChatConversationSyncTests.swift`、`Tests/ChatSyncHistoryTests.swift`、`Tests/ChatSyncServiceTests.swift` 与 `ChatSyncTestSupport.swift`。测试使用可控 SSE continuation、可注入等待和现有 URLProtocol，覆盖解析及非法 payload、大 seq、轮次去重与状态前进、正文重置、seq 缺口及 GET 失败后游标保持、ready 后重放、窗口 reset、GET 期间事件缓冲、迟到 GET、退避上限与取消、前后台续传、本端发送与事件竞争、独立路径/Bearer/clientId/请求头、账号隔离及真实 SSEClient 取消。新文件自动纳入现有 XcodeGen 源目录与 XCTest scheme。
+
+只读对齐来源限于后端 `conversation/` 的 `ConversationEventsController`、`ConversationEvents`、`ConversationDtos`、`ConversationService`，以及 Web `shared/api/conversationEvents.ts`、`shared/composables/useConversations.ts`。不读取目录外鉴权实现；Bearer 沿用 iOS 网络层已有约定。
+
+**验证交接**：当前 Linux 没有 Swift、Xcode 或 XcodeGen，只能完成工程/资源及 Swift 语法静态检查，不能宣称 XCTest 或 archive 通过。合入后由合入方手动触发 `.github/workflows/ios-ipa.yml`，确认 `xcodebuild test` 实际执行、非零测试计数且零失败，保留 `xctest-results`，并确认 Release archive 成功。人工验收用同账号的两台设备打开同一会话，覆盖新轮次、逐段预览、失败/重试、来源端不重复、断网恢复、超过重放窗口、切会话/切 Tab/后台恢复及草稿保留。
 
 ## AI 聊天图片发送（Features/Chat）
 

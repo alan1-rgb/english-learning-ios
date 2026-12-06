@@ -63,9 +63,12 @@ JSON/SSE 收到 401 响应头即发布 `.apiUnauthorized`，包括空/非 JSON/�
 
 ```swift
 let sse = SSEClient(tokenStore: tokenStore)
+// lastSeq 是调用方维护的字符串游标；nil 不额外添加参数，非 nil 覆盖同名查询项。
+let connection = sse.connection(path: "api/v1/events", lastSeq: nil)
 let consumer = Task {
-    // lastSeq 是调用方维护的字符串游标；nil 不额外添加参数，非 nil 覆盖同名查询项。
-    for await result in sse.stream(path: "api/v1/events", lastSeq: nil) {
+    // 解析异常、提前返回及 EOF 都显式关闭生产者，不依赖消费者是否正在等待 next()。
+    defer { connection.cancel() }
+    for await result in connection.events {
         switch result {
         case .success(let event):
             // 业务层在这里处理 event.event / event.data，并按实际协议更新游标。
@@ -78,7 +81,8 @@ let consumer = Task {
     }
 }
 
-// 所属功能结束时，取消保存的消费任务，网络层会停止对应的 URLSession 请求。
+// 所属功能结束时同时关闭网络与消费任务；即使消费端正在 await 其他 GET，也会立即停止 SSE。
+connection.cancel()
 consumer.cancel()
 ```
 
@@ -90,7 +94,7 @@ consumer.cancel()
 - 忽略注释/心跳、未知字段、`id` 和 `retry`，不从数据内容推测续传游标。显式 `lastSeq` 原样作为查询值交给 URLComponents 编码。
 - 正常 EOF 直接结束；缺少结束空行的尾部事件丢弃；异常断线输出 failure 后结束。服务端 `retry` 字段不会触发重连。
 - 非 2xx 最多读取 64 KiB 错误体，随后返回 HTTP 错误；错误体过大、损坏或读取中断时仍保留已知状态码。
-- 取消消费 Task 会取消生产任务和对应连接，不会使注入的整个 session 失效。仅 `break` 循环并长期保留 stream 不能代替显式取消。
+- `SSEClient.connection` 返回 `events` 与可重复调用的 `cancel`，用于明确管理长连接。取消正在等待 next() 的消费 Task 也会通过 onTermination 取消生产任务；消费端可能在等待其他工作时，应直接调用连接的 cancel。仅 `break` 循环不能代替显式关闭；取消只影响对应请求，不会使注入的整个 session 失效。
 - 使用无界 AsyncStream 缓冲以避免静默丢失事件；调用方应持续消费并管理任务生命周期。当前不实现事件落盘或背压。
 
 ## 测试与验证边界

@@ -1,5 +1,12 @@
 import Foundation
 
+/// 显式持有订阅的取消入口：消费者可能正在等待 GET，而不是等待下一个 SSE 事件。
+/// 此时仅取消消费任务不一定触发 AsyncStream.onTermination，必须直接取消生产任务和网络连接。
+struct SSEConnection {
+    let events: AsyncStream<Result<SSEEvent, APIError>>
+    let cancel: @Sendable () -> Void
+}
+
 /// 每次 stream 调用只建立一次连接；正常 EOF 结束流，连接错误输出一次 failure 后结束。
 /// 使用 Result 让 AsyncStream 同时表达事件和错误，重连时机与游标更新完全交给调用方。
 struct SSEClient {
@@ -48,12 +55,25 @@ struct SSEClient {
         lastSeq: String? = nil,
         // POST 的 JSON 由调用方编码为 Data；请求构造器负责添加 Content-Type 和幂等请求头。
         body: Data? = nil,
-        idempotencyKey: UUID? = nil
+        idempotencyKey: UUID? = nil,
+        // 聊天页面标识只用于服务端排除本端正文增量；UUID 不含换行，也不是鉴权凭据。
+        conversationClientID: UUID? = nil
     ) -> AsyncStream<Result<SSEEvent, APIError>> {
+        connection(path: path, method: method, queryItems: queryItems, lastSeq: lastSeq,
+                   body: body, idempotencyKey: idempotencyKey, conversationClientID: conversationClientID).events
+    }
+
+    /// 长期订阅使用可显式取消的连接；原有仅消费事件的调用仍可使用 stream。
+    func connection(
+        path: String, method: HTTPMethod = .get, queryItems: [URLQueryItem] = [], lastSeq: String? = nil,
+        body: Data? = nil, idempotencyKey: UUID? = nil, conversationClientID: UUID? = nil
+    ) -> SSEConnection {
         // 在调用时固定本次流的归属，避免后台任务尚未执行就发生换账号；已绑定客户端优先使用旧代次。
         let sessionIdentifier = expectedSessionIdentifier ?? sessionContext.identifier
         // 默认无界缓冲避免悄悄丢事件；调用方应及时消费，并在离开页面时取消消费任务。
-        return AsyncStream { continuation in
+        // AsyncStream 的构造闭包同步执行，因此返回连接前 cancel 一定已绑定真实 worker。
+        var cancel: @Sendable () -> Void = {}
+        let events = AsyncStream<Result<SSEEvent, APIError>> { continuation in
             let worker = Task {
                 defer { continuation.finish() }
                 do {
@@ -64,10 +84,13 @@ struct SSEClient {
                         items.removeAll { $0.name == "lastSeq" }
                         items.append(URLQueryItem(name: "lastSeq", value: lastSeq))
                     }
-                    let request = try await requestBuilder.makeRequest(
+                    var request = try await requestBuilder.makeRequest(
                         path: path, method: method, queryItems: items, body: body,
                         accept: "text/event-stream", idempotencyKey: idempotencyKey
                     )
+                    if let conversationClientID = conversationClientID {
+                        request.setValue(conversationClientID.uuidString, forHTTPHeaderField: "X-Conversation-Client-Id")
+                    }
                     // 读取 token 会挂起任务；恢复后再次检查，防止携带下一账号的 token 发出旧请求。
                     try checkSession(sessionIdentifier)
                     let (bytes, response) = try await session.bytes(for: request)
@@ -125,11 +148,14 @@ struct SSEClient {
                     continuation.yield(.failure(failure))
                 }
             }
-            // 消费任务被取消或流被释放时取消生产任务，进而停止 URLSession 请求。
-            // 只 break 循环而长期保留流并不保证取消；调用方应显式取消持有的消费 Task。
-            continuation.onTermination = { @Sendable _ in
+            // finish 唤醒等待 next() 的消费者；worker.cancel 同时中止仍在接收字节的 URLSession。
+            // 两者都可重复调用，显式 stop、异常 defer 和 onTermination 同时发生也没有副作用。
+            cancel = {
                 worker.cancel()
+                continuation.finish()
             }
+            continuation.onTermination = { @Sendable _ in worker.cancel() }
         }
+        return SSEConnection(events: events, cancel: cancel)
     }
 }
