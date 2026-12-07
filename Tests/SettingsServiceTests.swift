@@ -24,32 +24,52 @@ final class SettingsServiceTests: XCTestCase {
 
     func testOptionalPendingAndNoticeKeepExactServerTimeWithoutLocalActivation() async throws {
         // 缺失字段与显式 null 都合法；有待生效时区但缺时间时，要显示明确的刷新提示。
+        // Swift 原始字符串以 "# 结束，这个引号不属于字符串内容。
+        // 所以 JSON 字符串值末尾需要写成 ""#：前一个引号闭合 JSON，后面的 "# 闭合 Swift 字面量。
         let cases: [(String, String?, String?, String?)] = [
             ("", nil, nil, nil),
             (#", "pendingTimezone": null, "timezoneEffectiveAt": null"#, nil, nil, nil),
-            (#", "timezoneEffectiveAt": "2000-01-01T00:00:00Z"#, nil, "2000-01-01T00:00:00Z", nil),
-            (#", "pendingTimezone": "Europe/London"#, "Europe/London", nil,
+            (#", "timezoneEffectiveAt": "2000-01-01T00:00:00Z""#, nil, "2000-01-01T00:00:00Z", nil),
+            (#", "pendingTimezone": "Europe/London""#, "Europe/London", nil,
              "待生效时区：Europe/London\n生效时间（服务端）：服务端暂未返回，请刷新确认"),
-            (#", "pendingTimezone": "Europe/London", "timezoneEffectiveAt": "2000-01-01T00:00:00Z"#,
+            (#", "pendingTimezone": "Europe/London", "timezoneEffectiveAt": "2000-01-01T00:00:00Z""#,
              "Europe/London", "2000-01-01T00:00:00Z",
              "待生效时区：Europe/London\n生效时间（服务端）：2000-01-01T00:00:00Z"),
-            (#", "pendingTimezone": "Asia/Tokyo", "timezoneEffectiveAt": "2000-01-01T09:00:00+09:00"#,
+            (#", "pendingTimezone": "Asia/Tokyo", "timezoneEffectiveAt": "2000-01-01T09:00:00+09:00""#,
              "Asia/Tokyo", "2000-01-01T09:00:00+09:00",
              "待生效时区：Asia/Tokyo\n生效时间（服务端）：2000-01-01T09:00:00+09:00")
         ]
-        for (suffix, pending, time, notice) in cases {
+        for (index, entry) in cases.enumerated() {
+            let (suffix, pending, time, notice) = entry
+            let label = "第 \(index + 1) 组设置响应"
             let json = """
             {"id":"9223372036854775806","username":"alice","timezone":"Asia/Shanghai",
              "dailyNewLimit":20,"settingsVersion":9007199254740993\(suffix)}
             """
-            let harness = try NetworkTestHarness { _ in MockHTTPResponse(chunks: [Data(json.utf8)]) }
-            let user = try await SettingsService(client: settingsTestClient(harness)).currentUser()
-            XCTAssertEqual(user.pendingTimezone, pending)
-            XCTAssertEqual(user.timezoneEffectiveAt, time)
-            XCTAssertEqual(user.pendingNotice, notice, "逐字检查用户实际看见的文字，不能只检查包含时区名")
-            XCTAssertEqual(user.timezone, "Asia/Shanghai", "过去的生效时间也不能使客户端擅自切换时区")
-            XCTAssertEqual(user.settingsVersion, 9_007_199_254_740_993)
-            XCTAssertEqual(harness.requests.count, 1)
+            let data = Data(json.utf8)
+            // 先在进入 URLSession 前检查原始 JSON，夹具缺引号时能直接定位到输入数据。
+            // 再用生产模型解码，独立验证可选字段和 Int64；不经过浮点数中转。
+            _ = try XCTUnwrap(try? JSONSerialization.jsonObject(with: data), "\(label) 必须是合法 JSON")
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let decoded = try decoder.decode(CurrentUserResponse.self, from: data)
+            XCTAssertEqual(decoded, settingsUser(pending: pending, effectiveAt: time), label)
+            XCTAssertEqual(decoded.pendingNotice, notice, label)
+
+            // 相同数据分别整块和逐字节投递，验证 bytes(for:) 会收齐正文后才解码。
+            // 逐字节投递还会把字符串、数字和最后的闭合括号拆开，帮助发现丢字节或提前结束。
+            for chunks in [[data], data.map { Data([$0]) }] {
+                let transportLabel = "\(label)，\(chunks.count) 个数据块"
+                let harness = try NetworkTestHarness { _ in MockHTTPResponse(chunks: chunks) }
+                let user = try await SettingsService(client: settingsTestClient(harness)).currentUser()
+                XCTAssertEqual(user, decoded, "\(transportLabel)：网络读取结果应与直接解码完全一致")
+                XCTAssertEqual(user.pendingTimezone, pending, transportLabel)
+                XCTAssertEqual(user.timezoneEffectiveAt, time, transportLabel)
+                XCTAssertEqual(user.pendingNotice, notice, "\(transportLabel)：逐字检查用户实际看见的文字")
+                XCTAssertEqual(user.timezone, "Asia/Shanghai", "过去的生效时间也不能使客户端擅自切换时区")
+                XCTAssertEqual(user.settingsVersion, 9_007_199_254_740_993, transportLabel)
+                XCTAssertEqual(harness.requests.count, 1, "\(transportLabel)：不能重试或重复发送")
+            }
         }
     }
 
