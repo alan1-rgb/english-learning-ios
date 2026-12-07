@@ -28,7 +28,8 @@ def validate_project(root):
     check(app["type"] == "application" and app["platform"] == "iOS", "App target 类型不正确")
     check(app["settings"]["base"]["PRODUCT_BUNDLE_IDENTIFIER"] == "com.englishlearning.app", "Bundle ID 不匹配")
     info = app["info"]["properties"]
-    check(info["CFBundleDisplayName"] == "英语学习", "显示名称不匹配")
+    # 显示名会被 SideStore 用于注册 Apple App ID；固定为英文，防止中文名称导致注册失败。
+    check(info["CFBundleDisplayName"] == "English Learning", "显示名称不匹配")
     check(info["UISupportedInterfaceOrientations"] == ["UIInterfaceOrientationPortrait"], "只允许竖屏")
     check("UIUserInterfaceStyle" not in info, "不能强制固定浅色或深色")
     for target in project["targets"].values():
