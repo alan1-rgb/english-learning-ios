@@ -72,6 +72,18 @@ xcodebuild test \
 
 **协议核对边界与验证交接**：获准参考目录当前没有 W2 实现，也没有可确认的 Web 账号口音设置 API；W2 按任务提供的已部署音频接口接入。Linux 已完成工程/资源静态校验与 Swift 语法解析，未执行 Swift 类型检查、XCTest、模拟器或 archive。合入后由合入方手动触发 `.github/workflows/ios-ipa.yml`，确认真实 XCTest 非零执行且零失败、保留 `xctest-results`，并确认 Release archive 成功。真机还需确认已部署搜索参数兼容、词形还原、有道来源、字面换行、英美发音差异、断网/损坏音频回落、切页/后台停止、账号切换和大字体/深色外观。
 
+## AI 例句（Features/Examples）
+
+单词详情页与每条课文句子下均提供「AI 例句」入口，点击后就地展开说明、生成按钮和结果，不新增 Tab。每页共用一次 `GET /api/v1/ai/capabilities` 查询；`configured` 和 `examplesAvailable` 必须同时为 `true` 才能使用入口，否则置灰并展示服务端 `message`。能力查询失败可显式重试，不阻断原文阅读。
+
+- **来源参数**：单词提交 `POST /api/v1/ai/examples {wordId}`；课文提交 `{lessonId,contentVersion,sentenceIndex}`，保持 camelCase、字符串 ID 和零基索引。缺参数、非法 ID、版本不在 1–100 或索引不在 0–199 时不发请求。实际内容、所有权、历史版本及句子是否存在仍由后端校验，不发送客户端拼接的原词或原句。
+- **生成与缓存**：仅在明确点击「获取 AI 例句」后 POST，生成中禁用重复点击。展示原始 `status/message`；`ready` 时显示英文例句和中文译文，不假设固定三条。`cached=true` 才显示「已使用缓存，没有重复调用」。HTTP、断网、解码失败以及 `busy/unavailable/not_configured` 都可手动重试，无自动重发 POST。
+- **与 Web 的明确差异**：参考 Web 当前允许未配置时请求旧缓存；本任务要求更严格，iOS 在能力 `configured=false` 时不发送例句 POST，即便后端可能有缓存。其余字段、缓存文案、私人缓存说明及「结果仅供学习参考」口径与 Web 对齐。
+- **朗读与生命周期**：复用 2.4 `TTSReadingModel` 单句队列，只朗读所选英文，不拼接译文或预读其他例句。TTS 能力失败可重试。课文原音、课文 TTS、跟读、词典发音和例句朗读互斥；离页或进入后台停止声音。例句朗读独立于课文阅读位置。换来源、换版本或退出页面取消旧生成任务，旧结果不会写入新目标。
+- **测试与验收**：`ExamplesServiceTests` 和 `ExamplesModelTests` 共 25 个 XCTest，使用真实 APIClient + URLProtocol mock，覆盖能力组合、两种入口请求、参数缺失、缓存标注、业务状态、错误重试、并发去重、取消、账号隔离和单句朗读。新文件由现有 `Features` / `Tests` 目录自动纳入，无第三方 App 依赖，也未修改 RootTabView、Core 或 project.yml。Linux 静态校验不能替代 Swift 类型检查或 XCTest；合入方须触发 `.github/workflows/ios-ipa.yml`，确认 XCTest 实际执行、零失败且包含上述测试，并确认 Release archive 成功。
+
+手动验收建议：分别在单词详情和课文第 1 句展开、生成、再次获取并检查缓存标注；模拟能力关闭与断网后重试；生成中换句、退出再进入；切换原音、跟读与例句朗读，确认不叠音；检查长句、译文、VoiceOver 和大字号显示。
+
 ## GitHub Actions 未签名 IPA 分发
 
 ### 构建与发布规则

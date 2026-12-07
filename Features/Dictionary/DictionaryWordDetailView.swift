@@ -8,12 +8,15 @@ struct DictionaryWordDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model: DictionaryDetailModel
     @StateObject private var pronunciation: DictionaryPronunciationModel
+    // 页面共用一份 AI 能力与结果状态；服务继续绑定词典当前的登录会话。
+    @StateObject private var examples: ExamplesModel
     @State private var retry = 0
 
     init(wordID: String, service: DictionaryService) {
         self.wordID = wordID
         _model = StateObject(wrappedValue: DictionaryDetailModel(fetch: service.word))
         _pronunciation = StateObject(wrappedValue: DictionaryPronunciationModel(service: service))
+        _examples = StateObject(wrappedValue: ExamplesModel(service: ExamplesService(client: service.client)))
     }
 
     var body: some View {
@@ -31,6 +34,12 @@ struct DictionaryWordDetailView: View {
                 }
                 .listRowBackground(Tokens.Colors.card)
                 DictionaryWordContent(word: word)
+                Section("AI 例句") {
+                    ExamplesCapabilityView(model: examples)
+                    ExamplesEntryView(model: examples, target: .word(id: word.id),
+                                      onWillOpen: pronunciation.stop, onWillRead: pronunciation.stop)
+                }
+                .listRowBackground(Tokens.Colors.card)
             } else if let message = model.errorMessage {
                 Section {
                     Text(message)
@@ -50,13 +59,22 @@ struct DictionaryWordDetailView: View {
             pronunciation.stop()
             await model.load(id: wordID)
         }
+        .task(id: wordID) { await examples.refreshCapability() }
         .onDisappear {
             // 退出详情、切 Tab 或移除登录视图时，取消网络并释放音频，不在后台继续朗读。
             model.cancel()
             pronunciation.stop()
+            examples.deactivate()
+        }
+        .onChange(of: pronunciation.isBusy) { busy in
+            // 真人发音与例句 TTS 不能同时占用扬声器；反向互斥由入口的 onWillRead 完成。
+            if busy { examples.reading.stop() }
         }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { pronunciation.stop() }
+            if phase != .active {
+                pronunciation.stop()
+                examples.reading.stop()
+            }
         }
     }
 

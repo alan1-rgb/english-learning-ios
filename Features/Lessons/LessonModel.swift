@@ -19,6 +19,8 @@ final class LessonModel: ObservableObject {
     let audio = LessonAudioPlayer()
     let reading: TTSReadingModel
     let speaking: LessonSpeakingModel
+    // 例句使用独立朗读模型，不走课文的 onSentenceChange，避免把例句序号写成阅读进度。
+    let examples: ExamplesModel
     let lessonId: String
     private let service: LessonsService
     private let saver: LessonProgressSaver
@@ -34,6 +36,7 @@ final class LessonModel: ObservableObject {
         self.service = service
         self.reading = reading ?? TTSReadingModel(service: service.ttsService)
         speaking = service.speakingModel(lessonId: lessonId)
+        examples = ExamplesModel(service: service.examplesService)
         saver = service.progressSaver(lessonId: lessonId)
         // ObservableObject 不会自动转发子对象通知；转发后句子按钮才能随能力状态刷新。
         readingObservation = self.reading.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
@@ -43,6 +46,7 @@ final class LessonModel: ObservableObject {
         // 原音频具有优先权；无论通过播放键还是 seek 自动开播，都先取消 TTS。
         audio.onWillPlay = { [weak self] in
             self?.reading.stop()
+            self?.examples.reading.stop()
             self?.speaking.suspend()
         }
         // 录音、录音回放、原音频和 TTS 共用系统音频会话，开始前必须停止其他声音来源。
@@ -50,6 +54,7 @@ final class LessonModel: ObservableObject {
         speaking.onWillUseAudio = { [weak self] in
             self?.playWhenAudioReady = false
             self?.reading.stop()
+            self?.examples.reading.stop()
             self?.audio.pause()
         }
         self.reading.onSentenceChange = { [weak self] index in
@@ -84,6 +89,8 @@ final class LessonModel: ObservableObject {
             let lesson = try await service.lesson(id: lessonId)
             try Task.checkCancellation()
             guard isActive else { return }
+            // 刷新正文时丢弃旧版本的例句目标和请求，不让历史句子结果附到新正文上。
+            examples.close()
             self.lesson = lesson
             saver.prepare(contentVersion: lesson.version)
             let progress = lesson.restoredProgress
@@ -113,6 +120,7 @@ final class LessonModel: ObservableObject {
         // 手动换句先收好跟读草稿并取消上一句；旧录音和 TTS 不会继续占用麦克风或扬声器。
         speaking.close()
         reading.stop()
+        examples.reading.stop()
         let sentence = lesson.sentences[index]
         currentSentenceIndex = index
         highlightedSentenceIndex = index
@@ -131,7 +139,8 @@ final class LessonModel: ObservableObject {
     func readAll(lookAhead: Bool) {
         guard isActive, let lesson = lesson, media == nil,
               !isLoadingAudio, audioErrorMessage == nil, reading.configured else { return }
-        // 主动朗读优先于跟读设备，先保存尚未上传的录音并停止回放。
+        // 主动朗读优先于跟读设备和例句，先保存尚未上传的录音并停止其他声音。
+        examples.reading.stop()
         speaking.suspend()
         playWhenAudioReady = false
         audio.pause()
@@ -142,7 +151,8 @@ final class LessonModel: ObservableObject {
     func readSentence(_ index: Int, lookAhead: Bool) {
         guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index),
               media == nil, !isLoadingAudio, audioErrorMessage == nil, reading.configured else { return }
-        // 主动朗读优先于跟读设备，先保存尚未上传的录音并停止回放。
+        // 主动朗读优先于跟读设备和例句，先保存尚未上传的录音并停止其他声音。
+        examples.reading.stop()
         speaking.suspend()
         playWhenAudioReady = false
         audio.pause()
@@ -154,6 +164,7 @@ final class LessonModel: ObservableObject {
         guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index) else { return }
         playWhenAudioReady = false
         reading.stop()
+        examples.reading.stop()
         audio.pause()
         currentSentenceIndex = index
         highlightedSentenceIndex = index
@@ -189,6 +200,7 @@ final class LessonModel: ObservableObject {
         audio.pause()
         isActive = false
         reading.deactivate()
+        examples.deactivate()
         speaking.suspend()
         playWhenAudioReady = false
         audioGeneration = UUID()
@@ -206,6 +218,7 @@ final class LessonModel: ObservableObject {
         // 真正进入 background 或离页时仍无条件失效，防止用户回来后意外自动录音。
         if !preservingPermissionRequest || !speaking.isRequestingPermission { speaking.suspend() }
         reading.stop()
+        examples.reading.stop()
         playWhenAudioReady = false
         audio.pause()
         scheduleProgress()
