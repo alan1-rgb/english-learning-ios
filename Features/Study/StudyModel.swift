@@ -55,6 +55,8 @@ final class StudyModel: ObservableObject {
     let speakingTasksService: SpeakingTasksService
     // 配对只读取题目，不复用闪卡的评分流程；依赖从这里传入，不必改动根 Tab 或新建全局客户端。
     let matchingService: MatchingService
+    // 统计只读当前账号数据，复用学习客户端；不改根 Tab，也不重新创建全局网络依赖。
+    let statisticsService: StatisticsService
     private let sessionContext: SessionContext
     private let sessionIdentifier: UUID
     private var pending: PendingReview?
@@ -66,6 +68,7 @@ final class StudyModel: ObservableObject {
         grammarService = GrammarService(client: service.client)
         speakingTasksService = SpeakingTasksService(client: service.client)
         matchingService = MatchingService(client: service.client)
+        statisticsService = StatisticsService(client: service.client)
         self.sessionContext = sessionContext
         sessionIdentifier = sessionContext.identifier
     }
