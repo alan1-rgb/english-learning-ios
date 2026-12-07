@@ -22,7 +22,7 @@ Features/
   Lessons/                  课程分页、逐句阅读、AVPlayer 与进度保存
   Chat/                     会话列表、场景创建、流式回合、失败重试、回复朗读与媒体回放
   Dictionary/               防抖查词、完整词条、词形展示与真人发音/TTS 回落
-  Settings/                 账号朗读/口音偏好与登出入口
+  Settings/                 服务端账号设置、时区乐观锁同步、本机朗读/口音偏好与登出
 Resources/Assets.xcassets/    七组明暗颜色与占位 AppIcon
 Tests/                       导航、网络、Keychain、认证、今日与学习状态测试
 Scripts/                     资源生成、静态校验、未签名打包与 SideStore source 工具
@@ -57,6 +57,20 @@ xcodebuild test \
 测试检查五个 Tab 的顺序和 ID 唯一性，并覆盖 JSON 成功解码、401/500、请求编码、鉴权、错误分类、SSE 多事件和半行拼接、续传参数、取消连接及不自动重试/重连。新增认证测试覆盖真实 Keychain 存取/更新/删除、可访问级别、登录成功/失败/取消、防重复提交、启动恢复、持久化失败、登出 204/离线/错误、401 通知和旧凭据保护。所有网络测试使用 URLProtocol mock，不访问部署环境。
 
 **当前开发环境为 Linux，未执行工程生成、Swift 编译、XCTest 或模拟器验证。现有手动 / tag workflow 会先在干净的 iPhone Simulator 上真实执行 XCTest、汇总结果并上传 `.xcresult`，通过后再执行 Release archive。它不监听 PR，创建 PR 本身不会产生编译结果；合入后由合入方触发 workflow 验证。**
+
+## 设置同步（Features/Settings）
+
+首页右上角进入设置，页面分为「账号设置（服务端）」和「本机偏好」。账号时区通过服务端在设备间同步；朗读前瞻及英美发音偏好继续使用原有的本机存储，按 API origin 和登录账号隔离，不上传到设置接口。
+
+- **读取与展示**：每次进入设置页调用 `GET /api/v1/me`，也可下拉或点击「刷新账号设置」。展示 `username / timezone / dailyNewLimit / settingsVersion`；ID 保持字符串、版本保持 `Int64`，不经过浮点数转换。每日新词上限只读，不提供修改入口。
+- **生效口径**：`timezone` 是当前有效时区；有 `pendingTimezone` 时显示待生效时区和原始 `timezoneEffectiveAt`，保留 ISO 8601 的 `Z` 或偏移量（`Z` 表示 UTC）。不根据设备时间切换生效状态，也不推算“次日零点”；刷新后以服务端最新返回为准。缺少待生效时间时明确提示刷新确认，不编造时间。
+- **选择与提交**：可搜索系统 IANA 时区列表，额外保留服务端返回的当前及待生效时区。选择只修改草稿；点击保存才发送 `PATCH /api/v1/me/settings`，正文严格只有 `{timezone, expectedSettingsVersion}` 两个 camelCase 字段，版本来自最近一次服务端快照。成功后完整采用返回的 `CurrentUserResponse`，不自行增加版本或立刻把选择当作有效时区。选择当前有效时区可以取消尚未生效的变更。
+- **冲突与不确定结果**：任意 HTTP 409 都显示「账号设置已被其他设备修改」，自动读取一次 `/me`，重置草稿为服务端值，不自动重放 PATCH。重新读取失败时保留冲突提示并禁止保存；用户手动刷新成功后，需要重新选择并主动提交。保存断网、取消或响应损坏时，同样先刷新确认，避免重复使用旧版本。刷新与保存互斥，快速连点不会并发写入。
+- **会话与范围**：设置服务复用首页已注入的 APIClient，并绑定创建时的登录代次；换账号后旧服务不能借用新凭据，也不能接收旧会话的迟到成功响应。新增业务文件位于 `Features/Settings`，首页只做最小接线；不修改 RootTabView、Core、project.yml 或 workflow，不增加第三方 iOS 依赖。
+
+新增 20 个 XCTest，位于 `Tests/SettingsServiceTests.swift`、`SettingsModelTests.swift`，并使用 `SettingsTestSupport.swift` 的独立夹具。测试复用 `NetworkTestHarness` / `MockURLProtocol` 和真实 APIClient，覆盖请求路径、Bearer、严格两字段正文与大版本、完整回执、pending 展示数据、409 自动刷新及失败恢复、并发与取消、账号隔离，以及本机偏好不进入服务端请求。新文件由现有 XcodeGen 目录规则自动纳入 App 和 XCTest target。
+
+**验证交接**：Linux 的工程/资源静态校验与 Swift 语法解析不能证明 Swift 类型检查、XCTest 或 archive 通过。本次不合入或触发 workflow；合入后由合入方运行现有 `.github/workflows/ios-ipa.yml`，确认 `xcodebuild test` 真实执行、测试计数非零且失败为零，保留 `xctest-results` 中的 `.xcresult` 与计数摘要，再确认 Release archive 成功。人工验收覆盖：首次加载/断网重试、时区搜索、待生效展示与取消、两设备冲突及冲突刷新失败、到点后刷新、切换账号、本机偏好隔离、小屏/大字体/深色和 VoiceOver。
 
 ## 词典查词（Features/Dictionary）
 

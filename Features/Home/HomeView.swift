@@ -70,7 +70,8 @@ struct HomeView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     NavigationLink {
-                        SettingsView()
+                        // 沿用首页注入的网络配置，设置页只负责自己的账号快照与保存状态。
+                        SettingsView(service: model.settingsService)
                     } label: {
                         Label("设置", systemImage: "gearshape")
                     }
