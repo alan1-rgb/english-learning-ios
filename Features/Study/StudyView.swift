@@ -31,6 +31,16 @@ struct StudyView: View {
                         .buttonStyle(.bordered)
                         .tint(Tokens.Colors.primary)
                         .accessibilityIdentifier("study.matching")
+                        // 统计沿用学习页导航栈，查看概览和预报不会清空卡片或提交尚未确认的评级。
+                        NavigationLink {
+                            StatisticsView(service: model.statisticsService)
+                        } label: {
+                            Label("学习统计", systemImage: "chart.bar.xaxis")
+                                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Tokens.Colors.primary)
+                        .accessibilityIdentifier("study.statistics")
                         modePicker
                         scopePicker
                         progress
