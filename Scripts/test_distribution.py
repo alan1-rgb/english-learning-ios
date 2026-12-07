@@ -24,8 +24,10 @@ class DistributionTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         self.ipa = self.directory / "unsigned.ipa"
+        # 合成 IPA 使用与 project.yml 一致的英文显示名；下方断言验证 source 和 CLI 均保留此名称。
+        # 这样 SideStore 展示的应用名与安装包一致，也避免重新引入 Apple 不接受的中文 appIdName。
         self.info = {
-            "CFBundleDisplayName": "英语学习",
+            "CFBundleDisplayName": "English Learning",
             "CFBundleIdentifier": "com.englishlearning.app",
             "CFBundleShortVersionString": "1.2.3",
             "CFBundleVersion": "42",
@@ -57,7 +59,7 @@ class DistributionTests(unittest.TestCase):
         asset_url = "https://github.com/alan1-rgb/english-learning-ios/releases/download/v1.2.3"
         self.assertEqual(source["sourceURL"],
                          "https://github.com/alan1-rgb/english-learning-ios/releases/latest/download/apps.json")
-        self.assertEqual(app["name"], "英语学习")
+        self.assertEqual(app["name"], "English Learning")
         self.assertEqual(app["bundleIdentifier"], self.info["CFBundleIdentifier"])
         self.assertEqual(version["version"], "1.2.3")
         self.assertEqual(version["buildVersion"], "42")
@@ -145,7 +147,7 @@ class DistributionTests(unittest.TestCase):
         first = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(first.returncode, 0, first.stderr)
         original = output.read_text(encoding="utf-8")
-        self.assertEqual(json.loads(original)["apps"][0]["name"], "英语学习")
+        self.assertEqual(json.loads(original)["apps"][0]["name"], "English Learning")
         second = subprocess.run(command, capture_output=True, text=True)
         self.assertNotEqual(second.returncode, 0)
         self.assertIn("FileExistsError", second.stderr)

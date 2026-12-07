@@ -1,6 +1,6 @@
 # 英语学习 · iOS
 
-SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「英语学习」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
+SwiftUI 工程骨架，支持 **iOS 16.0+、iPhone、竖屏**。Bundle ID 为 `com.englishlearning.app`，系统显示名称为「English Learning」。使用 XcodeGen 管理工程配置，不提交生成的 `.xcodeproj`。
 
 当前包含登录页、Keychain 会话持久化、五个 Tab（首页 / 学习 / 课文 / 对话 / 词典）、今日学习摘要、3D 闪卡与四档评分、拼写判定与纠错练习、生词本与词书管理、课程与课文目录、逐句阅读与音频播放、逐句听写与服务端判分、AI 聊天会话列表、场景新建、历史回看、文本/图片流式回合、跨设备会话同步、微信式语音输入与回复朗读、设计令牌、占位图标和 JSON/SSE 网络层。首页右上角可以进入设置并退出登录，不增加第六个 Tab；词典支持防抖查词、完整词条、词形变化、英美真人发音及 TTS 回落。没有第三方 iOS 依赖。
 
@@ -303,7 +303,7 @@ Linux 仅能完成工程/资源与 Swift 语法静态检查；真实 XCTest、Re
 ### 方法一：添加 source
 
 1. 在 SideStore 的 Sources / 来源管理页面添加上述固定 `apps.json` 地址。不同 SideStore 版本的按钮位置可能不同，以当前客户端为准。
-2. 刷新来源，找到「英语学习」，查看版本后安装。SideStore 会下载对应 Release 的 `unsigned.ipa`，并用你配置的 Apple ID 签名。
+2. 刷新来源，找到「English Learning」，查看版本后安装。SideStore 会下载对应 Release 的 `unsigned.ipa`，并用你配置的 Apple ID 签名。
 3. 以后刷新来源检查更新；安装新版本与为已安装版本续签是两件不同的事。
 
 ### 方法二：手动导入 IPA
@@ -315,7 +315,7 @@ Linux 仅能完成工程/资源与 Swift 语法静态检查；真实 XCTest、Re
 ### 7 天续签与常见限制
 
 - 普通免费 Apple ID 的开发签名**通常只有 7 天有效期**，从签名时起计算，而不是从 Release 发布时起计算。应在到期前打开 SideStore，按官方要求启用其 VPN、满足网络条件，在 My Apps 中执行 Refresh / Refresh All，并确认剩余有效期已更新。
-- 不要完全依赖后台自动刷新；系统后台限制、网络、VPN 或 Apple 登录验证都可能使刷新失败。签名过期后应用可能无法打开；若 SideStore 自身也过期，可能需要用电脑重新安装 SideStore，再按官方恢复流程处理。不要为排障先删除英语学习 App，以免丢失本地数据。
+- 不要完全依赖后台自动刷新；系统后台限制、网络、VPN 或 Apple 登录验证都可能使刷新失败。签名过期后应用可能无法打开；若 SideStore 自身也过期，可能需要用电脑重新安装 SideStore，再按官方恢复流程处理。不要为排障先删除 English Learning App，以免丢失本地数据。
 - 免费账号通常有最多 **3 个活跃侧载 App** 的限制（SideStore 本体也占用名额），还可能遇到 App ID 注册配额。具体限制以 Apple 和 SideStore 当前提示为准；不要把配额错误误判为 IPA 构建失败。
 - 源码中的 Bundle ID 为 `com.englishlearning.app`，SideStore 在重新签名时可能调整应用标识或 Keychain 访问权限。尽量使用同一 Apple ID 和同一安装方式更新；更换签名身份或重装后可能需要重新登录英语学习账号。
 

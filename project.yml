@@ -41,7 +41,9 @@ targets:
     info:
       path: Resources/Info.plist
       properties:
-        CFBundleDisplayName: 英语学习
+        # SideStore 注册 App ID 时会使用此显示名作为 appIdName；Apple 不接受其中的非 ASCII 字符。
+        # 使用英文名称让侧载注册通过；应用身份仍由上面的 PRODUCT_BUNDLE_IDENTIFIER 决定。
+        CFBundleDisplayName: English Learning
         CFBundleDevelopmentRegion: zh-Hans
         # iOS 在首次录音前展示这段用途说明；缺少该键会让系统拒绝麦克风权限请求。
         # 同一权限同时用于课文跟读与聊天；明确说明音频将上传转写及生成发音建议。
