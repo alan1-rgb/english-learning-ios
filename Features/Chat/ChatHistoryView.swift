@@ -16,7 +16,8 @@ struct ChatHistoryView: View {
         _model = StateObject(wrappedValue: model)
     }
 
-    var body: some View {
+    // 滚动定位仍只作用于历史消息；输入栏不放进 ScrollView，避免随消息一起滚走。
+    private var historyContent: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
@@ -61,13 +62,23 @@ struct ChatHistoryView: View {
                 if model.isSending, let id = model.turns.last?.id { proxy.scrollTo(id, anchor: .bottom) }
             }
         }
+    }
+
+    var body: some View {
+        // 根视图的 safeAreaInset 已为胶囊 TabBar 留位；输入栏改为普通底部视图，
+        // 不再与根层嵌套插入同一底部安全区。VStack 按输入栏实际高度缩短历史滚动区，
+        // 配合消息列表原有的 padding，让最后一条消息也能完整滚到输入栏上方。
+        // 不忽略键盘安全区、不写死底部高度：键盘弹出或输入框增高时由 SwiftUI 重新布局。
+        VStack(spacing: 0) {
+            historyContent
+            composer
+        }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle(model.conversation?.title ?? "对话历史")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { composer }
         .task {
             // 已取消的出现任务不能重新把离页视图标记为可见。
             guard !Task.isCancelled else { return }
