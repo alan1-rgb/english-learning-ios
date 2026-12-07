@@ -48,8 +48,30 @@ def validate_assets(root):
     catalog = root / "Resources/Assets.xcassets"
     tokens = (root / "Core/DesignSystem/Tokens.swift").read_text(encoding="utf-8")
     names = set(re.findall(r'Color\("([A-Za-z]+)"\)', tokens))
-    check(len(names) == 7, "应有七种语义颜色")
-    for name in sorted(names):
+    # Speaker 配对值现在直接定义在 Tokens.swift；仅未实测的第三级文字色继续引用旧资源。
+    # 对照实测记录逐项检查，防止仅更改注释或漏掉某个深色值也能通过原来的资源检查。
+    check(names == {"TextTertiary"}, "仅第三级文字色应保留旧 Asset 引用")
+    expected_pairs = {
+        "primary": ("007AFF", "007AFF"),
+        "background": ("FFFFFF", "131313"),
+        "card": ("F8F8F8", "262626"),
+        "surfaceBlue": ("E6F2FF", "00254D"),
+        "textPrimary": ("131313", "FFFFFF"),
+        "textSecondary": ("D7D7D7", "4C4C4C"),
+        "onPrimary": ("FFFFFF", "FFFFFF"),
+        "border": ("F2F2F2", "393939"),
+        "success": ("38AD49", "38AD49"),
+        "error": ("D53F36", "D53F36"),
+    }
+    pairs = re.findall(
+        r"static let (\w+) = adaptive\(light: 0x([0-9A-F]{6}), dark: 0x([0-9A-F]{6})\)", tokens
+    )
+    check({name: (light, dark) for name, light, dark in pairs} == expected_pairs,
+          "Speaker 颜色配对必须与 speaker-values-20261208.md 实测一致")
+    # 原有七组资源不在本阶段修改，仍检查它们的明暗结构和不透明度。
+    asset_names = {path.stem for path in catalog.glob("*.colorset")}
+    check(len(asset_names) == 7, "应保留原有七组颜色资源")
+    for name in sorted(asset_names):
         contents = json.loads((catalog / f"{name}.colorset/Contents.json").read_text())
         colors = contents["colors"]
         check(len(colors) == 2, f"{name} 缺少明暗变体")
@@ -60,11 +82,12 @@ def validate_assets(root):
                 check(item["appearances"] == [{"appearance": "luminosity", "value": "dark"}], f"{name} 深色外观错误")
             components = item["color"]["components"]
             hex_value = "".join(f"{int(components[c], 16):02X}" for c in ("red", "green", "blue"))
-            check(f"{appearance} #{hex_value}" in tokens, f"{name} 与 Tokens.swift 注释不一致")
+            if name in names:
+                check(f"{appearance} #{hex_value}" in tokens, f"{name} 与 Tokens.swift 注释不一致")
             check(components["alpha"] == "1.000", f"{name} 颜色应不透明")
     for path in catalog.rglob("Contents.json"):
         json.loads(path.read_text())
-    print("通过：七组颜色的 light/dark 变体、Tokens 数值对应关系和 Asset Catalog JSON")
+    print("通过：Speaker 实测颜色配对、七组原有资源的 light/dark 变体和 Asset Catalog JSON")
 
     contents = json.loads((catalog / "AppIcon.appiconset/Contents.json").read_text())
     image = contents["images"][0]

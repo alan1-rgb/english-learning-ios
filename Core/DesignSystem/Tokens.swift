@@ -1,21 +1,42 @@
 import SwiftUI
+import UIKit
 
 /// 集中存放视觉数值，页面通过语义名称取值，避免以后改主题时逐页寻找数字。
-/// 来源：english-learning/frontend/src/clients/mobile/styles/mobile.css（2026-12-05）。
-/// 颜色与 Web 共用语义；CSS 像素按 iOS 逻辑点映射，字号再交给 Dynamic Type 缩放。
-/// 提供的 frontend/src/styles/ 路径不存在；未读取其他路径，也未修改 Web 源码。
+/// Speaker 颜色与新排版层级的唯一来源：/data/workspace/figma-read2/speaker-values-20261208.md。
+/// 该文件记录的是 2026-12-07 的画布实测；没有读到的参数保留旧值，不按外观猜测。
+/// 既有字号接口继续供页面使用；本阶段只补齐设计令牌，不迁移业务页面的排版调用。
 enum Tokens {
     enum Colors {
-        // 颜色的实际 light/dark 值放在 Resources/Assets.xcassets；Color 按系统外观自动选择。
-        // Web 当前只定义浅色。以下深色值均为 iOS 初始化补充，不代表已有 Web 深色规范。
-        static let primary = Color("Primary")              // light #245C43 / dark #9AC8AB；CSS 第 5 行 --primary。
-        static let background = Color("Background")        // light #F6F7F2 / dark #121A16；CSS 第 5 行 --bg。
-        static let card = Color("Card")                    // light #FFFFFF / dark #1C2821；CSS 第 5 行 --surface。
-        static let textPrimary = Color("TextPrimary")      // light #202E29 / dark #EDF3EE；CSS 第 5 行 --text。
-        static let textSecondary = Color("TextSecondary")  // light #637067 / dark #B4C2B7；CSS 第 5 行 --muted。
-        // Web 未定义第三级文字色；这里补充柔和灰绿，用于次要提示，不用透明度叠加背景。
-        static let textTertiary = Color("TextTertiary")      // light #68736A / dark #94A598；iOS 补充。
-        static let onPrimary = Color("OnPrimary")          // light #FFFFFF / dark #12271B；浅色来自 CSS 第 16 行。
+        // 这里直接保存实测的浅色/深色配对，避免为换主题而修改 Asset Catalog 或业务页面。
+        // 既有变量名不变；card 对应灰色 Surface，surfaceBlue 对应蓝色 Surface。
+        static let primary = adaptive(light: 0x007AFF, dark: 0x007AFF)
+        static let background = adaptive(light: 0xFFFFFF, dark: 0x131313)
+        static let card = adaptive(light: 0xF8F8F8, dark: 0x262626)
+        static let surfaceBlue = adaptive(light: 0xE6F2FF, dark: 0x00254D)
+        static let textPrimary = adaptive(light: 0x131313, dark: 0xFFFFFF)
+        static let textSecondary = adaptive(light: 0xD7D7D7, dark: 0x4C4C4C)
+        static let onPrimary = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF)
+        static let border = adaptive(light: 0xF2F2F2, dark: 0x393939)
+        // 成功色按本次画布读数为 #38AD49，不能沿用旧调研中的 #3BAD49。
+        static let success = adaptive(light: 0x38AD49, dark: 0x38AD49)
+        static let error = adaptive(light: 0xD53F36, dark: 0xD53F36)
+
+        // 实测没有第三级文字色，保留原 Asset 及数值，不将它冒充为 Speaker 的设计值。
+        static let textTertiary = Color("TextTertiary") // light #68736A / dark #94A598；原有 iOS 补充。
+
+        /// 用动态 UIColor 把两套实测值交给系统；切换外观时会重新选择，而非启动时固定一次。
+        /// 输入是 0xRRGGBB：移位取出红、绿、蓝，再除以 255 转为 UIKit 所需的 0～1 范围。
+        private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+            Color(uiColor: UIColor { traits in
+                let hex = traits.userInterfaceStyle == .dark ? dark : light
+                return UIColor(
+                    red: CGFloat((hex >> 16) & 0xFF) / 255,
+                    green: CGFloat((hex >> 8) & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255,
+                    alpha: 1
+                )
+            })
+        }
     }
 
     enum Radius {
@@ -38,7 +59,38 @@ enum Tokens {
     }
 
     enum Typography {
-        // 数值来源分别是 CSS 的 tag、small、label、body、h3、h2、h1（第 5–43 行）。
+        /// 一组实测排版参数；字号、整行高度及字距均以 iOS 逻辑点保存。
+        /// lineHeight 是整行的目标高度，不是 SwiftUI lineSpacing 的额外行间距，不能直接互换。
+        /// 字距照录画布的数值；此处只定义数据，尚未对现有页面施加行高或字距。
+        struct Metrics {
+            let size: CGFloat
+            let lineHeight: CGFloat
+            let letterSpacing: CGFloat
+        }
+
+        // 实测标题为 SF Pro Text；继续使用 designFont 内的系统字体（SF Pro），不加载替代字体。
+        // 画布没有给出字重，因此 Metrics 不设置 weight，既有调用中的 .regular/.bold 等保持不变。
+        // 以下名称逐项对应实测表的 14 个样式，不因字号相同而合并语义不同的层级。
+        static let headlineLarge = Metrics(size: 40, lineHeight: 48, letterSpacing: -0.3)
+        static let headlineMedium = Metrics(size: 32, lineHeight: 40, letterSpacing: -0.3)
+        static let headlineSmall = Metrics(size: 24, lineHeight: 32, letterSpacing: -0.3)
+        static let headlineExtraSmall = Metrics(size: 20, lineHeight: 24, letterSpacing: -0.3)
+
+        static let titleLarge = Metrics(size: 24, lineHeight: 32, letterSpacing: -0.3)
+        static let titleMedium = Metrics(size: 20, lineHeight: 24, letterSpacing: -0.3)
+        static let titleSmall = Metrics(size: 18, lineHeight: 24, letterSpacing: -0.3)
+        static let titleExtraSmall = Metrics(size: 16, lineHeight: 20, letterSpacing: -0.3)
+
+        static let labelLarge = Metrics(size: 20, lineHeight: 24, letterSpacing: -0.4)
+        static let labelMedium = Metrics(size: 16, lineHeight: 20, letterSpacing: -0.4)
+        static let labelSmall = Metrics(size: 14, lineHeight: 20, letterSpacing: -0.4)
+
+        static let bodyTextLarge = Metrics(size: 20, lineHeight: 24, letterSpacing: -0.3)
+        static let bodyTextMedium = Metrics(size: 16, lineHeight: 20, letterSpacing: -0.3)
+        static let bodyTextSmall = Metrics(size: 14, lineHeight: 20, letterSpacing: -0.3)
+
+        // 兼容旧页面：实测表没有定义以下旧接口与新样式的完整映射，本阶段保留名称和数值。
+        // 这些旧值来自原 mobile.css，不属于上面的 Speaker 实测层级；后续页面迁移再明确选择样式。
         static let captionSize: CGFloat = 12
         static let footnoteSize: CGFloat = 13
         static let labelSize: CGFloat = 14
@@ -47,8 +99,7 @@ enum Tokens {
         static let headingSize: CGFloat = 20
         static let titleSize: CGFloat = 28
 
-        // 使用处通过 designFont(_:relativeTo:weight:) 把基准字号关联到系统文字样式。
-        // 这样既保持 Web 的基准尺寸，也能响应用户在系统设置中调整的文字大小。
+        // 使用处仍通过 designFont(_:relativeTo:weight:) 关联系统文字样式，保留 Dynamic Type 缩放。
     }
 
     enum Motion {
