@@ -17,6 +17,36 @@ struct LessonView: View {
     }
 
     var body: some View {
+        // 根视图已经用 safeAreaInset 放置胶囊 TabBar，这里不能再嵌套底部插入区。
+        // VStack 让正文和播放器各占一块实际高度；播放器变高时，滚动区会自动缩短，
+        // 而不是被播放器盖住。正文自身的 padding 继续为最后一句保留底部阅读间距。
+        VStack(spacing: 0) {
+            lessonContent
+            audioArea
+                .padding(.horizontal, Tokens.Spacing.lg)
+                .background(Tokens.Colors.background)
+        }
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+        .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+        .navigationTitle("课文")
+        .navigationBarTitleDisplayMode(.inline)
+        // 读取可跨短暂的 Tab 切换完成；模型的 isActive 决定是否落地，避免取消/重入之间丢掉加载。
+        .onAppear { Task { await model.activate() } }
+        // 能力查询与课文加载互不阻塞；离页时 SwiftUI 取消此请求，不影响阅读进度保存。
+        .task { await model.reading.refreshCapability() }
+        .task { await model.speaking.refreshCapability() }
+        .task { await model.examples.refreshCapability() }
+        .onDisappear { model.deactivate() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { model.suspend() }
+            else if phase == .inactive { model.suspend(preservingPermissionRequest: true) }
+        }
+    }
+
+    // 只把可滚动的正文单独命名，原来的句子定位、加载和播放触发行为保持不变。
+    private var lessonContent: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
@@ -93,28 +123,6 @@ struct LessonView: View {
             .onChange(of: model.isActive) { active in
                 if active { proxy.scrollTo(model.currentSentenceIndex, anchor: .center) }
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            audioArea
-                .padding(.horizontal, Tokens.Spacing.lg)
-                .background(Tokens.Colors.background)
-        }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
-        .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-        .navigationTitle("课文")
-        .navigationBarTitleDisplayMode(.inline)
-        // 读取可跨短暂的 Tab 切换完成；模型的 isActive 决定是否落地，避免取消/重入之间丢掉加载。
-        .onAppear { Task { await model.activate() } }
-        // 能力查询与课文加载互不阻塞；离页时 SwiftUI 取消此请求，不影响阅读进度保存。
-        .task { await model.reading.refreshCapability() }
-        .task { await model.speaking.refreshCapability() }
-        .task { await model.examples.refreshCapability() }
-        .onDisappear { model.deactivate() }
-        .onChange(of: scenePhase) { phase in
-            if phase == .background { model.suspend() }
-            else if phase == .inactive { model.suspend(preservingPermissionRequest: true) }
         }
     }
 
