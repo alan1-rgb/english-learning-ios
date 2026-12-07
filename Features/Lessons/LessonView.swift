@@ -41,9 +41,18 @@ struct LessonView: View {
                             Button("重试跟读服务") { Task { await model.speaking.refreshCapability() } }
                                 .disabled(model.speaking.isChecking)
                         }
+                        // 能力只在整页查询一次；不可用原因集中显示，每句的入口仍可见但置灰。
+                        ExamplesCapabilityView(model: model.examples)
                         ForEach(Array(lesson.sentences.enumerated()), id: \.offset) { index, sentence in
                             VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                                 sentenceRow(sentence, index: index)
+                                // 使用服务端正文的版本和原始零基索引，不根据显示行号加一。
+                                ExamplesEntryView(
+                                    model: model.examples,
+                                    target: .sentence(lessonId: lesson.id, contentVersion: lesson.version, sentenceIndex: index),
+                                    onWillOpen: { model.suspend() }, onWillRead: { model.suspend() }
+                                )
+                                .accessibilityIdentifier("lesson.examples.open.\(index)")
                                 // 跟读按钮独立于正文播放按钮，避免嵌套 Button 导致录音时误播原音。
                                 Button {
                                     model.openSpeaking(index)
@@ -101,6 +110,7 @@ struct LessonView: View {
         // 能力查询与课文加载互不阻塞；离页时 SwiftUI 取消此请求，不影响阅读进度保存。
         .task { await model.reading.refreshCapability() }
         .task { await model.speaking.refreshCapability() }
+        .task { await model.examples.refreshCapability() }
         .onDisappear { model.deactivate() }
         .onChange(of: scenePhase) { phase in
             if phase == .background { model.suspend() }
