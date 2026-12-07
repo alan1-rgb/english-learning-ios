@@ -15,6 +15,9 @@ final class TodayModel: ObservableObject {
         self.service = service
     }
 
+    /// 设置页复用首页的客户端配置和凭据；进入时创建服务并绑定当前会话，不另建 Keychain。
+    var settingsService: SettingsService { SettingsService(client: service.client) }
+
     var dueCountText: String {
         dueCount >= StudyService.pageLimit ? "\(StudyService.pageLimit)+" : String(dueCount)
     }
