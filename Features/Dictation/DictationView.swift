@@ -201,8 +201,11 @@ struct DictationView: View {
                     .accessibilityIdentifier("dictation.rate")
                 }
             }
-            if playback.audio.isPlaying || playback.reading.isReading {
+            // TTS 的 isReading 包含联网准备阶段；只有 started 回调设置了句号，才表示已开始发声。
+            if playback.audio.isPlaying || playback.reading.currentSentenceIndex != nil {
                 Text("正在播放本句")
+            } else if playback.reading.isReading {
+                Text("正在准备本句朗读…")
             }
             playbackNotice(sentence)
         }
@@ -258,6 +261,19 @@ struct DictationView: View {
                 wordComparison(result.diff)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dictation.diff")
+                // 提交后输入框不可编辑且最多显示八行；展开文本可完整阅读长答案和原有换行。
+                // 默认收起，避免把完整作答再次平铺在逐词对照旁边。
+                DisclosureGroup {
+                    Text(result.answer)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    Text("查看完整作答")
+                        .designFont(Tokens.Typography.labelSmall.size, relativeTo: .caption)
+                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                }
+                .accessibilityIdentifier("dictation.fullAnswer")
             } else {
                 // 服务端允许空 diff，此时保留完整作答供对照，不在客户端重新判分或拆词。
                 Text("你的答案：\(result.answer)")
