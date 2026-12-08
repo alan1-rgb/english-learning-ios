@@ -46,6 +46,14 @@ struct LessonSentenceList: View {
                     }
             }
         }
+        // 半屏挂在列表外层，切句只更新模型目标，不重建或展开正文里的任何一行。
+        // 系统下滑会把绑定写回 false；先 close 停录、封存草稿，再让半屏消失。
+        .sheet(isPresented: Binding(
+            get: { model.speaking.target != nil },
+            set: { if !$0 { model.speaking.close() } }
+        ), onDismiss: { model.speaking.close() }) {
+            LessonSpeakingView(model: model.speaking, lesson: lesson, service: service)
+        }
         // 切换语言或正文来源时收起旧操作面板，避免旧版本的跟读或例句继续占用声音。
         .onChange(of: preferences.lessonLanguage) { _ in closeActions() }
         .onChange(of: lesson.id) { _ in closeActions() }
@@ -103,9 +111,11 @@ struct LessonSentenceList: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             LessonSentenceActionTabs(selectedTab: actions.selectedTab, sentenceIndex: index) { tab in
                 actions.select(tab, closeContent: closeActionContent)
+                // 跟读 Tab 直接打开第一步；关闭后再次点同一个 Tab 也能恢复本句草稿。
+                // 打开只展示文本，录音仍必须由用户点大录音键明确开始。
+                if tab == .speaking { model.openSpeaking(index) }
             }
-            // 只构建当前 Tab 的内容，保留现有入口、加载/错误提示和结果视图，不改为 sheet。
-            // 选择 Tab 不会自动生成或录音；这些操作继续由内容区原有按钮明确触发。
+            // 其他 Tab 保留原有内容；跟读结果只在半屏中显示，不再把课文顶开。
             Group {
                 switch actions.selectedTab {
                 case .examples:
@@ -124,8 +134,13 @@ struct LessonSentenceList: View {
                     .accessibilityLabel("听写第 \(index + 1) 句")
                     .accessibilityIdentifier("lesson.dictation.open.\(index)")
                 case .speaking:
-                    LessonSentenceSpeakingContent(model: model.speaking, contentVersion: lesson.version,
-                                                  sentenceIndex: index, open: { model.openSpeaking(index) })
+                    // 半屏关闭后仍保留固定高度的重新打开入口，关闭动作本身不改变正文排版。
+                    Button { model.openSpeaking(index) } label: {
+                        Label("打开本句跟读", systemImage: "mic")
+                            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                    }
+                    .accessibilityLabel("跟读第 \(index + 1) 句")
+                    .accessibilityIdentifier("lesson.speaking.open.\(index)")
                 case .explanation:
                     // 子视图直接观察流式模型，仍在本句下方显示讲解。
                     LessonExplanationView(model: model.explanation,
@@ -156,31 +171,5 @@ struct LessonSentenceList: View {
         model.speaking.close()
         model.explanation.close()
         lookupSelection = nil
-    }
-}
-
-/// 跟读内容区直接观察子模型，让目标、录音和能力变化在这一小块视图中更新。
-/// 入口和现有面板放在一起，仍由 LessonModel.openSpeaking 协调课文音频与阅读进度。
-@MainActor
-private struct LessonSentenceSpeakingContent: View {
-    @ObservedObject var model: LessonSpeakingModel
-    let contentVersion: Int
-    let sentenceIndex: Int
-    let open: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Button(action: open) {
-                Label("开始本句跟读", systemImage: "mic")
-                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-            }
-            .disabled(model.capabilities?.transcriptionAvailable != true)
-            .accessibilityLabel("跟读第 \(sentenceIndex + 1) 句")
-            .accessibilityIdentifier("lesson.speaking.open.\(sentenceIndex)")
-            if let target = model.target,
-               target.sentenceIndex == sentenceIndex, target.contentVersion == contentVersion {
-                LessonSpeakingView(model: model, target: target)
-            }
-        }
     }
 }
