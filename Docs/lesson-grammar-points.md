@@ -10,6 +10,17 @@
 
 每篇课文持有独立模型，切课由现有 `lessonId` 重建页面，慢响应不会串课。列表与详情均继承 `LessonsService` 绑定的登录会话，换账号后旧入口不能借用新 token。盲听时遵守课文既有图文隐藏规则，不展示关联知识点提示。
 
+## ORDER 与 Web appendWord 复核
+
+对照本机 `/data/workspace/english-learning/frontend/src/views/GrammarView.vue` 的 `appendWord`、`resetOrder`、答案 `v-model` 和 `submit`：
+
+- 点选拼序一致：按点击的选项索引顺序，以一个普通空格拼接；同一索引不能重复点，相同文本的不同词块可以分别选择。
+- 显式清空一致：同时清空索引和答案，之后可以重新点选。
+- 发现并修复手工编辑后的差异：Web 保留已选索引，原 iOS 的 `updateAnswer` 会清空。现在手工编辑只更新答案，新增 `resetOrder` 专供清空按钮。例：先点 `I`，手工改为 `We`，再点 `go`，修改前 iOS 得到 `go`，修改后与 Web 一样得到 `I go`。再次点选会按已有索引重建文本，不把词块追加到手工文本后面。
+- 提交入口一致：词块拼接和手输都使用同一答案字典，经 `submit` 调用 `POST /api/v1/grammar-exercises/{id}/attempts`，请求体仅有 `{answer}`，保留版本与幂等头。答案原文含首尾空白时也原样提交，标准化与评分仍交给后端。
+
+这次只修复确认的编辑/清空差异，不改动拼序算法或评分链路。更新既有 ORDER XCTest，并新增“部分点选 → 手工编辑并提交 → 再点选并提交”的回归用例，同时检查手工删空保留索引、显式清空重置索引，以及手输和词块答案使用相同请求路径。
+
 ## 自动化覆盖与执行边界
 
 `Tests/LessonGrammarPointsTests.swift` 新增 7 个 XCTest，使用现有 `NetworkTestHarness`、真实 `LessonsService` 和 `APIClient`，覆盖：
