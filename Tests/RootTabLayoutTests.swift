@@ -1,0 +1,167 @@
+import SwiftUI
+import UIKit
+import XCTest
+@testable import EnglishLearning
+
+/// 用真实 SwiftUI 导航容器测量边界，避免只检查某个常量或源码字符串就宣称布局已修复。
+/// 测试不登录、不访问后端；键盘安全区用宿主 inset 模拟，真机键盘动画仍需人工验收。
+@MainActor
+final class RootTabLayoutTests: XCTestCase {
+    func testNavigationPageFooterStaysAboveTabBar() async throws {
+        let (window, _) = host(usesPageInset: false)
+        defer { window.isHidden = true }
+        try await waitForLayout(window) { footer, bar in
+            abs(footer.maxY - bar.minY) < 1
+        }
+        let footer = try frame("layout.footer", in: window)
+        let bar = try frame("layout.bar", in: window)
+        XCTAssertEqual(footer.height, 80, accuracy: 1)
+        XCTAssertLessThanOrEqual(footer.maxY, bar.minY + 1)
+        XCTAssertLessThanOrEqual(bar.maxY, window.bounds.maxY - window.safeAreaInsets.bottom + 1,
+                                 "底栏必须留在 Home 指示条安全区上方")
+    }
+
+    func testNotebookStylePageInsetStaysAboveTabBar() async throws {
+        // 自由练习保留页面内部的 safeAreaInset；它也必须遵守根布局分配给 TabView 的高度。
+        let (window, _) = host(usesPageInset: true)
+        defer { window.isHidden = true }
+        try await waitForLayout(window) { footer, bar in
+            abs(footer.maxY - bar.minY) < 1
+        }
+        XCTAssertLessThanOrEqual(try frame("layout.footer", in: window).maxY,
+                                 try frame("layout.bar", in: window).minY + 1)
+    }
+
+    func testKeyboardRemovesBarSpaceAndRestoresItAfterHiding() async throws {
+        let (window, controller) = host(usesPageInset: false)
+        defer { window.isHidden = true }
+        try await waitForLayout(window) { footer, bar in abs(footer.maxY - bar.minY) < 1 }
+        let originalFooter = try frame("layout.footer", in: window)
+        let screen = UIScreen.main.bounds
+
+        // 通知只控制底栏可见性；模拟的系统安全区负责缩短正文，验证两者没有重复补偿高度。
+        controller.additionalSafeAreaInsets.bottom = 300
+        NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
+            UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: screen.maxY - 300, width: screen.width, height: 300),
+            UIResponder.keyboardAnimationDurationUserInfoKey: 0
+        ])
+        try await waitUntil(window) {
+            self.find("layout.bar", in: window) == nil &&
+                abs(((try? self.frame("layout.footer", in: window).maxY) ?? 0)
+                    - controller.view.safeAreaLayoutGuide.layoutFrame.maxY) < 1
+        }
+        XCTAssertNil(find("layout.bar", in: window), "键盘上方不能再出现 TabBar")
+        XCTAssertEqual(try frame("layout.footer", in: window).maxY,
+                       controller.view.safeAreaLayoutGuide.layoutFrame.maxY, accuracy: 1,
+                       "底栏隐藏后不能留下空白占位，输入栏应贴住新的安全区下沿")
+
+        controller.additionalSafeAreaInsets.bottom = 0
+        NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+        try await waitForLayout(window) { footer, bar in
+            abs(footer.maxY - bar.minY) < 1 && abs(footer.maxY - originalFooter.maxY) < 1
+        }
+        XCTAssertEqual(try frame("layout.footer", in: window).maxY, originalFooter.maxY, accuracy: 1)
+    }
+
+    func testKeyboardVisibilityIgnoresOffscreenAndZeroHeightFrames() {
+        let screen = CGRect(x: 0, y: 0, width: 390, height: 844)
+        XCTAssertTrue(RootKeyboardVisibility.isVisible(
+            frame: CGRect(x: 0, y: 544, width: 390, height: 300), screen: screen))
+        XCTAssertFalse(RootKeyboardVisibility.isVisible(
+            frame: CGRect(x: 0, y: 844, width: 390, height: 300), screen: screen))
+        XCTAssertFalse(RootKeyboardVisibility.isVisible(
+            frame: CGRect(x: 0, y: 800, width: 390, height: 0), screen: screen))
+        XCTAssertFalse(RootKeyboardVisibility.isVisible(
+            frame: CGRect(x: 500, y: 544, width: 390, height: 300), screen: screen))
+    }
+
+    private func host(usesPageInset: Bool) -> (UIWindow, UIHostingController<LayoutFixture>) {
+        let controller = UIHostingController(rootView: LayoutFixture(usesPageInset: usesPageInset))
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        return (window, controller)
+    }
+
+    private func frame(_ identifier: String, in window: UIWindow) throws -> CGRect {
+        let view = try XCTUnwrap(find(identifier, in: window))
+        return view.convert(view.bounds, to: window)
+    }
+
+    private func find(_ identifier: String, in view: UIView) -> UIView? {
+        if view.accessibilityIdentifier == identifier { return view }
+        for child in view.subviews {
+            if let match = find(identifier, in: child) { return match }
+        }
+        return nil
+    }
+
+    private func waitForLayout(_ window: UIWindow, matches: (CGRect, CGRect) -> Bool) async throws {
+        try await waitUntil(window) {
+            guard let footerView = self.find("layout.footer", in: window),
+                  let barView = self.find("layout.bar", in: window) else { return false }
+            let footer = footerView.convert(footerView.bounds, to: window)
+            let bar = barView.convert(barView.bounds, to: window)
+            return footer.height > 0 && bar.height > 0 && matches(footer, bar)
+        }
+    }
+
+    private func waitUntil(_ window: UIWindow, matches: () -> Bool) async throws {
+        // 等待 SwiftUI 真正提交布局；只在条件尚未满足时让出主线程，不依赖固定的一次延时。
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            if matches() { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTFail("SwiftUI 布局未在时限内达到预期的边界关系")
+    }
+}
+
+private struct LayoutFixture: View {
+    let usesPageInset: Bool
+
+    var body: some View {
+        RootTabLayout {
+            TabView {
+                NavigationStack {
+                    Group {
+                        if usesPageInset {
+                            GeometryReader { _ in
+                                ScrollView { Color.clear.frame(height: 1_200) }
+                            }
+                            .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+                        } else {
+                            VStack(spacing: 0) {
+                                ScrollView { Color.clear.frame(height: 1_200) }
+                                footer
+                            }
+                        }
+                    }
+                    .navigationTitle("布局回归")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+                .tabItem { Label("测试", systemImage: "house") }
+                .toolbar(.hidden, for: .tabBar)
+            }
+        } bar: {
+            LayoutProbe(identifier: "layout.bar").frame(height: 62)
+        }
+    }
+
+    private var footer: some View {
+        LayoutProbe(identifier: "layout.footer").frame(height: 80)
+    }
+}
+
+/// 用透明 UIView 作为测量点，可以直接读取 UIKit 最终布局后的坐标，不干预业务视图。
+private struct LayoutProbe: UIViewRepresentable {
+    let identifier: String
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.accessibilityIdentifier = identifier
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) { }
+}

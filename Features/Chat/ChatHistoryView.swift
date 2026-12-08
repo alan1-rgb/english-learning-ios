@@ -72,8 +72,8 @@ struct ChatHistoryView: View {
     }
 
     var body: some View {
-        // 根视图的 safeAreaInset 已为胶囊 TabBar 留位；输入栏改为普通底部视图，
-        // 不再与根层嵌套插入同一底部安全区。VStack 按输入栏实际高度缩短历史滚动区，
+        // 根层通过 VStack 为胶囊 TabBar 实际留位，软件键盘出现时隐藏底栏并释放占位。
+        // 本页的 VStack 按输入栏实际高度缩短历史滚动区，
         // 配合消息列表原有的 padding，让最后一条消息也能完整滚到输入栏上方。
         // 不忽略键盘安全区、不写死底部高度：键盘弹出或输入框增高时由 SwiftUI 重新布局。
         VStack(spacing: 0) {
