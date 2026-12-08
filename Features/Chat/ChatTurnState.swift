@@ -22,6 +22,9 @@ struct ChatTurnState: Identifiable {
     var recording: ChatRecordingFile?
     var localAudioID: String?
     var transcription: ChatTranscription?
+    // 语言与重发附件在点击发送时固定，后续编辑草稿或切换偏好不能改动失败请求。
+    var replyLanguage: ChatReplyLanguage = .english
+    var resendDraft: ChatResendDraft?
     // 上传成功的有序引用永久属于原请求；JPEG 仅用于本地预览，正式完成后可以释放。
     var localImages: [ChatImage] = []
     var localImageData: [String: Data] = [:]
@@ -30,8 +33,19 @@ struct ChatTurnState: Identifiable {
         self.init(text: text, key: key)
         localImages = attachments.compactMap(\.reference)
         for attachment in attachments {
-            if let image = attachment.reference { localImageData[image.id] = attachment.payload.data }
+            if let image = attachment.reference, !attachment.payload.data.isEmpty {
+                localImageData[image.id] = attachment.payload.data
+            }
         }
+    }
+
+    /// 重发使用新的输入文字和图片草稿，但音频引用及其点评仍来自原录音。
+    init(text: String, key: UUID, attachments: [ChatImageAttachment], resendDraft: ChatResendDraft?,
+         replyLanguage: ChatReplyLanguage) {
+        self.init(text: text, key: key, attachments: attachments)
+        self.resendDraft = resendDraft
+        self.replyLanguage = replyLanguage
+        localAudioID = resendDraft?.audioID
     }
 
     init(text: String, key: UUID, recording: ChatRecordingFile, transcription: ChatTranscription) {
@@ -72,8 +86,11 @@ struct ChatTurnState: Identifiable {
     }
     var suggestions: ChatSuggestions {
         ChatSuggestions(language: suggestion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? suggestion : nil,
-                        pronunciation: serverTurn == nil ? transcription?.pronunciationFeedback : serverTurn?.suggestions.pronunciation,
-                        issues: serverTurn?.pronunciationIssues ?? transcription?.pronunciationIssues ?? [])
+                        pronunciation: serverTurn == nil
+                            ? (resendDraft?.pronunciationFeedback ?? transcription?.pronunciationFeedback)
+                            : serverTurn?.suggestions.pronunciation,
+                        issues: serverTurn?.pronunciationIssues ?? resendDraft?.pronunciationIssues
+                            ?? transcription?.pronunciationIssues ?? [])
     }
 
     /// GET 和 completed 事件都是正式快照；用服务端全文替换 delta，不能再把全文追加一遍。

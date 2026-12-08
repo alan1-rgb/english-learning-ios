@@ -14,6 +14,12 @@ struct ChatService {
         try await client.send(path: Self.path)
     }
 
+    /// DELETE 成功可以没有响应正文；网络层确认成功后，列表模型才移除对应行。
+    func deleteConversation(id: String) async throws {
+        try Self.validateID(id)
+        try await client.sendIgnoringResponse(path: "\(Self.path)/\(id)", method: .delete)
+    }
+
     func scenarios() async throws -> [ChatScenario] {
         try await client.send(path: "\(Self.path)/scenarios")
     }
@@ -60,7 +66,8 @@ struct ChatService {
 
     /// 幂等请求必须保留原正文，不能在重试时 trim 或重新读取输入框里的新文字。
     func sendTurn(conversationID: String, text: String, key: UUID, audioID: String? = nil,
-                  imageIDs: [String] = [], clientID: UUID? = nil) throws -> AsyncStream<Result<SSEEvent, APIError>> {
+                  imageIDs: [String] = [], clientID: UUID? = nil,
+                  replyLanguage: ChatReplyLanguage = .english) throws -> AsyncStream<Result<SSEEvent, APIError>> {
         try Self.validateID(conversationID)
         // 图片引用必须是规范的小写 UUID，且顺序参与服务端幂等比较；不能自动排序或去重。
         guard imageIDs.count <= 5, Set(imageIDs).count == imageIDs.count,
@@ -78,11 +85,13 @@ struct ChatService {
             let text: String
             let imageIds: [String]
             let audioId: String?
-            let replyLanguage = "english"
+            // 只编码调用方已经冻结的语言，重试时不能重新读取本机偏好。
+            let replyLanguage: String
         }
         return client.sseClient.stream(
             path: "\(Self.path)/\(conversationID)/turns/stream", method: .post,
-            body: try JSONEncoder().encode(Send(text: text, imageIds: imageIDs, audioId: audioID)),
+            body: try JSONEncoder().encode(Send(text: text, imageIds: imageIDs, audioId: audioID,
+                                               replyLanguage: replyLanguage.rawValue)),
             idempotencyKey: key, conversationClientID: clientID
         )
     }
