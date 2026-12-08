@@ -36,6 +36,9 @@ final class LessonModel: ObservableObject {
     private var playWhenAudioReady = false
     private var readingObservation: AnyCancellable?
     private var speakingObservation: AnyCancellable?
+    // 重新激活可与上一次正文 GET 交错；保存任务及代次，等旧读取收尾后再开始新读取。
+    private var loadTask: Task<Void, Never>?
+    private var activationGeneration = UUID()
 
     init(lessonId: String, service: LessonsService, reading: TTSReadingModel? = nil) {
         self.lessonId = lessonId
@@ -58,12 +61,6 @@ final class LessonModel: ObservableObject {
         }
         // 录音、录音回放、原音频和 TTS 共用系统音频会话，开始前必须停止其他声音来源。
         speakingObservation = speaking.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
-        speaking.onWillUseAudio = { [weak self] in
-            self?.playWhenAudioReady = false
-            self?.reading.stop()
-            self?.examples.reading.stop()
-            self?.audio.pause()
-        }
         self.reading.onSentenceChange = { [weak self] index in
             guard let self = self, self.isActive, !self.audio.isPlaying else { return }
             self.highlightedSentenceIndex = index
@@ -75,8 +72,21 @@ final class LessonModel: ObservableObject {
     }
 
     func activate(autoNext: Bool = true) async {
+        guard !isActive else { return }
+        service.activateReader(self)
         isActive = true
-        if lesson == nil { await load() }
+        // 跟读草稿跨页面共享，但音频回调必须属于当前活动页面，不能由构造顺序决定。
+        speaking.onWillUseAudio = { [weak self] in
+            self?.playWhenAudioReady = false
+            self?.reading.stop()
+            self?.examples.reading.stop()
+            self?.audio.pause()
+        }
+        // 另一入口可能刚保存进度或获取了新版正文；重入先清掉旧快照并重新读取。
+        // 网络失败时不允许旧页面继续回写旧进度，也不以旧快照覆盖本机历史。
+        lesson = nil
+        media = nil
+        await load()
         if let lesson = lesson, isActive {
             // 恢复时同时参考服务端保存的句子索引，区分“上一句已读完”和“下一句刚开始”。
             // 关闭自动下一句且位置仍在该句闭区间内时，重新安装句末边界后再准备播放器。
@@ -95,21 +105,38 @@ final class LessonModel: ObservableObject {
     }
 
     func load() async {
-        guard !isLoading, !isSavingCompletion else { return }
+        let generation = activationGeneration
+        if let pending = loadTask {
+            await pending.value
+            // 同一次激活的重复触发共用结果；只有旧代次被取消、正文仍为空才继续读取。
+            if lesson != nil { return }
+        }
+        guard isActive, generation == activationGeneration else { return }
+        let task = Task { await self.performLoad(generation: generation) }
+        loadTask = task
+        await task.value
+    }
+
+    private func performLoad(generation: UUID) async {
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            loadTask = nil
+        }
         do {
             // 返回目录后立刻重进，先等上一次退出保存，再读取服务器的恢复位置。
             await saver.flush()
             try Task.checkCancellation()
             let lesson = try await service.lesson(id: lessonId)
             try Task.checkCancellation()
-            guard isActive else { return }
+            guard isActive, generation == activationGeneration else { return }
             // 刷新正文时丢弃旧版本的例句目标和请求，不让历史句子结果附到新正文上。
             examples.close()
             explanation.close()
             self.lesson = lesson
+            // 正文成功打开后立即写历史；失败或离页的请求不会制造虚假的浏览记录。
+            service.recordOpened(lesson)
             saver.prepare(contentVersion: lesson.version)
             let progress = lesson.restoredProgress
             currentSentenceIndex = progress.sentenceIndex
@@ -120,6 +147,7 @@ final class LessonModel: ObservableObject {
         } catch is CancellationError {
             // 离开页面不弹错误；保留为空，下次进入重新获取。
         } catch {
+            guard isActive, generation == activationGeneration else { return }
             errorMessage = "课文加载失败，请重试。"
         }
     }
@@ -266,6 +294,8 @@ final class LessonModel: ObservableObject {
         // 先采样暂停时的精确位置，再关闭回调接收，避免退出仅保存上一次 250ms tick 的旧值。
         audio.pause()
         isActive = false
+        activationGeneration = UUID()
+        loadTask?.cancel()
         reading.deactivate()
         examples.deactivate()
         explanation.close()
@@ -282,6 +312,8 @@ final class LessonModel: ObservableObject {
 
     /// 场景暂时失活只暂停和保存；不销毁文件，也不在重新前台时自动播放。
     func suspend(preservingPermissionRequest: Bool = false) {
+        // 离屏页面也可能收到场景通知；此时不能操作当前入口共用的跟读模型或保存旧进度。
+        guard isActive else { return }
         // 麦克风系统弹窗本身也会使场景 inactive；只在该瞬间保留权限请求。
         // 真正进入 background 或离页时仍无条件失效，防止用户回来后意外自动录音。
         if !preservingPermissionRequest || !speaking.isRequestingPermission { speaking.suspend() }

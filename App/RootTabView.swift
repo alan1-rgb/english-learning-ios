@@ -4,8 +4,11 @@ import SwiftUI
 @MainActor
 struct RootTabView: View {
     @State private var selection: AppTab = .home
+    // “查看全部”必须回到课程列表，即使课文 Tab 之前停留在某篇正文中。
+    @State private var coursesNavigationID = UUID()
     @StateObject private var today: TodayModel
     @StateObject private var study: StudyModel
+    @ObservedObject private var history: LessonHistoryStore
     // 课程和学习共用同一个 APIClient；LessonsService 将延迟保存绑定到本次登录。
     @State private var lessonsService: LessonsService
     // 聊天服务同样属于本次登录；旧页面不能在换账号后借用新凭据读取历史。
@@ -14,10 +17,13 @@ struct RootTabView: View {
     @State private var dictionaryService: DictionaryService
 
     /// 根 Tab 持有本次登录的业务模型；退出登录后整棵视图移除，下一次登录创建全新队列。
-    init(service: StudyService) {
+    init(service: StudyService, history: LessonHistoryStore? = nil) {
+        // 生产环境由 AuthSession 注入；空历史仅供未登录预览使用。
+        let history = history ?? LessonHistoryStore()
+        self.history = history
         _today = StateObject(wrappedValue: TodayModel(service: service))
         _study = StateObject(wrappedValue: StudyModel(service: service))
-        _lessonsService = State(initialValue: LessonsService(client: service.client))
+        _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
         _chatService = State(initialValue: ChatService(client: service.client))
         _dictionaryService = State(initialValue: DictionaryService(client: service.client))
     }
@@ -47,13 +53,19 @@ struct RootTabView: View {
     private func page(for tab: AppTab) -> some View {
         switch tab {
         case .home:
-            HomeView(model: today) { scope in
+            HomeView(model: today, service: lessonsService, history: history,
+                     showAllCourses: {
+                         coursesNavigationID = UUID()
+                         selection = .lessons
+                     }) { scope in
                 // 同范围保留当前进度；待确认提交禁止切换范围，但仍可返回该卡重试。
                 study.open(scope: scope)
                 selection = .study
             }
         case .study: StudyView(model: study)
-        case .lessons: LessonsView(service: lessonsService)
+        case .lessons:
+            LessonsView(service: lessonsService, history: history)
+                .id(coursesNavigationID)
         case .chat: ChatView(service: chatService)
         case .dictionary: DictionaryView(service: dictionaryService)
         }

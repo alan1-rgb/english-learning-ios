@@ -6,12 +6,25 @@ struct LessonsService {
     private let client: APIClient
     private let progressStore: LessonProgressStore
     private let speakingStore: LessonSpeakingStore
+    private let readerSession: LessonReaderSession
+
+    private let history: LessonHistoryStore?
+    private let historyGeneration: UUID?
 
     @MainActor
-    init(client: APIClient) {
+    init(client: APIClient, history: LessonHistoryStore? = nil) {
+        self.history = history
+        historyGeneration = history?.generation
         self.client = client.scopedToCurrentSession()
         progressStore = LessonProgressStore()
         speakingStore = LessonSpeakingStore()
+        readerSession = LessonReaderSession()
+    }
+
+    /// 多个导航入口可以保留页面，但同一时刻只允许一个阅读模型播放和提交进度。
+    @MainActor
+    func activateReader(_ model: LessonModel) {
+        readerSession.activate(model)
     }
 
     /// 同一登录里的页面实例共享每篇课文的保存队列，防止退出页的慢请求覆盖重新进入后的新进度。
@@ -49,6 +62,13 @@ struct LessonsService {
     @MainActor
     func speakingModel(lessonId: String) -> LessonSpeakingModel {
         speakingStore.model(lessonId: lessonId, service: speakingService)
+    }
+
+    /// 只消费正文 GET 已返回的快照；此方法没有网络请求，也不会调用进度保存接口。
+    @MainActor
+    func recordOpened(_ lesson: LessonDetail) {
+        guard let historyGeneration = historyGeneration else { return }
+        history?.record(lesson, generation: historyGeneration)
     }
 
     func courses(afterId: String?) async throws -> ContentPage<LessonCourse> {
