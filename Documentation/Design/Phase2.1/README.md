@@ -25,6 +25,10 @@
 - `git diff --check`：通过。
 - 新增 7 个 XCTest：目录跨页相邻导航与重叠去重、首尾边界、异常游标、失败重试与课程隔离；暂停时调整倍速不自动开播、非法倍速拒绝、重试保留偏好及听写播放器默认隔离。另用本地生成的静音 CAF 驱动真实 AVPlayer，检查文件结束循环、主动暂停后不重启、开启循环偏好时听写仍在单句终点停止。这些测试已加入 scheme，执行结果以 macOS CI 为准。
 
+## CI 编译阻塞修复
+
+首轮 CI `48015412588` 在 XCTest 启动前失败：基线已有的 `Core/DesignSystem/FeedbackComponentsPreview.swift` 试图通过 `.environment` 写入只读的 `accessibilityReduceMotion`，编译器在外层 `Group` 报 `generic parameter 'R' could not be inferred`。已移除该无效预览覆盖；减弱动态效果改为通过 Simulator 系统设置验证。此修复仅涉及 DEBUG 预览，不改变业务页面或运行时动画判断。首轮没有执行 XCTest，不能计为测试通过。
+
 ## 真实运行验收限制
 
 当前机器是 Linux，没有 Xcode、iOS Simulator 或已确认可用的远端 Mac；本机未执行 XCTest，也未取得原生 App 截图。现有 macOS workflow 含真实 XCTest 和结果包上传，但不含课文登录截图流程。
