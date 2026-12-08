@@ -2,7 +2,36 @@ import SwiftUI
 
 @MainActor
 struct LessonView: View {
+    @StateObject private var navigation: LessonNavigationModel
+    let courseTitle: String
+    private let service: LessonsService
+
+    init(lessonId: String, courseId: String, courseTitle: String, service: LessonsService) {
+        self.courseTitle = courseTitle
+        self.service = service
+        _navigation = StateObject(wrappedValue: LessonNavigationModel(
+            lessonId: lessonId, courseId: courseId, service: service
+        ))
+    }
+
+    var body: some View {
+        // 用课文 ID 重建内页，让播放器、跟读目标和滚动位置各自归属当前课文。
+        // 外层仍是目录打开的同一个导航层，连续切课不会堆出很多返回页面。
+        LessonPage(lessonId: navigation.lessonId, courseTitle: courseTitle,
+                   service: service, navigation: navigation)
+            .id(navigation.lessonId)
+            // 与课程目录一样允许读取跨短暂切 Tab 完成，避免取消旧请求与重入互相卡住。
+            .onAppear { Task { await navigation.load() } }
+    }
+}
+
+@MainActor
+private struct LessonPage: View {
     @StateObject private var model: LessonModel
+    @ObservedObject var navigation: LessonNavigationModel
+    // 听写模型由课文页持有，返回正文再进入时保留待确认提交和原幂等键。
+    @State private var sentenceDictation: DictationModel?
+    @State private var showsSentenceDictation = false
     @EnvironmentObject private var session: AuthSession
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -10,9 +39,10 @@ struct LessonView: View {
     // 将已有的会话服务传给听写入口，避免额外创建未绑定登录会话的客户端。
     private let service: LessonsService
 
-    init(lessonId: String, courseTitle: String, service: LessonsService) {
+    init(lessonId: String, courseTitle: String, service: LessonsService, navigation: LessonNavigationModel) {
         self.courseTitle = courseTitle
         self.service = service
+        self.navigation = navigation
         _model = StateObject(wrappedValue: LessonModel(lessonId: lessonId, service: service))
     }
 
@@ -32,6 +62,12 @@ struct LessonView: View {
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle("课文")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showsSentenceDictation) {
+            if let dictation = sentenceDictation {
+                DictationView(model: dictation, service: service)
+                    .task { await dictation.loadSummary() }
+            }
+        }
         // 读取可跨短暂的 Tab 切换完成；模型的 isActive 决定是否落地，避免取消/重入之间丢掉加载。
         .onAppear { Task { await model.activate() } }
         // 能力查询与课文加载互不阻塞；离页时 SwiftUI 取消此请求，不影响阅读进度保存。
@@ -83,16 +119,7 @@ struct LessonView: View {
                                     onWillOpen: { model.suspend() }, onWillRead: { model.suspend() }
                                 )
                                 .accessibilityIdentifier("lesson.examples.open.\(index)")
-                                // 跟读按钮独立于正文播放按钮，避免嵌套 Button 导致录音时误播原音。
-                                Button {
-                                    model.openSpeaking(index)
-                                } label: {
-                                    Label("跟读", systemImage: "mic")
-                                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                                }
-                                .disabled(model.speaking.capabilities?.transcriptionAvailable != true)
-                                .accessibilityLabel("跟读第 \(index + 1) 句")
-                                .accessibilityIdentifier("lesson.speaking.open.\(index)")
+                                sentenceActions(lesson: lesson, index: index)
                                 if let target = model.speaking.target,
                                    target.sentenceIndex == index, target.contentVersion == lesson.version {
                                     LessonSpeakingView(model: model.speaking, target: target)
@@ -163,46 +190,99 @@ struct LessonView: View {
         }
     }
 
-    @ViewBuilder
-    private var audioArea: some View {
-        if model.media != nil {
-            LessonPlayerControls(audio: model.audio, seek: model.seek, retry: model.retryAudio)
-        }
-        if model.media == nil, model.lesson != nil, !model.isLoadingAudio, model.audioErrorMessage == nil {
-            VStack(spacing: Tokens.Spacing.xs) {
-                HStack {
-                    Button {
-                        if model.reading.isReading { model.reading.stop() }
-                        else { model.readAll(lookAhead: session.readingPreferences.lookAhead) }
-                    } label: {
-                        Label(model.reading.isReading ? "停止朗读" : "整篇朗读",
-                              systemImage: model.reading.isReading ? "stop.fill" : "speaker.wave.2")
+    private func sentenceActions(lesson: LessonDetail, index: Int) -> some View {
+        // 操作独立于正文 Button；较窄屏幕或大字体可横向滚动，不压缩 44pt 触摸区域。
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Tokens.Spacing.md) {
+                Button {
+                    model.selectSentence(index, lookAhead: session.readingPreferences.lookAhead)
+                } label: {
+                    Label("听原句", systemImage: "speaker.wave.2")
+                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                }
+                .accessibilityLabel("听第 \(index + 1) 句原句")
+                .accessibilityIdentifier("lesson.listen.\(index)")
+                Button {
+                    // 同一版本复用模型；若有待确认提交，selectSentence 会遵守 canSelect，
+                    // 先回到那道待重试的题目，不为另一句生成新的提交编号。
+                    if sentenceDictation?.lesson.version != lesson.version {
+                        sentenceDictation = DictationModel(lesson: lesson, service: service.dictationService)
                     }
-                    .disabled(!model.reading.configured || model.lesson?.sentences.isEmpty == true)
-                    .accessibilityIdentifier("lesson.readAll")
-                    if model.reading.isChecking { ProgressView("检查朗读服务…") }
+                    sentenceDictation?.selectSentence(index)
+                    model.suspend()
+                    showsSentenceDictation = true
+                } label: {
+                    Label("听写", systemImage: "headphones")
+                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 }
-                if let notice = model.reading.notice {
-                    Text(notice).foregroundStyle(Tokens.Colors.textSecondary)
-                    Button("重试朗读服务") { Task { await model.reading.refreshCapability() } }
-                        .disabled(model.reading.isChecking)
+                .disabled(index >= 200 || !(1...100).contains(lesson.version))
+                .accessibilityLabel("听写第 \(index + 1) 句")
+                .accessibilityIdentifier("lesson.dictation.open.\(index)")
+                Button { model.openSpeaking(index) } label: {
+                    Label("跟读", systemImage: "mic")
+                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 }
-                Text(model.reading.configured ? "点按句子可单句朗读。" : "朗读不可用时仍可点按句子记录阅读位置。")
-                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textSecondary)
+                .disabled(model.speaking.capabilities?.transcriptionAvailable != true)
+                .accessibilityLabel("跟读第 \(index + 1) 句")
+                .accessibilityIdentifier("lesson.speaking.open.\(index)")
             }
-            .padding(.vertical, Tokens.Spacing.xs)
         }
-        if model.isLoadingAudio {
-            ProgressView("正在读取音频…").padding(.vertical, Tokens.Spacing.xs)
-        }
-        if let message = model.audioErrorMessage {
-            VStack(spacing: Tokens.Spacing.xs) {
+    }
+
+    private var audioArea: some View {
+        // 常驻容器不依赖 media：查询中、失败、无媒体时都有可见内容，且仍占据 VStack 的底部。
+        // Player 的高度/圆角未实测，使用已有间距和圆角令牌，让内容与 Dynamic Type 决定高度。
+        VStack(spacing: Tokens.Spacing.xs) {
+            if model.media != nil {
+                LessonPlayerControls(audio: model.audio, seek: model.seek, retry: model.retryAudio)
+            } else if model.isLoading || model.isLoadingAudio {
+                ProgressView("正在读取音频…")
+            } else if model.audioErrorMessage == nil, model.lesson != nil {
+                missingAudio
+            } else if model.lesson == nil {
+                Text("课文加载后可播放音频或整篇朗读。")
+            }
+            if model.media != nil, model.isLoadingAudio { ProgressView("正在读取音频…") }
+            if let message = model.audioErrorMessage {
                 Text(message)
                 Button("重试加载音频") { model.retryAudio() }
+                    .disabled(model.isLoadingAudio)
             }
-            .padding(.vertical, Tokens.Spacing.xs)
+            LessonTransportControls(model: model, navigation: navigation,
+                                    lookAhead: session.readingPreferences.lookAhead)
         }
+        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+        .tracking(Tokens.Typography.bodyTextSmall.letterSpacing)
+        .padding(.vertical, Tokens.Spacing.xs)
+        .accessibilityIdentifier("lesson.player")
+    }
+
+    private var missingAudio: some View {
+        VStack(spacing: Tokens.Spacing.xs) {
+            Text("暂无音频，可整篇朗读")
+                .accessibilityIdentifier("lesson.player.noAudio")
+            Button {
+                if model.reading.isReading { model.reading.stop() }
+                else { model.readAll(lookAhead: session.readingPreferences.lookAhead) }
+            } label: {
+                Label(model.reading.isReading ? "停止朗读" : "整篇朗读",
+                      systemImage: model.reading.isReading ? "stop.fill" : "speaker.wave.2")
+            }
+            .buttonStyle(.appSecondary)
+            .disabled(!model.reading.isReading && (!model.reading.configured || model.lesson?.sentences.isEmpty == true))
+            .accessibilityIdentifier("lesson.readAll")
+            // 定案 C：这里只提示用户去 Web，iOS 不提供文件选择器或上传请求。
+            Text("如需原音频，请前往 Web 端上传本课音频。")
+                .accessibilityIdentifier("lesson.player.webUploadHint")
+            if model.reading.isChecking { ProgressView("检查朗读服务…") }
+            if let notice = model.reading.notice {
+                Text(notice)
+                Button("重试朗读服务") { Task { await model.reading.refreshCapability() } }
+                    .disabled(model.reading.isChecking)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .speakerCard()
     }
 }
 
@@ -220,10 +300,15 @@ private struct LessonPlayerControls: View {
             HStack(spacing: Tokens.Spacing.md) {
                 Button { audio.togglePlayback() } label: {
                     Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
-                        .frame(width: 44, height: 44)
+                        .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: Tokens.Radius.button)
+                                .strokeBorder(Tokens.Colors.onPrimary, lineWidth: 1)
+                        }
                 }
                 .disabled(!audio.isReady)
                 .accessibilityLabel(audio.isPlaying ? "暂停" : "播放")
+                .accessibilityIdentifier("lesson.player.playPause")
                 Slider(
                     value: Binding(
                         get: { isDragging ? draftPosition : Double(audio.positionMs) },
@@ -246,6 +331,8 @@ private struct LessonPlayerControls: View {
                 )
                 .disabled(!audio.isReady)
                 .accessibilityLabel("播放进度")
+                .accessibilityValue("\(LessonTimeline.timeText(milliseconds: audio.positionMs))，共 \(LessonTimeline.timeText(milliseconds: audio.durationMs))")
+                .accessibilityIdentifier("lesson.player.progress")
             }
             HStack {
                 Text(LessonTimeline.timeText(milliseconds: isDragging ? Int(draftPosition) : audio.positionMs))
@@ -253,12 +340,18 @@ private struct LessonPlayerControls: View {
                 Text(LessonTimeline.timeText(milliseconds: audio.durationMs))
             }
             .monospacedDigit()
-            .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+            .designFont(Tokens.Typography.labelSmall.size, relativeTo: .caption)
+            .tracking(Tokens.Typography.labelSmall.letterSpacing)
             if let message = audio.errorMessage {
                 Text(message)
                 Button("重试加载音频", action: retry)
             }
         }
-        .padding(.vertical, Tokens.Spacing.xs)
+        // Speaker Audio Message 的蓝底、白色控件和带描边播放键；精确尺寸沿用现有令牌。
+        .buttonStyle(.plain)
+        .foregroundStyle(Tokens.Colors.onPrimary)
+        .tint(Tokens.Colors.onPrimary)
+        .padding(Tokens.Spacing.sm)
+        .background(Tokens.Colors.primary, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
     }
 }
