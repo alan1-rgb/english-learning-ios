@@ -164,6 +164,9 @@ private struct LessonReaderContent: View {
     /// 整块图文只在非盲听时构建，既减少视图嵌套，也保证辅助功能树不残留隐藏原句。
     @ViewBuilder
     private func visibleLesson(_ lesson: LessonDetail) -> some View {
+        // 关联列表独立请求，不参与正文或音频的加载；无关联时不构建标题和详情入口。
+        // 放在非盲听内容中，避免通过语法标题提前提示本课的语言知识点。
+        LessonGrammarPointsView(lessonId: lesson.id, service: service)
         // 使用已加载的正文和版本进入听写；版本改变时重建状态，不能沿用旧版题目。
         DictationEntryView(lesson: lesson, service: service)
             .id("\(lesson.id)-\(lesson.version)")

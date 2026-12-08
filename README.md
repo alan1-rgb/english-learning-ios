@@ -193,7 +193,8 @@ https://github.com/alan1-rgb/english-learning-ios/releases/download/v0.1.0/icon.
 - **提交和幂等**：`POST /api/v1/grammar-exercises/{id}/attempts` 仅发送 `{answer}`，每次新作答生成 UUID `Idempotency-Key`，并传当前题目的 `X-Exercise-Version`。开始请求前锁定输入和提交，成功后展示服务端 `correct`、`firstAttempt`、参考答案和解析，合并该题历史并重新读取个人汇总。网络、取消或响应解码失败会保留原键、原答案和原版本，用「确认上次提交」重放，避免结果不确定时重复计分；400/404 解除待确认状态。
 - **版本冲突**：409 显示「题目已更新」并重新 GET 详情，清除旧草稿和旧回执。刷新失败仍锁住提交，须重试加载成功后才能答新题，不会自动把旧答案提交到新版。
 - **历史与统计口径**：每题历史按实际时间倒序、同时间按十进制 ID 倒序，按记录 ID 去重并最多保留 20 条；每条显示作答时间、题目版本、首答或重试、正误、原答案、当时参考答案和解析。首答归属以服务端为准，旧版记录不占新版首答；个人汇总包含所有版本，重试不改写首答成绩，也不影响 FSRS。历史中的参考答案仅来自本人已有的作答记录。
-- **范围与会话**：服务绑定进入页面时的登录会话，旧页面不能使用新账号 token。新增源码放在 `Features/Grammar`，测试放在 `Tests/Grammar*.swift`；不新增第三方 iOS 库，不修改 RootTabView、project.yml 或 workflow，不增加 Tab，不接课文语法点入口。Core 仅扩展 `APIClient` 的 JSON 请求附加头透传，默认空字典使现有请求保持原样。
+- **课文关联语法（Phase 3.6）**：课文的非盲听内容区独立读取 `GET /api/v1/lessons/{lessonId}/grammar-points`，有关联时显示标题、类别和语法点卡片，点击进入现有 `GrammarDetailView`；无关联不显示标题或详情入口。查询失败提供重试，返回课文重新读取关联。卡片与语法目录共用 `GrammarPointLink` 和 Speaker 令牌，只读关联关系，不提供增删关联功能。详见 [Phase 3.6 验收说明](Docs/lesson-grammar-points.md)。
+- **范围与会话**：服务绑定进入页面时的登录会话，旧页面不能使用新账号 token。语法源码放在 `Features/Grammar`，课文入口放在 `Features/Lessons`，测试由现有 `Tests` 目录规则收录；不新增第三方 iOS 库，不修改 RootTabView、project.yml 或 workflow，不增加 Tab。Core 仅扩展 `APIClient` 的 JSON 请求附加头透传，默认空字典使现有请求保持原样。
 
 只读对照范围为后端 `grammar/` 与 Web `GrammarView.vue`；沿用 Web 的答案格式、版本首答、整数百分比和待确认提交规则。新增 XCTest 使用现有 `NetworkTestHarness` / `MockURLProtocol` 与真实 APIClient，覆盖 DTO、请求体和头、分组与汇总、空态与失败、提交与防重、409 恢复、原键重试、历史排序及跨版本数据；不调用真实后端。源码与测试均由现有 XcodeGen 目录规则自动纳入。
 
