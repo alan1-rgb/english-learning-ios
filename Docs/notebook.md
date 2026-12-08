@@ -54,6 +54,8 @@
 
 Linux 静态校验：`python3 Scripts/validate_scaffold.py .`（需要 PyYAML）、Swift tree-sitter 语法解析、`git diff --check`。完整 iOS 编译与 XCTest 必须在 macOS + Xcode 执行；可在当前功能分支手动运行现有 `ios-ipa.yml`，其运行全量 XCTest 并保留 `.xcresult` 和计数摘要。最终结果以 PR 所链接的实际 Actions 运行记录为准。
 
+全量验证中另修复基线的课文播放测试夹具：复用已有 `7858388`／`dd250dd` 的单文件测试修复，使用系统可识别的 WAV MIME、核验下载后可播放，并等待异步进度保存结束后释放网络会话。课文生产代码保持不变，不跳过播放断言。
+
 ## 真机验收步骤（待人工执行）
 
 以下是待执行步骤，不代表已经完成真机验证：
