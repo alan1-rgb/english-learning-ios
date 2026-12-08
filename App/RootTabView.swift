@@ -13,8 +13,8 @@ struct RootTabView: View {
     @State private var lessonsService: LessonsService
     // 聊天服务同样属于本次登录；旧页面不能在换账号后借用新凭据读取历史。
     @State private var chatService: ChatService
-    // 词典服务保留当前登录代次，切账号后旧查词和发音不能使用新账号凭据。
-    @State private var dictionaryService: DictionaryService
+    // 首页和“我的”共享本次登录的客户端；路由延迟创建服务时，也不能借用新账号凭据。
+    @State private var navigationClient: APIClient
 
     /// 根 Tab 持有本次登录的业务模型；退出登录后整棵视图移除，下一次登录创建全新队列。
     init(service: StudyService, history: LessonHistoryStore? = nil) {
@@ -25,7 +25,7 @@ struct RootTabView: View {
         _study = StateObject(wrappedValue: StudyModel(service: service))
         _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
         _chatService = State(initialValue: ChatService(client: service.client))
-        _dictionaryService = State(initialValue: DictionaryService(client: service.client))
+        _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
     }
 
     var body: some View {
@@ -57,7 +57,7 @@ struct RootTabView: View {
             HomeView(model: today, service: lessonsService, history: history,
                      hubs: LearningHubDependencies(today: today, study: study, lessons: lessonsService,
                                                    history: history, chat: chatService, dictionary: dictionaryService),
-                     showAllCourses: {
+                     navigationClient: navigationClient, showAllCourses: {
                          coursesNavigationID = UUID()
                          selection = .lessons
                      }) { scope in
@@ -70,7 +70,7 @@ struct RootTabView: View {
             LessonsView(service: lessonsService, history: history)
                 .id(coursesNavigationID)
         case .chat: ChatView(service: chatService)
-        case .dictionary: DictionaryView(service: dictionaryService)
+        case .me: MeView(client: navigationClient)
         }
     }
 }

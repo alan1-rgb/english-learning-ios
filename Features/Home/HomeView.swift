@@ -9,16 +9,19 @@ struct HomeView: View {
     let service: LessonsService
     // hub 只聚合现有页面；依赖从根 Tab 传入，以便共用账号、今日摘要和正在学习的队列。
     let hubs: LearningHubDependencies
+    // 使用根视图传入的会话客户端打开词典，查词与课程服务保持同一个登录账号。
+    let navigationClient: APIClient
     let showAllCourses: () -> Void
     let startStudy: (StudyModel.Scope) -> Void
 
     init(model: TodayModel, service: LessonsService, history: LessonHistoryStore,
-         hubs: LearningHubDependencies,
+         hubs: LearningHubDependencies, navigationClient: APIClient,
          showAllCourses: @escaping () -> Void, startStudy: @escaping (StudyModel.Scope) -> Void) {
         self.model = model
         self.service = service
         self.history = history
         self.hubs = hubs
+        self.navigationClient = navigationClient
         self.showAllCourses = showAllCourses
         self.startStudy = startStudy
         _courses = StateObject(wrappedValue: CursorListModel(
@@ -30,6 +33,7 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
+                    dictionaryEntry
                     // 首页现有导航栈承担 hub 的进入和返回，不改学习 Tab 内部，也不新增底部 Tab。
                     // 入口始终显示：今日计划或课程接口失败时，用户仍能进入其他学习工具。
                     ForEach(LearningHub.allCases) { hub in
@@ -119,6 +123,9 @@ struct HomeView: View {
             }
             .background(Tokens.Colors.background)
             .navigationTitle("今日")
+            .navigationDestination(for: AppRoute.self) { route in
+                AppDestinationView(route: route, client: navigationClient)
+            }
             .refreshable {
                 await model.refresh()
                 await courses.refresh()
@@ -138,6 +145,26 @@ struct HomeView: View {
                 }
             }
         }
+    }
+
+    private var dictionaryEntry: some View {
+        let entry = AppNavigationEntry.homeDictionary
+        // 这是外观类似查词框的导航入口；点击后才在现有词典页输入，避免维护两份搜索状态。
+        // 复用 Speaker 输入框的留白、边框和圆角，VoiceOver 则明确告知它会打开词典。
+        return NavigationLink(value: entry.route) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                Image(systemName: entry.symbol)
+                Text("输入英文单词，查看释义和发音")
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .speakerInputStyle(label: entry.title)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查词")
+        .accessibilityHint("打开词典，可查词或按标签浏览词库")
+        .accessibilityIdentifier("home.dictionary")
     }
 
     private var courseSection: some View {
