@@ -153,6 +153,39 @@ final class LessonHeaderTabsTests: XCTestCase {
         XCTAssertFalse(model.reading.isReading)
     }
 
+    func testOpeningSpeakingWhileTTSIsPlayingPreservesHighlight() async throws {
+        let harness = try NetworkTestHarness { request in
+            if request.url?.path.hasSuffix("/progress") == true { return MockHTTPResponse(statusCode: 204) }
+            if request.url?.path.hasSuffix("/media") == true { return MockHTTPResponse(statusCode: 204) }
+            return MockHTTPResponse(chunks: [Data(#"{"id":"10","courseId":"7","title":"课文","version":1,"sentences":[{"text":"First.","translation":"第一句。"},{"text":"Second.","translation":"第二句。"}],"progress":null}"#.utf8)])
+        }
+        let reading = TTSReadingModel(status: { true }, prepare: { _, started, _, _ in
+            SpeakingSheetReadingGroup(started: started)
+        })
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service, reading: reading)
+        addTeardownBlock { @MainActor in
+            model.deactivate()
+            await service.progressSaver(lessonId: "10").flush()
+            withExtendedLifetime(harness) {}
+        }
+        await model.activate()
+        await reading.refreshCapability()
+        // 使用真正的 TTS 队列和 started 回调制造正在朗读的状态，只有最后音频句柄是替身。
+        reading.read(sentences: [(index: 0, text: "First.")], lookAhead: false)
+        XCTAssertTrue(reading.isReading)
+        XCTAssertEqual(model.highlightedSentenceIndex, 0)
+        model.openSpeaking(1)
+        XCTAssertFalse(reading.isReading)
+        XCTAssertEqual(model.highlightedSentenceIndex, 0, "stop 发出的 nil 不能抹掉正文高亮")
+        // 原音频若在暂停时又送来一次采样，也不能改写已冻结的正文索引与位置。
+        model.updatePlaybackPosition(900)
+        model.speaking.close()
+        XCTAssertEqual(model.highlightedSentenceIndex, 0)
+        XCTAssertEqual(model.currentSentenceIndex, 0)
+        XCTAssertEqual(model.positionMs, 0)
+    }
+
     func testAllFourTabsSwitchWithinTheExpandedSentence() {
         var state = LessonSentenceActionState()
         var closes = 0
@@ -212,4 +245,13 @@ final class LessonHeaderTabsTests: XCTestCase {
         addTeardownBlock { defaults.removePersistentDomain(forName: name) }
         return TTSReadingPreferences(defaults: defaults, origin: "https://header.example.invalid")
     }
+}
+
+/// 不发出声音的句柄：队列调用 play 时同步发出 started，让生产模型走真实高亮回调。
+@MainActor
+private final class SpeakingSheetReadingGroup: TTSPlaybackGroup {
+    let started: () -> Void
+    init(started: @escaping () -> Void) { self.started = started }
+    func play() { started() }
+    func dispose() {}
 }

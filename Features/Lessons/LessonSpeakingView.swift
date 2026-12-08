@@ -218,6 +218,11 @@ struct LessonSpeakingView: View {
                     .disabled(!model.canSubmit)
                     .accessibilityIdentifier("lesson.speaking.submit")
             }
+            if model.canReviewResult {
+                // 尚未启动新录音时旧结果仍有效，用户可以直接取消重录并继续下一句。
+                Button("返回已有对比") { model.reviewResult() }
+                    .accessibilityIdentifier("lesson.speaking.review")
+            }
             if model.permissionDenied, let url = URL(string: UIApplication.openSettingsURLString) {
                 Button("前往系统设置开启麦克风") { openURL(url) }
             }

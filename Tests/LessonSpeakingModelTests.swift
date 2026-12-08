@@ -125,6 +125,38 @@ final class LessonSpeakingModelTests: XCTestCase {
         XCTAssertNotNil(fixture.model.fileURL)
     }
 
+    func testCancelledRetakeCanReturnToComparisonAndReopeningRestoresCompletedStep() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        await fixture.ready()
+        await fixture.recordDraft()
+        await fixture.model.submit()
+        let originalFile = try XCTUnwrap(fixture.model.fileURL)
+        fixture.model.prepareRecording()
+        XCTAssertEqual(fixture.model.step, .record)
+        XCTAssertTrue(fixture.model.canReviewResult)
+        fixture.model.reviewResult()
+        XCTAssertEqual(fixture.model.step, .compare)
+        XCTAssertEqual(fixture.model.nextTarget(in: [fixture.first, fixture.second]), fixture.second)
+        fixture.model.prepareRecording()
+        fixture.model.close()
+        fixture.model.select(fixture.first)
+        XCTAssertEqual(fixture.model.step, .compare, "未启动重录就关闭，应直接恢复完成结果")
+        XCTAssertEqual(fixture.model.fileURL, originalFile)
+        fixture.model.togglePlayback()
+        XCTAssertEqual(fixture.device.playedURLs, [originalFile])
+        // 权限失败也没有替换旧文件；仍允许返回已有对比，不必重录才能继续下一句。
+        fixture.device.permission = false
+        await fixture.model.startRecording()
+        XCTAssertEqual(fixture.model.step, .record)
+        XCTAssertTrue(fixture.model.canReviewResult)
+        fixture.model.reviewResult()
+        XCTAssertEqual(fixture.model.phase, .done)
+        XCTAssertEqual(fixture.model.step, .compare)
+        XCTAssertEqual(fixture.model.fileURL, originalFile)
+        XCTAssertEqual(fixture.service.uploads.count, 1)
+    }
+
     func testDurationLimitAutomaticallySubmitsButImmediateCloseCancelsThatIntent() async throws {
         for closesImmediately in [false, true] {
             let fixture = try SpeakingModelFixture()

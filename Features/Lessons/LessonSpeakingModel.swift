@@ -103,6 +103,19 @@ final class LessonSpeakingModel: ObservableObject {
         drafts[target] = value
     }
 
+    // 进入重录步骤还没有替换文件；只有新录音成功启动才会清掉旧 recording。
+    // 因此允许用户取消重录并返回原来的完整对比，而不要求再录一遍。
+    var canReviewResult: Bool {
+        result?.status == "COMPLETED" && result?.transcript != nil && !isBusy && !isRequestingPermission
+    }
+
+    func reviewResult() {
+        guard canReviewResult, let target = target else { return }
+        drafts[target]?.phase = .done
+        drafts[target]?.step = .compare
+        drafts[target]?.message = nil
+    }
+
     /// 下一句由课文的原始顺序决定；最后一句不回绕，也不启动自动循环。
     /// 不接触 LessonModel 的正文索引，因此半屏连练不会移动背后的阅读位置。
     func nextTarget(in targets: [SpeakingTarget]) -> SpeakingTarget? {
@@ -146,6 +159,8 @@ final class LessonSpeakingModel: ObservableObject {
 
     func close() {
         suspend()
+        // 取消尚未真正开始的重录时，重开直接恢复已有对比和“下一句”；未完成草稿仍留在第二步。
+        reviewResult()
         target = nil
     }
 
@@ -237,7 +252,7 @@ final class LessonSpeakingModel: ObservableObject {
             }
             drafts[target]?.isValidRecording = true
             drafts[target]?.phase = .idle
-            drafts[target]?.message = "录音已保留，可先回放，再上传并转写。"
+            drafts[target]?.message = "录音草稿已保留，可继续上传转写，或重新录制。"
         } catch {
             fail(target, "录音未能完成，请重录；已有文件仍保留在本机。")
         }
