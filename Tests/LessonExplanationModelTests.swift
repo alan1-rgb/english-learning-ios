@@ -23,6 +23,26 @@ final class LessonExplanationModelTests: XCTestCase {
         XCTAssertFalse(model.isGenerating)
     }
 
+    func testLeavingExplanationTabCancelsStreamWithoutStartingAnotherRequest() {
+        let stream = ExplanationControlledStream()
+        var calls = 0
+        let model = LessonExplanationModel { _ in calls += 1; return stream.connection }
+        var actions = LessonSentenceActionState()
+        actions.toggleSentence(0, closeContent: { model.close() })
+        actions.select(.explanation, closeContent: { model.close() })
+        XCTAssertEqual(calls, 0, "选择 Tab 只切换内容，不能自动请求 AI")
+        model.open(target())
+        XCTAssertTrue(model.isGenerating)
+
+        // 内容移出视图树前必须取消 SSE，防止不可见的旧生成继续更新页面。
+        actions.select(.examples, closeContent: { model.close() })
+        XCTAssertTrue(stream.cancelled)
+        XCTAssertFalse(model.isGenerating)
+        XCTAssertNil(model.target)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(actions.selectedTab, .examples)
+    }
+
     func testCloseAndSwitchDiscardLateEvents() async {
         let first = ExplanationControlledStream()
         let second = ExplanationControlledStream()

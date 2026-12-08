@@ -11,25 +11,19 @@ struct LessonSentenceList: View {
     let service: LessonsService
     // 听写模型由 LessonView 持有（返回正文保留待确认提交），这里只回调句索引。
     let openDictation: (Int) -> Void
-    @State private var expandedIndex: Int?
+    // 展开位置与 Tab 共用一个页面状态，切换时统一清理旧面板的录音、朗读和生成任务。
+    @State private var actions = LessonSentenceActionState()
     @State private var lookupSelection: LessonLookupSelection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Picker("课文语言", selection: $preferences.lessonLanguage) {
-                ForEach(LessonReadingLanguage.allCases) { language in
-                    Text(language.title).tag(language)
-                }
-            }
-            // 三档语言使用菜单，避免中文选项在小屏幕和辅助大字体下被分段控件截断。
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("lesson.language")
+            // 三档语言菜单已移入课文头部，正文直接观察同一份账号偏好。
             // 取消原来的逐句卡片间隔；分隔线使用系统 Divider，不自造描边宽度。
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(lesson.sentences.enumerated()), id: \.offset) { index, sentence in
                     VStack(alignment: .leading, spacing: 0) {
                         compactRow(sentence, index: index)
-                        if expandedIndex == index {
+                        if actions.expandedIndex == index {
                             sentenceActions(index: index)
                         }
                         Divider()
@@ -80,18 +74,14 @@ struct LessonSentenceList: View {
             }
             // 操作按钮与正文按钮互为同级，避免展开、录音或生成例句时误触正文播放。
             Button {
-                if expandedIndex == index { closeActions() }
-                else {
-                    closeActions()
-                    expandedIndex = index
-                }
+                actions.toggleSentence(index, closeContent: closeActionContent)
             } label: {
-                Image(systemName: expandedIndex == index ? "chevron.up" : "ellipsis")
+                Image(systemName: actions.expandedIndex == index ? "chevron.up" : "ellipsis")
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("第 \(index + 1) 句操作")
-            .accessibilityValue(expandedIndex == index ? "已展开" : "已收起")
+            .accessibilityValue(actions.expandedIndex == index ? "已展开" : "已收起")
             .accessibilityIdentifier("lesson.actions.\(index)")
             .contextMenu {
                 // 旧的朗读菜单移到操作按钮上，避免整段 contextMenu 抢走单词的长按查词。
@@ -111,43 +101,39 @@ struct LessonSentenceList: View {
 
     private func sentenceActions(index: Int) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            ExamplesEntryView(
-                model: model.examples,
-                target: .sentence(lessonId: lesson.id, contentVersion: lesson.version, sentenceIndex: index),
-                onWillOpen: { model.suspend() }, onWillRead: { model.suspend() }
-            )
-            .accessibilityIdentifier("lesson.examples.open.\(index)")
-            Button {
-                model.selectSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
-            } label: {
-                Label("听原句", systemImage: "speaker.wave.2")
-                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            LessonSentenceActionTabs(selectedTab: actions.selectedTab, sentenceIndex: index) { tab in
+                actions.select(tab, closeContent: closeActionContent)
             }
-            .accessibilityLabel("听第 \(index + 1) 句原句")
-            .accessibilityIdentifier("lesson.listen.\(index)")
-            Button { openDictation(index) } label: {
-                Label("听写", systemImage: "headphones")
-                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            // 只构建当前 Tab 的内容，保留现有入口、加载/错误提示和结果视图，不改为 sheet。
+            // 选择 Tab 不会自动生成或录音；这些操作继续由内容区原有按钮明确触发。
+            Group {
+                switch actions.selectedTab {
+                case .examples:
+                    ExamplesEntryView(
+                        model: model.examples,
+                        target: .sentence(lessonId: lesson.id, contentVersion: lesson.version, sentenceIndex: index),
+                        onWillOpen: { model.suspend() }, onWillRead: { model.suspend() }
+                    )
+                    .accessibilityIdentifier("lesson.examples.open.\(index)")
+                case .dictation:
+                    Button { openDictation(index) } label: {
+                        Label("开始本句听写", systemImage: "headphones")
+                            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                    }
+                    .disabled(index >= 200 || !(1...100).contains(lesson.version))
+                    .accessibilityLabel("听写第 \(index + 1) 句")
+                    .accessibilityIdentifier("lesson.dictation.open.\(index)")
+                case .speaking:
+                    LessonSentenceSpeakingContent(model: model.speaking, contentVersion: lesson.version,
+                                                  sentenceIndex: index, open: { model.openSpeaking(index) })
+                case .explanation:
+                    // 子视图直接观察流式模型，仍在本句下方显示讲解。
+                    LessonExplanationView(model: model.explanation,
+                                          target: LessonExplanationTarget(lesson: lesson, index: index),
+                                          onWillOpen: { model.suspend() })
+                }
             }
-            .disabled(index >= 200 || !(1...100).contains(lesson.version))
-            .accessibilityLabel("听写第 \(index + 1) 句")
-            .accessibilityIdentifier("lesson.dictation.open.\(index)")
-            Button { model.openSpeaking(index) } label: {
-                Label("跟读", systemImage: "mic")
-                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-            }
-            .disabled(model.speaking.capabilities?.transcriptionAvailable != true)
-            .accessibilityLabel("跟读第 \(index + 1) 句")
-            .accessibilityIdentifier("lesson.speaking.open.\(index)")
-            // 入口与结果共用一个观察子视图，流式更新不需要重建整篇课文。
-            // 此组件只内嵌显示讲解，不创建 NavigationLink 或独立详解页。
-            LessonExplanationView(model: model.explanation,
-                                  target: LessonExplanationTarget(lesson: lesson, index: index),
-                                  onWillOpen: { model.suspend() })
-            if let target = model.speaking.target,
-               target.sentenceIndex == index, target.contentVersion == lesson.version {
-                LessonSpeakingView(model: model.speaking, target: target)
-            }
+            .accessibilityIdentifier("lesson.actions.\(index).content.\(actions.selectedTab.rawValue)")
         }
         .padding(.vertical, Tokens.Spacing.xs)
     }
@@ -161,11 +147,40 @@ struct LessonSentenceList: View {
     }
 
     private func closeActions() {
-        // 收起面板必须停止其声音并保留跟读草稿，不能让不可见的录音继续运行。
+        actions.close(closeContent: closeActionContent)
+    }
+
+    private func closeActionContent() {
+        // 收起或切 Tab 都停止旧内容的声音并保留跟读草稿，不能让不可见的录音继续运行。
         model.examples.close()
         model.speaking.close()
         model.explanation.close()
         lookupSelection = nil
-        expandedIndex = nil
+    }
+}
+
+/// 跟读内容区直接观察子模型，让目标、录音和能力变化在这一小块视图中更新。
+/// 入口和现有面板放在一起，仍由 LessonModel.openSpeaking 协调课文音频与阅读进度。
+@MainActor
+private struct LessonSentenceSpeakingContent: View {
+    @ObservedObject var model: LessonSpeakingModel
+    let contentVersion: Int
+    let sentenceIndex: Int
+    let open: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            Button(action: open) {
+                Label("开始本句跟读", systemImage: "mic")
+                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            }
+            .disabled(model.capabilities?.transcriptionAvailable != true)
+            .accessibilityLabel("跟读第 \(sentenceIndex + 1) 句")
+            .accessibilityIdentifier("lesson.speaking.open.\(sentenceIndex)")
+            if let target = model.target,
+               target.sentenceIndex == sentenceIndex, target.contentVersion == contentVersion {
+                LessonSpeakingView(model: model, target: target)
+            }
+        }
     }
 }

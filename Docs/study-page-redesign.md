@@ -1,6 +1,6 @@
 # S5 学习页重构
 
-基线：`main` 的 `18d1c3e`；功能分支：`feature/study-page-redesign`。本次不修改 `RootTabView` 或根安全区布局。
+初始基线：`main` 的 `18d1c3e`；完成前同步至 `e07618c`，保留主分支已合入的课文头部与测试夹具更新。功能分支：`feature/study-page-redesign`。本次不修改 `RootTabView` 或根安全区布局。
 
 ## 页面与交互
 
@@ -34,8 +34,6 @@
 - 聊天顶部口语任务入口、真实导航和既有登录客户端复用，覆盖正常/空/接口失败状态。
 
 普通 XCTest 不会稳定生成 SwiftUI 的虚拟辅助功能树，布局测试通过 Debug 专用透明 UIView 测量正式控件；Release 不包含测量视图。入口测试选中真实列表首行，并验证现有口语目录和历史请求。
-
-全量运行还复现了 `main@18d1c3e` 已有的课文音频集成测试失败。测试夹具补充了异步 teardown，等待退出补存完成后再释放 URLSession；CAF 的 MIME 在当前系统未映射扩展名，下载后 AVFoundation 报 -11828，循环测试改用标准 WAV。生成音频时先关闭写入句柄再读取快照，并断言下载字节一致、扩展名正确和 AVFoundation 可播放。课文播放器生产逻辑未修改，最终结果以 PR 所链接的完整 XCTest 为准。
 
 ## 待执行的真机验收
 

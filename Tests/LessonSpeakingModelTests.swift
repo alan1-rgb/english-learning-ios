@@ -82,6 +82,31 @@ final class LessonSpeakingModelTests: XCTestCase {
         XCTAssertEqual(fixture.service.events, ["capabilities", "upload", "transcribe"])
     }
 
+    func testLeavingSpeakingTabStopsRecordingAndRetainsDraft() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        var actions = LessonSentenceActionState()
+        actions.toggleSentence(fixture.first.sentenceIndex, closeContent: { fixture.model.close() })
+        actions.select(.speaking, closeContent: { fixture.model.close() })
+        await fixture.ready()
+        await fixture.model.startRecording()
+        fixture.device.onUpdate?(1.5, 0.4)
+        XCTAssertEqual(fixture.model.phase, .recording)
+
+        // 使用 Tab 的真实切换入口调用既有 close：先停止设备，再从可见内容中移除目标。
+        actions.select(.dictation, closeContent: { fixture.model.close() })
+        XCTAssertNil(fixture.model.target)
+        XCTAssertEqual(actions.selectedTab, .dictation)
+        actions.select(.speaking, closeContent: { fixture.model.close() })
+        fixture.model.select(fixture.first)
+        XCTAssertNotEqual(fixture.model.phase, .recording)
+        XCTAssertEqual(fixture.model.durationMs, 1_500)
+        let file = try XCTUnwrap(fixture.model.fileURL)
+        XCTAssertEqual(try Data(contentsOf: file), SpeakingModelDevice.audioBytes,
+                       "离开 Tab 不能丢掉尚未上传的跟读草稿")
+        XCTAssertTrue(fixture.model.canSubmit)
+    }
+
     func testDeniedPermissionFailsWithoutStartingDevice() async throws {
         let fixture = try SpeakingModelFixture()
         defer { fixture.cleanup() }

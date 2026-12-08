@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import UniformTypeIdentifiers
 import XCTest
 @testable import EnglishLearning
 
@@ -8,9 +9,36 @@ import XCTest
 /// 这些测试验证用户入口的真实联动，不访问后端、不申请麦克风，也不等同于真机验收。
 @MainActor
 final class LessonPlayerIntegrationTests: XCTestCase {
+    func testDownloadedAudioFixtureIsCompleteAndPlayable() async throws {
+        let data = try silentAudioData()
+        // 使用系统认可的 WAV MIME，让生产下载路径能恢复扩展名，不依赖未注册的 audio/x-caf 别名。
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
+        let harness = try NetworkTestHarness { _ in
+            MockHTTPResponse(headers: ["Content-Type": mimeType], chunks: [data])
+        }
+        defer { withExtendedLifetime(harness) {} }
+        let file = try await lessonsTestService(harness).downloadMedia(id: "99")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // 单独检查输入夹具，避免播放器准备时的统一错误提示掩盖不完整音频或下载损坏。
+        // 不打印请求头；错误只附带测试音频的长度与扩展名，便于区分下载和解码阶段。
+        XCTAssertEqual(file.pathExtension, "wav", "下载后的测试文件必须保留系统认可的格式后缀")
+        XCTAssertEqual(try Data(contentsOf: file), data)
+        XCTAssertGreaterThan(data.count, 88_200 * MemoryLayout<Float>.size,
+                             "两秒 PCM 采样之外还应有 WAV 文件头")
+        let asset = AVURLAsset(url: file)
+        do {
+            let duration = try await asset.load(.duration)
+            let playable = try await asset.load(.isPlayable)
+            XCTAssertEqual(CMTimeGetSeconds(duration), 2, accuracy: 0.01)
+            XCTAssertTrue(playable, "下载后的测试音频必须可解码")
+        } catch {
+            XCTFail("音频夹具解码失败：bytes=\(data.count), extension=\(file.pathExtension), error=\(error as NSError)")
+        }
+    }
+
     func testCyclingWhilePausedPreservesPauseAndRestoresAutoNextBoundary() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         var playIntents = 0
         model.audio.onWillPlay = { playIntents += 1 }
         for expected in [LessonLoopMode.sentence, .lesson, .off] {
@@ -29,8 +57,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
 
     func testSentenceLoopOverridesBothAutoNextValuesAndSwitchingSentenceUsesNewRange() async throws {
         for autoNext in [false, true] {
-            let (model, harness) = try await preparedModel()
-            defer { model.deactivate(); withExtendedLifetime(harness) {} }
+            let model = try await preparedModel()
+            defer { model.deactivate() }
             model.cycleLoopMode(autoNext: autoNext)
             let repeated = expectation(description: "autoNext=\(autoNext) 仍在首句回跳")
             var reachedEnd = false
@@ -90,8 +118,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testUntimedSentenceClearsOldLoopAndPlaybackStaysPausedUntilValidSelection() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         model.cycleLoopMode(autoNext: true)
         model.selectSentence(0, autoNext: true)
         await waitUntilPlaying(model.audio)
@@ -110,8 +138,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testScrubbingSelectsNewLoopAndGapPausesWithoutRepeatingOldRange() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         model.cycleLoopMode(autoNext: true)
         model.selectSentence(0, autoNext: true)
         await waitUntilPlaying(model.audio)
@@ -135,6 +163,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
 
     func testAudioRetryRebuildsSentenceRangeAfterFailureReset() async throws {
         let data = try silentAudioData()
+        // 使用系统认可的 WAV MIME，让生产下载路径能恢复扩展名，不依赖未注册的 audio/x-caf 别名。
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
         let lessonJSON = Self.lessonJSON
         var downloads = 0
         let harness = try NetworkTestHarness { request in
@@ -148,14 +178,12 @@ final class LessonPlayerIntegrationTests: XCTestCase {
                 // 请求按 activate → retry 顺序串行发生；只在这个回调内读写下载计数。
                 downloads += 1
                 return downloads == 1 ? MockHTTPResponse(statusCode: 503)
-                    : MockHTTPResponse(headers: ["Content-Type": "audio/wav"], chunks: [data])
+                    : MockHTTPResponse(headers: ["Content-Type": mimeType], chunks: [data])
             }
             return MockHTTPResponse(statusCode: 204)
         }
-        let service = lessonsTestService(harness)
-        let model = LessonModel(lessonId: "10", service: service)
-        retainNetworkUntilProgressSaved(model: model, service: service, harness: harness)
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = makeModel(harness: harness)
+        defer { model.deactivate() }
         // 模拟同页重入保留的单句偏好，首次下载失败会清掉运行时范围。
         model.audio.cycleLoopMode()
         await model.activate()
@@ -175,8 +203,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testCyclingAfterSelectingUntimedSentencePreservesReadingSelection() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         model.selectSentence(0, autoNext: true)
         await waitUntilPlaying(model.audio)
         model.selectSentence(2, autoNext: true)
@@ -200,8 +228,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testModeChangeDuringPendingSeekKeepsPlayIntent() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         model.selectSentence(1, autoNext: true)
         // 不让出 MainActor，确保模式切换发生在 seek 完成回调之前，稳定覆盖这个竞态窗口。
         XCTAssertFalse(model.audio.isPlaying)
@@ -215,8 +243,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testOverlappingTimelineKeepsExplicitLoopSentenceAcrossPauseAndResume() async throws {
-        let (model, harness) = try await preparedModel(overlapping: true)
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel(overlapping: true)
+        defer { model.deactivate() }
         model.cycleLoopMode(autoNext: true)
         model.selectSentence(1, autoNext: true)
         await waitUntilPlaying(model.audio)
@@ -253,8 +281,10 @@ final class LessonPlayerIntegrationTests: XCTestCase {
         await fulfillment(of: [restart], timeout: 0.2)
     }
 
-    private func preparedModel(overlapping: Bool = false) async throws -> (LessonModel, NetworkTestHarness) {
+    private func preparedModel(overlapping: Bool = false) async throws -> LessonModel {
         let data = try silentAudioData()
+        // 使用系统认可的 WAV MIME，让生产下载路径能恢复扩展名，不依赖未注册的 audio/x-caf 别名。
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
         // 在 MainActor 上先取出固定正文，再交给后台 URLProtocol 回调，避免跨 actor 读取类型属性。
         // 重叠夹具只延长首句，保留第二句 500...900 的实际循环边界。
         let lessonJSON = overlapping
@@ -266,7 +296,7 @@ final class LessonPlayerIntegrationTests: XCTestCase {
             case "/api/v1/lessons/10/media":
                 return MockHTTPResponse(chunks: [Data(#"{"id":"99","lessonId":"10","originalName":"lesson.wav","contentType":"audio/wav"}"#.utf8)])
             case "/api/v1/media/99/content":
-                return MockHTTPResponse(headers: ["Content-Type": "audio/wav"], chunks: [data])
+                return MockHTTPResponse(headers: ["Content-Type": mimeType], chunks: [data])
             case "/api/v1/me/lessons/10/progress":
                 return MockHTTPResponse(statusCode: 204)
             default:
@@ -274,9 +304,7 @@ final class LessonPlayerIntegrationTests: XCTestCase {
                 return MockHTTPResponse(statusCode: 404)
             }
         }
-        let service = lessonsTestService(harness)
-        let model = LessonModel(lessonId: "10", service: service)
-        retainNetworkUntilProgressSaved(model: model, service: service, harness: harness)
+        let model = makeModel(harness: harness)
         await model.activate()
         let ready = expectation(description: "媒体下载并准备就绪")
         let observation = model.audio.$isReady.filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
@@ -284,51 +312,32 @@ final class LessonPlayerIntegrationTests: XCTestCase {
         await fulfillment(of: [ready], timeout: 5)
         XCTAssertNil(model.audioErrorMessage)
         XCTAssertTrue(model.audio.isReady)
-        return (model, harness)
+        return model
     }
 
-    private func retainNetworkUntilProgressSaved(model: LessonModel, service: LessonsService,
-                                                harness: NetworkTestHarness) {
-        // deactivate 会启动异步补存；原先同步 defer 结束就销毁 URLSession，迟到的保存会使宿主崩溃。
-        // 异步 teardown 持有同一个 service 和 harness，等待同一保存队列排空后才释放测试网络。
+    private func makeModel(harness: NetworkTestHarness) -> LessonModel {
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service)
+        // deactivate 会另起任务保存进度，普通 defer 结束不代表保存已经完成。
+        // 异步收尾先等待同一个 service 的队列清空，再释放网络夹具，防止下一测试访问已失效的 session。
         addTeardownBlock { @MainActor in
             model.deactivate()
             await service.progressSaver(lessonId: "10").flush()
-            withExtendedLifetime(harness) { }
+            withExtendedLifetime(harness) {}
         }
-    }
-
-    func testGeneratedAudioSurvivesServiceDownloadBeforePlayback() async throws {
-        let data = try silentAudioData()
-        let harness = try NetworkTestHarness { request in
-            XCTAssertEqual(request.url?.path, "/api/v1/media/99/content")
-            return MockHTTPResponse(headers: ["Content-Type": "audio/wav"], chunks: [data])
-        }
-        let service = lessonsTestService(harness)
-        let url = try await service.downloadMedia(id: "99")
-        defer { try? FileManager.default.removeItem(at: url); withExtendedLifetime(harness) { } }
-        // 直接验证快照到下载文件再到 AVFoundation 的链路，失败会抛出原始错误，而非等“就绪”超时。
-        XCTAssertEqual(try Data(contentsOf: url), data)
-        XCTAssertEqual(url.pathExtension, "wav", "标准 MIME 必须能为下载的音频提供文件后缀")
-        let asset = AVURLAsset(url: url)
-        let duration = try await asset.load(.duration)
-        let playable = try await asset.load(.isPlayable)
-        XCTAssertTrue(playable, "下载文件后缀：\(url.pathExtension)")
-        XCTAssertEqual(duration.seconds, 2, accuracy: 0.01)
+        return model
     }
 
     private func silentAudioData() throws -> Data {
-        // 使用两秒标准 WAV 验证循环，而不让测试依赖当前系统未注册扩展名的 CAF MIME。
-        // 原 audio/x-caf 下载字节完整但落盘无后缀，AVFoundation 会报 -11828；这不是循环逻辑失败。
+        // 生成两秒标准 WAV 后读成响应数据并删除源文件，下载副本由播放器 reset 负责清理。
+        // 原来的 CAF MIME 在 CI 中没有扩展名映射，无法代表这里要验证的可播放媒体链路。
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: url) }
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 88_200))
         buffer.frameLength = buffer.frameCapacity
         try XCTUnwrap(buffer.floatChannelData?[0]).initialize(repeating: 0, count: Int(buffer.frameLength))
-        // AVAudioFile 是 Objective-C 对象；读取字节快照前必须排空自动释放池，让写入句柄关闭。
-        // 只离开 Swift 的 do 作用域不保证底层句柄已经释放，快照可能缺少最终文件头或音频数据。
-        try autoreleasepool {
+        do {
             let file = try AVAudioFile(forWriting: url, settings: format.settings)
             try file.write(from: buffer)
         }
