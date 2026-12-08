@@ -51,6 +51,9 @@ struct LessonsService {
     /// 课文查词直接复用词典服务，保留鉴权、词形还原以及切换账号后的请求隔离。
     var dictionaryService: DictionaryService { DictionaryService(client: client) }
 
+    /// 关联语法详情沿用课文绑定的登录会话，旧课文页不能借用新账号的 token。
+    var grammarService: GrammarService { GrammarService(client: client) }
+
     /// 内嵌讲解通过同一客户端消费后端 SSE，不在设备端配置 AI 提供商。
     var explanationService: LessonExplanationService { LessonExplanationService(client: client) }
 
@@ -85,6 +88,13 @@ struct LessonsService {
     func lesson(id: String) async throws -> LessonDetail {
         try Self.validateID(id)
         return try await client.send(path: "api/v1/lessons/\(id)")
+    }
+
+    /// 这里只读取关联列表，返回的摘要可直接复用语法列表的标题、类别和详情 ID。
+    /// 关联的增删由 Web 管理；iOS 不暴露对应的 PUT 或 DELETE 方法。
+    func grammarPoints(lessonId: String) async throws -> [GrammarPointSummary] {
+        try Self.validateID(lessonId)
+        return try await client.send(path: "api/v1/lessons/\(lessonId)/grammar-points")
     }
 
     func media(lessonId: String) async throws -> LessonMedia? {

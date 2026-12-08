@@ -71,8 +71,17 @@ final class GrammarDetailModel: ObservableObject {
 
     func updateAnswer(_ answer: String, exerciseId: String) {
         guard canEdit else { return }
+        // 对齐 Web 的 v-model：手工编辑只改变提交文本，保留已经点选的词块索引。
+        // 再点一个未选词块时，appendToken 会按完整点击顺序重新拼句并覆盖手工文本。
         answers[exerciseId] = answer
+    }
+
+    /// 对齐 Web 的 resetOrder：只有显式清空才同时重置词块和答案，随后可从头点选。
+    /// 与其他编辑共用 canEdit，提交中或结果待确认时不能改动被冻结的答案。
+    func resetOrder(exerciseId: String) {
+        guard canEdit, exercise(exerciseId)?.type == "ORDER" else { return }
         selectedTokens[exerciseId] = []
+        answers[exerciseId] = ""
     }
 
     /// 词块按索引识别，即使句子有两个相同单词也能各选一次；完整答案仍允许手工编辑。

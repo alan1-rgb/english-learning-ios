@@ -28,26 +28,13 @@ struct GrammarView: View {
                         Text(category.name)
                             .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .semibold)
                         ForEach(category.points) { row in
-                            NavigationLink {
-                                GrammarDetailView(pointId: row.id, service: model.service) {
-                                    // 成绩由服务端汇总；收到成功回执就刷新，返回列表时可看到最新结果。
-                                    await model.refresh()
-                                }
-                            } label: {
-                                HStack(alignment: .top) {
-                                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                                        Text(row.point.title).fontWeight(.semibold)
-                                        Text("首答：\(row.firstRateText)")
-                                        Text("重试：\(row.retryRateText)")
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    Image(systemName: "chevron.right").accessibilityHidden(true)
-                                }
-                                // 横向信息与尾部箭头保留，统一卡片内边距和表面，不新增课程锁定等业务状态。
-                                .speakerCard()
+                            // 把原有列表行复用于课文入口；目录仍在提交成功后读取最新成绩。
+                            GrammarPointLink(point: row.point, service: model.service, onAttemptSaved: {
+                                await model.refresh()
+                            }) {
+                                Text("首答：\(row.firstRateText)")
+                                Text("重试：\(row.retryRateText)")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("grammar.point.\(row.id)")
                         }
                     }
                 }

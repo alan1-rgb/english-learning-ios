@@ -399,7 +399,7 @@ final class GrammarDetailModelTests: XCTestCase {
         }
     }
 
-    func testOrderTokensUseIndicesSoRepeatedWordsCanEachBeSelectedOnceAndManualEditResetsSelection() async throws {
+    func testOrderTokensUseIndicesAndOnlyExplicitResetClearsSelection() async throws {
         let script = GrammarResponseScript([
             try grammarJSON(grammarPoint(exercises: [
                 grammarExercise(type: "ORDER", options: ["had", "had", "I"]), grammarExercise("102")
@@ -418,13 +418,52 @@ final class GrammarDetailModelTests: XCTestCase {
         let saved = await model.submit(exerciseId: "101")
         XCTAssertTrue(saved)
         XCTAssertEqual(script.postBodies, [["answer": "I had had"]])
+        // 手工输入保留已选索引；重复点同一词块不能覆盖刚编辑的答案，行为与 Web 一致。
         model.updateAnswer("manual correction", exerciseId: "101")
-        XCTAssertEqual(model.selectedTokens["101"], [])
+        XCTAssertEqual(model.selectedTokens["101"], [2, 0, 1])
+        model.appendToken(at: 1, exerciseId: "101")
         XCTAssertEqual(model.answers["101"], "manual correction")
+        model.resetOrder(exerciseId: "101")
+        XCTAssertEqual(model.selectedTokens["101"], [])
+        XCTAssertEqual(model.answers["101"], "")
+        XCTAssertFalse(model.canSubmit("101"))
         model.appendToken(at: 1, exerciseId: "101")
         XCTAssertEqual(model.selectedTokens["101"], [1])
         XCTAssertEqual(model.answers["101"], "had")
         XCTAssertEqual(harness.requests.count, 2)
+    }
+
+    func testOrderManualEditThenAppendMatchesWebAndUsesSameSubmitEndpoint() async throws {
+        let manual = "  We go home.\n"
+        let script = GrammarResponseScript([
+            try grammarJSON(grammarPoint(exercises: [grammarExercise(type: "ORDER", options: ["I", "go", "home"])])),
+            try grammarJSON(grammarAttempt(answer: manual)),
+            try grammarJSON(grammarAttempt("302", answer: "I go", first: false))
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = GrammarDetailModel(pointId: "42", service: grammarTestService(harness))
+        await model.refresh()
+        model.appendToken(at: 0, exerciseId: "101")
+        model.updateAnswer(manual, exerciseId: "101")
+        XCTAssertEqual(model.selectedTokens["101"], [0])
+        let manualSaved = await model.submit(exerciseId: "101")
+        XCTAssertTrue(manualSaved)
+        // 与 Web appendWord 一样，下一次点选从原索引序列重建答案，不拼到手工文本末尾。
+        model.appendToken(at: 1, exerciseId: "101")
+        XCTAssertEqual(model.selectedTokens["101"], [0, 1])
+        XCTAssertEqual(model.answers["101"], "I go")
+        let orderedSaved = await model.submit(exerciseId: "101")
+        XCTAssertTrue(orderedSaved)
+        XCTAssertEqual(script.postBodies, [["answer": manual], ["answer": "I go"]],
+                       "手输与词块答案走同一提交方法，空白保留原样，不额外提交词块索引")
+        let posts = harness.requests.filter { $0.httpMethod == "POST" }
+        XCTAssertEqual(posts.map { $0.url?.path }, Array(repeating: "/api/v1/grammar-exercises/101/attempts", count: 2))
+        // 手工删空也不等于清空词块；只有 resetOrder 才开始一轮全新的点击顺序。
+        model.updateAnswer("", exerciseId: "101")
+        XCTAssertEqual(model.selectedTokens["101"], [0, 1])
+        XCTAssertFalse(model.canSubmit("101"))
+        model.appendToken(at: 2, exerciseId: "101")
+        XCTAssertEqual(model.answers["101"], "I go home")
     }
 
     func testBlankUnknownChoiceAndUTF16LengthValidationPreventInvalidPosts() async throws {

@@ -106,7 +106,8 @@ struct GrammarExerciseView: View {
             }
         }
         if exercise.type == "ORDER" {
-            Button("清空词块与答案") { model.updateAnswer("", exerciseId: exercise.id) }
+            // 清空是独立操作；用户在文本框中删字不会顺带取消已有的词块选择。
+            Button("清空词块与答案") { model.resetOrder(exerciseId: exercise.id) }
                 .disabled(!model.canEdit)
         }
     }
