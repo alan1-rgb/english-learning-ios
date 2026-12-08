@@ -17,6 +17,14 @@ struct SettingsView: View {
             // 两个分区不共用保存按钮：修改本机偏好立即写入本机存储，不触发账号 PATCH。
             ReadingPreferenceControls(preferences: session.readingPreferences)
             Section {
+                // 与课文页共用控件及账号对象，切换后立即持久化，无需保存服务端时区。
+                LessonReadingPreferenceControls(preferences: session.readingPreferences)
+            } header: {
+                Text("阅读偏好（本机）")
+            } footer: {
+                Text("大字号随系统文字大小缩放。自动下一句从选中句连续播放，关闭后播放一句即停止；修改后需重新开始播放。盲听隐藏课文图文，保留播放操作。偏好按账号保存在此设备。")
+            }
+            Section {
                 Button(role: .destructive) {
                     // 此任务不依赖页面的 .task 生命周期；登出移除视图时仍能完成本地清理。
                     Task { await session.logout() }

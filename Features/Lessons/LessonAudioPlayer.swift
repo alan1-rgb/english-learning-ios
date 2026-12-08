@@ -44,8 +44,10 @@ final class LessonAudioPlayer: ObservableObject {
         }
     }
 
-    func prepare(fileURL: URL, positionMs: Int, playWhenReady: Bool = false) async throws {
+    func prepare(fileURL: URL, positionMs: Int, playWhenReady: Bool = false, endMs: Int? = nil) async throws {
         reset()
+        // 下载期间用户可能已经点选单句；安装新媒体时恢复这次播放的句末，避免 reset 丢掉边界。
+        playbackEndMs = endMs
         let generation = preparationGeneration
         requestedPositionMs = positionMs
         playAfterSeek = playWhenReady

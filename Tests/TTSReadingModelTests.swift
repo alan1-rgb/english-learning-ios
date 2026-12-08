@@ -319,6 +319,67 @@ final class TTSReadingModelTests: XCTestCase {
         XCTAssertFalse(model.isActive)
     }
 
+    func testLessonAutoNextContinuesFromSelectionAndStopsAtEnd() async throws {
+        let harness = try lessonHarness()
+        let service = lessonsTestService(harness)
+        let factory = ReadingTestFactory()
+        let reading = factory.makeModel()
+        await reading.refreshCapability()
+        let model = LessonModel(lessonId: "10", service: service, reading: reading)
+        await model.activate()
+        model.selectSentence(0, lookAhead: true, autoNext: true)
+        XCTAssertEqual(factory.groups.map(\.text), ["One.", "Two."])
+        let first = try XCTUnwrap(factory.groups.first)
+        let second = try XCTUnwrap(factory.groups.last)
+        first.started()
+        XCTAssertEqual(model.currentSentenceIndex, 0)
+        first.done()
+        XCTAssertEqual(second.playCount, 1)
+        second.started()
+        XCTAssertEqual(model.currentSentenceIndex, 1)
+        second.done()
+        XCTAssertFalse(reading.isReading, "最后一句结束后不能循环或越界")
+        // 从第二句开播必须保留服务端索引 1，不能把截取数组的索引 0 写入进度。
+        model.selectSentence(1, autoNext: true)
+        let last = try XCTUnwrap(factory.groups.last)
+        XCTAssertEqual(factory.groups.count, 3)
+        last.started()
+        XCTAssertEqual(model.currentSentenceIndex, 1)
+        model.deactivate()
+        await service.progressSaver(lessonId: "10").flush()
+    }
+
+    func testLessonSingleSentenceAndStoppingAutoNextNeverStartAnotherGroup() async throws {
+        let harness = try lessonHarness()
+        let service = lessonsTestService(harness)
+        let factory = ReadingTestFactory()
+        let reading = factory.makeModel()
+        await reading.refreshCapability()
+        let model = LessonModel(lessonId: "10", service: service, reading: reading)
+        await model.activate()
+        model.selectSentence(0, autoNext: false)
+        XCTAssertEqual(factory.groups.count, 1)
+        let single = try XCTUnwrap(factory.groups.first)
+        single.started()
+        single.done()
+        XCTAssertFalse(reading.isReading)
+        XCTAssertEqual(factory.groups.count, 1, "关闭自动下一句时不准备第二句")
+        model.selectSentence(0, autoNext: true)
+        let oldGroups = Array(factory.groups.suffix(2))
+        oldGroups.first?.started()
+        // 偏好切换时页面调用 suspend；旧队列即使迟到回调也不能继续播放。
+        model.suspend()
+        for group in oldGroups { group.done(); group.started() }
+        XCTAssertTrue(oldGroups.allSatisfy(\.disposed))
+        XCTAssertEqual(oldGroups.last?.playCount, 0)
+        XCTAssertFalse(reading.isReading)
+        model.selectSentence(1, autoNext: false)
+        XCTAssertEqual(factory.groups.last?.text, "Two.")
+        XCTAssertEqual(factory.groups.last?.playCount, 1)
+        model.deactivate()
+        await service.progressSaver(lessonId: "10").flush()
+    }
+
     /// 网络夹具只提供课文、无媒体响应和进度保存，不需要构造 AVPlayer 或实际音频文件。
     private func lessonHarness() throws -> NetworkTestHarness {
         try NetworkTestHarness { request in

@@ -2,6 +2,26 @@ import Combine
 import CryptoKit
 import Foundation
 
+/// 与 Phase 2.2 共用同一组稳定存储值；语言选择界面由 2.2 维护，本节只提供布尔绑定映射。
+/// 合入时保留这一份枚举和 lessonLanguage 字段，不能同时持久化另一份 showTranslation。
+enum LessonReadingLanguage: String, CaseIterable, Identifiable {
+    case bilingual
+    case english
+    case translation
+    case hidden
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bilingual: return "双语"
+        case .english: return "仅英文"
+        case .translation: return "仅译文"
+        case .hidden: return "隐藏译文"
+        }
+    }
+}
+
 /// 偏好跟随成功登录的账号，不能跟随每次都会变化的会话 UUID 或随机 Bearer token。
 /// 现有 token-login 没有账号 ID，因此使用 API origin + 登录用户名作为本地账号命名空间。
 @MainActor
@@ -9,16 +29,37 @@ final class TTSReadingPreferences: ObservableObject {
     @Published var lookAhead = false { didSet { persist() } }
     // 查词页与设置页观察同一个账号偏好；默认美音，切换账号时与朗读开关一起恢复。
     @Published var pronunciationAccent: DictionaryAccent = .us { didSet { persist() } }
+    // 课文页和设置页共同观察这些属性；didSet 立即保存，因此离页、重启或重新登录都能恢复。
+    // lessonLanguage 与 Phase 2.2 完全同名同值；showTranslation 只是计算属性，不单独保存。
+    @Published var largeText = false { didSet { persist() } }
+    @Published var lessonLanguage: LessonReadingLanguage = .bilingual { didSet { persist() } }
+    var showTranslation: Bool {
+        get { lessonLanguage == .bilingual || lessonLanguage == .translation }
+        set {
+            // 未改变布尔值时保留四档选择；主动开关则切换双语/仅英文，不留互相矛盾的两份值。
+            guard newValue != showTranslation else { return }
+            lessonLanguage = newValue ? .bilingual : .english
+        }
+    }
+    @Published var autoNext = true { didSet { persist() } }
+    @Published var blindMode = false { didSet { persist() } }
+
     private struct Preference: Codable {
         let lookAhead: Bool
-        // 使用可选字符串兼容旧版只有 lookAhead 的 JSON；未知口音回退默认值，不丢失原开关。
+        // 新字段使用可选值，让已有账号的旧 JSON 仍能解码；缺少字段时在 select 中采用默认值。
         let pronunciationAccent: String?
+        let largeText: Bool?
+        let lessonLanguage: String?
+        let autoNext: Bool?
+        let blindMode: Bool?
     }
 
     private func persist() {
         guard !restoring, let accountKey = accountKey else { return }
         // 用 Codable 读写真正的 Bool，损坏数据或字符串 "false" 不会被转换为 true。
-        let value = Preference(lookAhead: lookAhead, pronunciationAccent: pronunciationAccent.rawValue)
+        let value = Preference(lookAhead: lookAhead, pronunciationAccent: pronunciationAccent.rawValue,
+                               largeText: largeText, lessonLanguage: lessonLanguage.rawValue,
+                               autoNext: autoNext, blindMode: blindMode)
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: accountKey) }
     }
     private struct Identity: Codable { let tokenDigest: String; let accountKey: String }
@@ -67,6 +108,11 @@ final class TTSReadingPreferences: ObservableObject {
             .flatMap { try? JSONDecoder().decode(Preference.self, from: $0) }
         lookAhead = value?.lookAhead ?? false
         pronunciationAccent = value?.pronunciationAccent.flatMap(DictionaryAccent.init(rawValue:)) ?? .us
+        // 译文和连续播放默认开启，保持首次阅读的完整体验；盲听不会改写 showTranslation。
+        largeText = value?.largeText ?? false
+        lessonLanguage = value?.lessonLanguage.flatMap(LessonReadingLanguage.init(rawValue:)) ?? .bilingual
+        autoNext = value?.autoNext ?? true
+        blindMode = value?.blindMode ?? false
     }
 
     private static func digest(_ value: String) -> String {

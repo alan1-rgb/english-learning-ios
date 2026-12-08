@@ -46,15 +46,37 @@ final class LessonProgressSaver {
     }
 
     /// 离开页时取消等待窗口并补存最新快照；已有请求先完成，最终位置再发送，不阻塞播放器。
-    func flush() async {
+    // 返回值仅表示本次最新快照是否已保存；自动补存可忽略，手动“完成”需要据此显示失败。
+    @discardableResult
+    func flush() async -> Bool {
         cancelTimer()
         if let worker = worker { _ = await worker.value }
         // 在途写入可能安排了下一窗口；退出时再次取消窗口，直接排空最新快照。
         while !isInvalidated, let latest = latest, latest != saved {
             cancelTimer()
-            guard await persistLatest() else { return }
+            guard await persistLatest() else { return false }
         }
         cancelTimer()
+        return !isInvalidated && latest == saved
+    }
+
+    /// 手动完成只等待 completed=true 被确认，不追赶播放期间不断产生的新位置。
+    /// 后续 tick 仍由原来的节流窗口保存；否则慢网络下 flush 的排空循环可能永远追不上播放器。
+    func flushCompletion() async -> Bool {
+        guard let target = latest, target.completed, !isInvalidated else { return false }
+        cancelTimer()
+        if let worker = worker { _ = await worker.value }
+        guard !isInvalidated else { return false }
+        // 在途请求可能已经保存了同版本的完成标记；之后的位置请求失败不应否定这次完成。
+        if saved?.contentVersion == target.contentVersion, saved?.completed == true {
+            // 完成已被自动重试保存，但当前位置可能还没保存；恢复刚才取消的节流窗口。
+            if let latest = latest, latest != saved { schedule(latest) }
+            return true
+        }
+        guard latest?.contentVersion == target.contentVersion, latest?.completed == true else { return false }
+        cancelTimer()
+        // persistLatest 仍使用同一个 worker 串行提交，并为请求期间新增的位置安排正常节流。
+        return await persistLatest()
     }
 
     /// 读取新正文前先 flush，随后才调用本方法。版本改变时解除 409 停写状态并丢弃旧快照。

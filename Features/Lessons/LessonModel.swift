@@ -14,6 +14,10 @@ final class LessonModel: ObservableObject {
     @Published private(set) var highlightedSentenceIndex: Int?
     @Published private(set) var positionMs = 0
     @Published private(set) var completed = false
+    // completed 立即保留用户意图；另外两项区分保存中和待重试，避免把网络失败伪装成已同步。
+    @Published private(set) var isSavingCompletion = false
+    @Published private(set) var completionErrorMessage: String?
+    private var audioSentenceEndMs: Int?
     @Published private(set) var isActive = false
 
     let audio = LessonAudioPlayer()
@@ -67,10 +71,20 @@ final class LessonModel: ObservableObject {
         }
     }
 
-    func activate() async {
+    func activate(autoNext: Bool = true) async {
         isActive = true
         if lesson == nil { await load() }
-        if lesson != nil, isActive {
+        if let lesson = lesson, isActive {
+            // 恢复时同时参考服务端保存的句子索引，区分“上一句已读完”和“下一句刚开始”。
+            // 关闭自动下一句且位置仍在该句闭区间内时，重新安装句末边界后再准备播放器。
+            audioSentenceEndMs = nil
+            if !autoNext, lesson.sentences.indices.contains(currentSentenceIndex) {
+                let sentence = lesson.sentences[currentSentenceIndex]
+                if sentence.hasTiming, let start = sentence.startMs, let end = sentence.endMs,
+                   (start...end).contains(positionMs) {
+                    audioSentenceEndMs = end
+                }
+            }
             startAudioLoading()
             // 等待的是异步网络任务，不会阻塞主线程；调用方可以确定本轮媒体查询已结束。
             if let audioTask = audioTask { await audioTask.value }
@@ -78,7 +92,7 @@ final class LessonModel: ObservableObject {
     }
 
     func load() async {
-        guard !isLoading else { return }
+        guard !isLoading, !isSavingCompletion else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -97,6 +111,7 @@ final class LessonModel: ObservableObject {
             currentSentenceIndex = progress.sentenceIndex
             positionMs = progress.positionMs
             completed = progress.completed
+            completionErrorMessage = nil
             highlightedSentenceIndex = lesson.sentences.isEmpty ? nil : currentSentenceIndex
         } catch is CancellationError {
             // 离开页面不弹错误；保留为空，下次进入重新获取。
@@ -115,12 +130,32 @@ final class LessonModel: ObservableObject {
         startAudioLoading()
     }
 
-    func selectSentence(_ index: Int, lookAhead: Bool = false) {
+    /// 手动完成仍进入原有串行队列，保证较慢的旧 completed=false 请求不会在最后覆盖它。
+    func markCompleted() async {
+        guard isActive, !isLoading, !isSavingCompletion,
+              !completed || completionErrorMessage != nil,
+              let lesson = lesson, lesson.sentences.indices.contains(currentSentenceIndex) else { return }
+        isSavingCompletion = true
+        completionErrorMessage = nil
+        completed = true
+        scheduleProgress()
+        let saved = await saver.flushCompletion()
+        isSavingCompletion = false
+        if !saved {
+            completionErrorMessage = "完成状态尚未同步，请重试；若正文已更新，请刷新课文后重新标记。"
+        }
+    }
+
+    func selectSentence(_ index: Int, lookAhead: Bool = false, autoNext: Bool = false) {
         guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index) else { return }
         // 手动换句先收好跟读草稿并取消上一句；旧录音和 TTS 不会继续占用麦克风或扬声器。
         speaking.close()
         reading.stop()
         examples.reading.stop()
+        // 没有时间轴时也必须停掉上一句；否则仅更新高亮却仍继续播放旧音频。
+        audio.pause()
+        playWhenAudioReady = false
+        audioSentenceEndMs = nil
         let sentence = lesson.sentences[index]
         currentSentenceIndex = index
         highlightedSentenceIndex = index
@@ -128,10 +163,12 @@ final class LessonModel: ObservableObject {
             // 下载和 AVPlayer 准备阶段都接受最新目标；若最终无媒体，只保存阅读位置。
             positionMs = start
             playWhenAudioReady = true
-            audio.seek(to: start, play: true)
+            // 原音频复用听写已使用的 AVPlayerItem 句末边界，关闭自动下一句时准确停在本句末。
+            audioSentenceEndMs = autoNext ? nil : sentence.endMs
+            audio.seek(to: start, play: true, endMs: audioSentenceEndMs)
         } else if media == nil, !isLoadingAudio, audioErrorMessage == nil, reading.configured {
             // 确认没有课文音频才使用 TTS；媒体查询失败不能当作“没有音频”。
-            readSentence(index, lookAhead: lookAhead)
+            readSentence(index, lookAhead: lookAhead, autoNext: autoNext)
         }
         scheduleProgress()
     }
@@ -148,7 +185,7 @@ final class LessonModel: ObservableObject {
                      lookAhead: lookAhead)
     }
 
-    func readSentence(_ index: Int, lookAhead: Bool) {
+    func readSentence(_ index: Int, lookAhead: Bool, autoNext: Bool = false) {
         guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index),
               media == nil, !isLoadingAudio, audioErrorMessage == nil, reading.configured else { return }
         // 主动朗读优先于跟读设备和例句，先保存尚未上传的录音并停止其他声音。
@@ -156,7 +193,10 @@ final class LessonModel: ObservableObject {
         speaking.suspend()
         playWhenAudioReady = false
         audio.pause()
-        reading.read(sentences: [(index: index, text: lesson.sentences[index].text)], lookAhead: lookAhead)
+        // 保留课文的原始索引：从选中句开始连续播放，而不是把截取后的第一句错误记为第 0 句。
+        let end = autoNext ? lesson.sentences.count : index + 1
+        reading.read(sentences: (index..<end).map { (index: $0, text: lesson.sentences[$0].text) },
+                     lookAhead: lookAhead)
     }
 
     /// 打开跟读面板只选择句子并保存阅读位置，不触发此句的原音频或 TTS。
@@ -173,9 +213,30 @@ final class LessonModel: ObservableObject {
         scheduleProgress()
     }
 
-    func seek(to milliseconds: Int) {
-        guard isActive, audio.isReady else { return }
-        audio.seek(to: milliseconds, play: audio.isPlaying)
+    /// 播放键也遵守自动下一句，避免仅点句时生效、底部播放键却继续播完整段。
+    func togglePlayback(autoNext: Bool) {
+        guard isActive, audio.isReady, let lesson = lesson else { return }
+        if audio.isPlaying {
+            audio.pause()
+            return
+        }
+        let target = positionMs >= audio.durationMs ? 0 : positionMs
+        let index = LessonTimeline.sentenceIndex(at: target, sentences: lesson.sentences) ?? currentSentenceIndex
+        guard autoNext || (lesson.sentences.indices.contains(index) && lesson.sentences[index].hasTiming) else { return }
+        audioSentenceEndMs = autoNext ? nil : lesson.sentences[index].endMs
+        // 停在最后一句的末尾或音频间隙时，单句模式从最近有效句的开头重播。
+        let start = !autoNext && LessonTimeline.sentenceIndex(at: target, sentences: lesson.sentences) == nil
+            ? (lesson.sentences[index].startMs ?? target) : target
+        playWhenAudioReady = true
+        audio.seek(to: start, play: true, endMs: audioSentenceEndMs)
+    }
+
+    func seek(to milliseconds: Int, autoNext: Bool = true) {
+        guard isActive, audio.isReady, let lesson = lesson else { return }
+        let index = LessonTimeline.sentenceIndex(at: milliseconds, sentences: lesson.sentences)
+        // 间隙没有可靠句末，关闭自动下一句时定位但不自动播放，不能悄悄退回整段播放。
+        audioSentenceEndMs = autoNext ? nil : index.flatMap { lesson.sentences[$0].endMs }
+        audio.seek(to: milliseconds, play: audio.isPlaying && (autoNext || index != nil), endMs: audioSentenceEndMs)
     }
 
     func updatePlaybackPosition(_ milliseconds: Int) {
@@ -185,7 +246,9 @@ final class LessonModel: ObservableObject {
         // 原音频暂停时送来的最后一次位置不能把跟读目标挪回之前播放的句子。
         guard speaking.target == nil || audio.isPlaying else { return }
         positionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
-        let index = LessonTimeline.sentenceIndex(at: positionMs, sentences: lesson.sentences)
+        // 时间轴是半开区间；单句恰好停在相邻句起点时，仍保留刚读完的句子，不能误跳到下一句。
+        let highlightPosition = audioSentenceEndMs.map { min(positionMs, max(0, $0 - 1)) } ?? positionMs
+        let index = LessonTimeline.sentenceIndex(at: highlightPosition, sentences: lesson.sentences)
         highlightedSentenceIndex = index
         // 音频间隙没有高亮，但保存最近有效句索引；不能把“不在某句内”编码成非法的 -1。
         if let index = index { currentSentenceIndex = index }
@@ -256,7 +319,8 @@ final class LessonModel: ObservableObject {
                     return
                 }
                 try await self.audio.prepare(
-                    fileURL: fileURL, positionMs: self.positionMs, playWhenReady: self.playWhenAudioReady
+                    fileURL: fileURL, positionMs: self.positionMs, playWhenReady: self.playWhenAudioReady,
+                    endMs: self.audioSentenceEndMs
                 )
                 try Task.checkCancellation()
             } catch is CancellationError {
