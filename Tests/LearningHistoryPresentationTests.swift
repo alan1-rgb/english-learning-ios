@@ -93,9 +93,9 @@ final class LearningHistoryPresentationTests: XCTestCase {
     }
 
     func testFeatureEntriesReuseNotebookAndStatisticsRoutes() {
-        // 锁定页面实际读取的路由配置，尤其避免把“我的生词”接到词书管理页。
+        // 生词本改名后，历史页入口仍须指向 Notebook；不能因名称相近而改接词书管理页。
         let entries = AppNavigationEntry.learningHistoryEntries
-        XCTAssertEqual(entries.map(\.title), ["我的生词", "学习统计"])
+        XCTAssertEqual(entries.map(\.title), ["生词本", "学习统计"])
         XCTAssertEqual(entries.map(\.route), [.notebook, .statistics])
         XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
     }

@@ -50,6 +50,38 @@ final class NotebookPracticeModelTests: XCTestCase {
         XCTAssertEqual(fallback.source, .favorite)
     }
 
+    func testBatchQueueContinuesBeyondFiftyWords() async throws {
+        // 用真实页容量验证整类入口：完成第一批 50 张之后，还必须能读到第 51 张。
+        for source in [NotebookFilter.favorite, .mistaken] {
+            let firstIDs = (1...50).map(String.init)
+            let script = WordbookResponseScript([
+                try notebookPage(firstIDs, next: "server-page-2"), try notebookPage(["50", "51"]),
+                try notebookPage([])
+            ])
+            let harness = try NetworkTestHarness { request in
+                try notebookAssertPracticeRequest(request)
+                return script.handle(request)
+            }
+            let model = NotebookPracticeModel(source: source, service: notebookTestService(harness))
+            await model.loadIfNeeded()
+            for _ in firstIDs {
+                model.flip()
+                await model.rate(.good)
+            }
+            XCTAssertEqual(model.completedCount, 50)
+            XCTAssertFalse(model.isComplete)
+            await model.loadMore()
+            XCTAssertEqual(model.queue.map(\.id), ["51"])
+            XCTAssertEqual(model.totalCount, 51)
+            model.flip()
+            await model.rate(.good)
+            if source == .favorite { await model.loadMore() }
+            XCTAssertTrue(model.isComplete)
+            XCTAssertEqual(model.completedCount, 51)
+            XCTAssertEqual(try wordbookQuery(harness.requests[1])["afterId"], "server-page-2")
+        }
+    }
+
     func testEmptyAndOverlappingPagesRetryOriginalCursorAndStopCycle() async throws {
         let script = WordbookResponseScript([
             try notebookPage([], next: "a"), MockHTTPResponse(statusCode: 503),
