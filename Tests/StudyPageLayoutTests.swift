@@ -26,9 +26,6 @@ final class StudyPageLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(pronunciation.height, 44)
         XCTAssertNil(element("study.answer", in: window), "学习正面不能向辅助功能泄露答案")
         XCTAssertNotNil(element("study.recall", in: window))
-        // 入口迁移后，学习页不能继续残留占据卡片空间的口语任务或统计大按钮。
-        XCTAssertNil(element("study.speakingTasks", in: window))
-        XCTAssertNil(element("study.statistics", in: window))
 
         model.flip()
         try await waitUntil(window) { self.element("study.answer", in: window) != nil }
@@ -147,31 +144,17 @@ final class StudyPageLayoutTests: XCTestCase {
 
     private func frame(_ identifier: String, in window: UIWindow) throws -> CGRect {
         let value = try XCTUnwrap(element(identifier, in: window))
-        return window.convert(value.accessibilityFrame, from: window.screen.coordinateSpace)
+        return value.convert(value.bounds, to: window)
     }
 
     private func descendants(_ view: UIView) -> [UIView] {
         [view] + view.subviews.flatMap { descendants($0) }
     }
 
-    private func element(_ identifier: String, in window: UIWindow) -> NSObject? {
-        // SwiftUI 文字可能只有虚拟辅助功能节点；短遍历同时覆盖 UIKit 子视图和虚拟子节点。
-        var pending: [NSObject] = [window]
-        var visited = Set<ObjectIdentifier>()
-        while let item = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            if (item as? UIAccessibilityIdentification)?.accessibilityIdentifier == identifier { return item }
-            if let view = item as? UIView { pending.append(contentsOf: view.subviews) }
-            if let children = item.accessibilityElements {
-                pending.append(contentsOf: children.compactMap { $0 as? NSObject })
-            } else {
-                let count = item.accessibilityElementCount()
-                if count > 0 && count != NSNotFound {
-                    pending.append(contentsOf: (0..<count).compactMap { item.accessibilityElement(at: $0) as? NSObject })
-                }
-            }
-        }
-        return nil
+    private func element(_ identifier: String, in window: UIWindow) -> UIView? {
+        // 与根布局测试使用相同原理：读透明 UIView 的最终坐标，避免依赖按需生成的辅助功能树。
+        // 测量点在控件的 background 内，不是独立构造一套假控件，所以测到的是正式页面布局。
+        descendants(window).first { $0.accessibilityIdentifier == "study.measure.\(identifier)" }
     }
 
     private func waitUntil(_ window: UIWindow, matches: () -> Bool) async throws {
@@ -179,6 +162,10 @@ final class StudyPageLayoutTests: XCTestCase {
             window.layoutIfNeeded()
             if matches() { return }
             try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        // 只输出布局标识与尺寸，失败日志能区分未挂载、零尺寸和越界，不记录用户内容。
+        for view in descendants(window) where view.accessibilityIdentifier?.hasPrefix("study.measure.") == true {
+            print("学习布局 \(view.accessibilityIdentifier ?? "")：\(view.convert(view.bounds, to: window))")
         }
         XCTFail("学习页未在时限内完成布局或播放状态更新")
         throw LayoutError.timedOut

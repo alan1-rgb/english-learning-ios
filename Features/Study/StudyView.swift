@@ -209,13 +209,13 @@ struct StudyView: View {
                     .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
             }
             .disabled(!model.canGoPrevious)
-            .accessibilityIdentifier("study.previous")
+            .studyMeasured("study.previous")
             Button { navigate(.next) } label: {
                 Label("下一词", systemImage: "arrow.right")
                     .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
             }
             .disabled(!model.canGoNext)
-            .accessibilityIdentifier("study.next")
+            .studyMeasured("study.next")
         }
         .buttonStyle(.plain)
         .foregroundStyle(Tokens.Colors.primary)

@@ -94,7 +94,7 @@ struct StudyFlashcardView: View {
                     .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .semibold)
                     .lineLimit(compact ? 2 : 4)
                     .minimumScaleFactor(0.8)
-                    .accessibilityIdentifier("study.answer")
+                    .studyMeasured("study.answer")
                 if !compact, let definition = StudyText.readable(word?.definition) {
                     Text(definition).lineLimit(3)
                 }
@@ -107,7 +107,7 @@ struct StudyFlashcardView: View {
             // 学习正面不创建释义视图，VoiceOver 也不能在翻面前读到隐藏答案。
             Text("先回忆，再点卡翻面")
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .accessibilityIdentifier("study.recall")
+                .studyMeasured("study.recall")
         }
     }
 
@@ -195,7 +195,7 @@ private struct StudyCardPronunciationView: View {
         .foregroundStyle(Tokens.Colors.primary)
         .accessibilityLabel("\(phonetic ?? "暂无音标")，\(model.isBusy ? "停止播放" : "播放发音")")
         .accessibilityValue(model.notice ?? (model.isPlaying ? "播放中" : (model.isBusy ? "加载中" : "未播放")))
-        .accessibilityIdentifier("study.pronunciation")
+        .studyMeasured("study.pronunciation")
         .onChange(of: preferences.pronunciationAccent) { _ in model.stop() }
         .overlay(alignment: .bottom) {
             if let notice = model.notice {

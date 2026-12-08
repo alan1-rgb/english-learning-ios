@@ -39,7 +39,7 @@ struct StudyRatingButtons: View {
                 .buttonStyle(.plain)
                 .disabled(!canRate)
                 .opacity(canRate ? 1 : 0.5)
-                .accessibilityIdentifier("\(identifierPrefix).rating.\(rating.rawValue)")
+                .studyMeasured("\(identifierPrefix).rating.\(rating.rawValue)")
             }
         }
     }

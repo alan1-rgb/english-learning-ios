@@ -45,7 +45,7 @@ struct SpellingCardView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canSubmitSpelling)
                 .accessibilityHint("只保存首次答案与评级，纠错不改变成绩")
-                .accessibilityIdentifier("study.spelling.next")
+                .studyMeasured("study.spelling.next")
             } else {
                 Spacer(minLength: 0)
                 answerForm
@@ -111,7 +111,7 @@ struct SpellingCardView: View {
                 Text(word.word)
                     .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .bold)
                     .lineLimit(1).minimumScaleFactor(0.6)
-                    .accessibilityIdentifier("study.spelling.solution")
+                    .studyMeasured("study.spelling.solution")
             }
         }
     }
@@ -130,7 +130,7 @@ struct SpellingCardView: View {
                     .onSubmit(checkCorrection)
                     .frame(minHeight: 44)
                     .accessibilityLabel("纠错答案，不改变首次成绩")
-                    .accessibilityIdentifier("study.spelling.correction")
+                    .studyMeasured("study.spelling.correction")
                 Button("检查", action: checkCorrection)
                     .frame(minWidth: 44, minHeight: 44)
                     .disabled(!model.canCorrectSpelling)
