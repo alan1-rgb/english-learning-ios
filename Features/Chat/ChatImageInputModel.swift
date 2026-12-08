@@ -5,6 +5,8 @@ import Foundation
 struct ChatImageAttachment: Identifiable {
     enum Phase: Equatable { case queued, uploading, uploaded, failed }
     let id = UUID()
+    // 新选图片持有压缩数据；历史重发没有本地预览时使用空 Data，但 uploaded 引用仍可直接发送。
+    // 空数据只用于已上传历史项，add 和 uploadPending 都会阻止把它当作新图片上传。
     let payload: ChatImagePayload
     var phase: Phase = .queued
     var progress: Double = 0
@@ -42,6 +44,24 @@ final class ChatImageInputModel: ObservableObject {
             return false
         }
         items.append(ChatImageAttachment(payload: payload))
+        return true
+    }
+
+    /// 编辑重发将历史引用放回同一图片草稿，仍参与五张上限、预览、移除与统一发送。
+    /// 先整体校验再替换，避免非法旧数据只填入一半，或误覆盖用户已有草稿。
+    @discardableResult
+    func restoreReferences(_ references: [ChatImage], localData: [String: Data]) -> Bool {
+        guard !isBusy, references.count <= Self.maximumCount,
+              Set(references.map(\.id)).count == references.count,
+              references.allSatisfy({ UUID(uuidString: $0.id)?.uuidString.lowercased() == $0.id }) else {
+            message = "原消息的图片无法完整填回，请检查图片数量与引用。"
+            return false
+        }
+        items = references.map { image in
+            ChatImageAttachment(payload: ChatImagePayload(data: localData[image.id] ?? Data()),
+                                phase: .uploaded, progress: 1, reference: image)
+        }
+        message = nil
         return true
     }
 
@@ -91,7 +111,13 @@ final class ChatImageInputModel: ObservableObject {
             for id in ids {
                 guard !Task.isCancelled, self.generation == request else { return }
                 guard let index = self.items.firstIndex(where: { $0.id == id }) else { continue }
+                // 无本地数据的历史项已经是 uploaded，不应走到上传分支；异常时明确失败。
                 let payload = self.items[index].payload
+                guard !payload.data.isEmpty else {
+                    self.items[index].phase = .failed
+                    self.items[index].errorMessage = "缺少待上传的图片数据，请重新选择。"
+                    continue
+                }
                 self.items[index].phase = .uploading
                 self.items[index].progress = 0
                 self.items[index].errorMessage = nil

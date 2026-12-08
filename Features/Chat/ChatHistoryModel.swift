@@ -12,6 +12,9 @@ final class ChatHistoryModel: ObservableObject {
     @Published private(set) var audioErrorMessage: String?
     @Published private(set) var turns: [ChatTurnState] = []
     @Published var draft = ""
+    @Published private(set) var resendDraft: ChatResendDraft?
+    let replyPreferences: ChatReplyPreferences
+    private var preferenceObservation: AnyCancellable?
     @Published private(set) var isSending = false
     @Published private(set) var capabilities: ChatCapabilities?
     @Published private(set) var isCheckingCapabilities = false
@@ -44,6 +47,7 @@ final class ChatHistoryModel: ObservableObject {
     // 选图期间不启动自动发送语音，避免未明确确认的图片被另一种输入模式顺带发送。
     var canRecordVoice: Bool {
         canStartTurn && capabilities?.transcriptionAvailable == true && images.items.isEmpty && !images.isBusy
+            && resendDraft == nil
     }
     var canSelectImages: Bool {
         canStartTurn && !voice.isBusy && voice.file == nil && !images.isBusy
@@ -54,6 +58,29 @@ final class ChatHistoryModel: ObservableObject {
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.items.isEmpty)
             && (images.items.isEmpty || capabilities?.visionAvailable == true)
             && draft.utf16.count <= maxTextLength
+            && (resendDraft == nil || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    /// 可以先编辑再检查服务；只在录音、上传或发送占用草稿时禁止覆盖。
+    var canEditResend: Bool {
+        !isLoading && !isSending && !voice.isBusy && voice.file == nil && !images.isBusy
+    }
+
+    @discardableResult
+    func prepareResend(id: String) -> Bool {
+        guard canEditResend, let turn = turns.first(where: { $0.id == id }),
+              let restored = ChatResendDraft(turn: turn),
+              images.restoreReferences(restored.images, localData: restored.localImageData) else { return false }
+        // 所有附件校验成功后才替换文字；这里只填草稿，必须由用户再按发送才创建新轮次。
+        resendDraft = restored
+        draft = restored.text
+        voice.usesVoice = false
+        return true
+    }
+
+    func removeResendAudio() {
+        // 用户可明确移除原音频，文字与图片仍留在输入框；历史轮次完全不变。
+        resendDraft = nil
     }
 
     func canRetry(_ turn: ChatTurnState) -> Bool {
@@ -69,7 +96,9 @@ final class ChatHistoryModel: ObservableObject {
     private var audioGeneration = UUID()
 
     init(conversationId: String, service: ChatService, reading: ChatReadingModel? = nil,
-         voice: ChatVoiceInputModel? = nil, synchronization: ChatConversationSync? = nil) {
+         voice: ChatVoiceInputModel? = nil, synchronization: ChatConversationSync? = nil,
+         replyPreferences: ChatReplyPreferences? = nil) {
+        self.replyPreferences = replyPreferences ?? .shared
         self.conversationId = conversationId
         self.service = service
         let clientID = UUID()
@@ -89,6 +118,8 @@ final class ChatHistoryModel: ObservableObject {
         readingObservation = self.reading.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         voiceObservation = self.voice.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         imageObservation = self.images.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        // 页面通过父模型观察共享偏好，返回其他缓存会话时也立即显示最新选择。
+        preferenceObservation = self.replyPreferences.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         self.voice.canBegin = { [weak self] in self?.canRecordVoice == true }
         self.voice.onWillRecord = { [weak self] in self?.stopAudio(); self?.reading.stop() }
         self.voice.onText = { [weak self] text in
@@ -173,7 +204,8 @@ final class ChatHistoryModel: ObservableObject {
     func send() async {
         guard canSend, let attachments = images.takeReady() else { return }
         // 同步接管全部图片后才启动 SSE，双击发送不会创建两个共享附件的回合。
-        let turn = ChatTurnState(text: draft, key: UUID(), attachments: attachments)
+        let turn = ChatTurnState(text: draft, key: UUID(), attachments: attachments,
+                                 resendDraft: resendDraft, replyLanguage: replyPreferences.language)
         sendBaseline = Set(conversation?.turns.map(\.id) ?? [])
         turns.append(turn)
         await run(turn)
@@ -186,7 +218,9 @@ final class ChatHistoryModel: ObservableObject {
               let audioID = recording.audioID, !audioID.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf16.count <= maxTextLength else { return false }
-        let turn = ChatTurnState(text: text, key: UUID(), recording: recording, transcription: result)
+        var turn = ChatTurnState(text: text, key: UUID(), recording: recording, transcription: result)
+        // 语音自动交接与键盘发送使用同一语言偏好，并各自冻结在轮次中。
+        turn.replyLanguage = replyPreferences.language
         sendBaseline = Set(conversation?.turns.map(\.id) ?? [])
         turns.append(turn)
         isSending = true
@@ -268,7 +302,7 @@ final class ChatHistoryModel: ObservableObject {
             if let key = turn.idempotencyKey {
                 stream = try service.sendTurn(conversationID: conversationId, text: turn.input, key: key,
                                               audioID: turn.localAudioID, imageIDs: turn.localImages.map(\.id),
-                                              clientID: syncClientID)
+                                              clientID: syncClientID, replyLanguage: turn.replyLanguage)
             } else if let id = turn.serverID {
                 stream = try service.retryTurn(conversationID: conversationId, turnID: id, clientID: syncClientID)
             } else { throw APIError.invalidResponse }
@@ -307,7 +341,8 @@ final class ChatHistoryModel: ObservableObject {
                         authoritative = detail.turns.first {
                             !sendBaseline.contains($0.id) && $0.userText == turn.input
                                 && $0.audioId == turn.localAudioID
-                                && $0.images.map(\.id) == turn.localImages.map(\.id) && $0.replyLanguage == "english"
+                                && $0.images.map(\.id) == turn.localImages.map(\.id)
+                                && $0.replyLanguage == turn.replyLanguage.rawValue
                         }
                     }
                     guard let authoritative = authoritative else { throw APIError.invalidResponse }
@@ -320,7 +355,17 @@ final class ChatHistoryModel: ObservableObject {
                     }
                     restore(detail, confirmsSend: true, confirmedTurnID: authoritative.id)
                     // 语音发送与键盘草稿独立，即使碰巧同文也不能清空尚未发送的草稿。
-                    if authoritative.status == .completed, turn.audioID == nil, draft == turn.input { draft = "" }
+                    if authoritative.status == .completed {
+                        if let sentDraft = turn.resendDraft {
+                            // 只清理这次提交的草稿；若用户已经编辑了后续内容，保留其文字与原录音。
+                            if resendDraft?.id == sentDraft.id, draft == turn.input {
+                                draft = ""
+                                resendDraft = nil
+                            }
+                        } else if turn.audioID == nil, draft == turn.input, resendDraft == nil {
+                            draft = ""
+                        }
+                    }
                     activeTurnID = nil
                     // 正式结果已经落库，无需继续等连接 EOF；之后的断线不能把完成态改回失败。
                     return
@@ -395,7 +440,7 @@ final class ChatHistoryModel: ObservableObject {
     private func matchesUnconfirmed(_ turn: ChatTurn, local: ChatTurnState) -> Bool {
         !sendBaseline.contains(turn.id) && turn.userText == local.input
             && turn.audioId == local.localAudioID && turn.images.map(\.id) == local.localImages.map(\.id)
-            && turn.replyLanguage == "english"
+            && turn.replyLanguage == local.replyLanguage.rawValue
     }
 
     private func applySynchronizedEvent(_ event: ChatConversationEvent) {

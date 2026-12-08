@@ -19,11 +19,21 @@ final class ChatListModel: ObservableObject {
     @Published private(set) var selectedScenarioId: String?
     @Published private(set) var isCreating = false
     @Published private(set) var creationMessage: String?
+    // 删除提示与列表加载错误独立，关闭删除提示不会清除 GET 的错误信息。
+    @Published var deletionMessage: String?
+    // 每个 ID 单独锁定：同一会话只能发一次 DELETE，不妨碍删除其他会话。
+    @Published private(set) var deletingIDs: Set<String> = []
 
     static let unavailableMessage = "尚未配置 AI 对话，请联系部署者配置现有 AI 通道；历史仍可回看。"
     private let service: ChatService
     private var creationKeys: [String: UUID] = [:]
     private var listGeneration = UUID()
+    // tombstone（删除标记）只记录服务器确认成功的 ID，避免旧 GET 把已删除会话带回来。
+    // 它随当前账号的列表模型一起释放；会话 ID 不复用，所以本模型存活期间不清除。
+    private var deletedIDs: Set<String> = []
+    // 保存与最新 GET 重叠的删除行。即使 DELETE 先失败、deletingIDs 已清空，
+    // 这次 GET 仍需保留这些行；否则一次缺少该行的旧快照会让失败操作看起来像成功。
+    private var rowsProtectedDuringRefresh: [ChatConversationSummary] = []
     // 导航返回后保留未发送草稿和失败回合的幂等键；整个列表模型随退出登录一起释放。
     private var histories: [String: ChatHistoryModel] = [:]
 
@@ -53,21 +63,65 @@ final class ChatListModel: ObservableObject {
         // 创建后刷新可取代仍在途中、尚不包含新会话的旧 GET；只有最新请求可以更新列表。
         let generation = UUID()
         listGeneration = generation
+        // GET 发起时已经在删除的行，同样属于本轮需要保护的内容。
+        rowsProtectedDuringRefresh = conversations.filter { deletingIDs.contains($0.id) }
         isLoading = true
         errorMessage = nil
-        defer { if listGeneration == generation { isLoading = false } }
+        defer {
+            // 被新 GET 取代的旧任务不能清掉新任务的保护行或加载状态。
+            if listGeneration == generation {
+                isLoading = false
+                rowsProtectedDuringRefresh = []
+            }
+        }
         do {
             let values = try await service.conversations()
             try Task.checkCancellation()
             guard listGeneration == generation else { return }
-            // 不按标题、创建时间或本地格式化时间重排，也不把服务器的 100 条上限伪装成分页。
-            conversations = values
+            // 保留服务端的相对顺序；仅把本轮删除中缺失的行补回末尾，不伪装成分页。
+            var refreshed = values.filter { !deletedIDs.contains($0.id) }
+            var visibleIDs = Set(refreshed.map(\.id))
+            for row in rowsProtectedDuringRefresh where !deletedIDs.contains(row.id) {
+                if visibleIDs.insert(row.id).inserted { refreshed.append(row) }
+            }
+            conversations = refreshed
             hasLoaded = true
         } catch is CancellationError {
             // 系统取消任务不等于空列表；保留旧内容，让下次出现或手动刷新重新尝试。
         } catch {
             guard listGeneration == generation else { return }
             errorMessage = "对话列表加载失败，请重试。"
+        }
+    }
+
+    func deleteConversation(id: String) async {
+        guard !deletingIDs.contains(id), !deletedIDs.contains(id) else { return }
+        deletingIDs.insert(id)
+        deletionMessage = nil
+        // GET 可能比 DELETE 更早发出；在挂起网络请求前就登记保护行，覆盖两种先后顺序。
+        if isLoading, let row = conversations.first(where: { $0.id == id }),
+           !rowsProtectedDuringRefresh.contains(where: { $0.id == id }) {
+            rowsProtectedDuringRefresh.append(row)
+        }
+        defer { deletingIDs.remove(id) }
+        do {
+            try await service.deleteConversation(id: id)
+            // 服务已确认删除成功后必须应用结果，不再用 Task.checkCancellation 丢弃确认。
+            // 先记删除标记，再清列表和历史缓存，后续 GET 都不能重新显示这个 ID。
+            deletedIDs.insert(id)
+            conversations.removeAll { $0.id == id }
+            // 停止历史中的订阅、语音和播放任务，然后释放草稿与回合缓存。
+            histories.removeValue(forKey: id)?.deactivate()
+        } catch is CancellationError {
+            // 取消不代表服务器已确认成功；保留本地行和缓存，并允许之后重试。
+        } catch {
+            // 只改变删除提示：列表加载错误、能力检查和新建状态都不受影响。
+            if case APIError.http(_, _, let message) = error,
+               let message = message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                deletionMessage = message
+            } else {
+                deletionMessage = "删除对话失败，请重试。"
+            }
         }
     }
 

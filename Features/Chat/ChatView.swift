@@ -7,6 +7,8 @@ struct ChatView: View {
     @State private var path: [String] = []
     @State private var showsCreation = false
     @State private var createdConversationId: String?
+    // 非空时表示从详情页切场景；创建成功后替换当前导航目的地，旧会话仍留在列表。
+    @State private var switchingScenarioID: String?
     private let service: ChatService
 
     init(service: ChatService) {
@@ -32,11 +34,24 @@ struct ChatView: View {
                                 .foregroundStyle(Tokens.Colors.textSecondary)
                             Text("更新于 \(ChatTimestamp.text(conversation.updatedAt))")
                                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                .foregroundStyle(Tokens.Colors.textTertiary)
+                                .foregroundStyle(Tokens.Colors.textPrimary)
                         }
                         .padding(.vertical, Tokens.Spacing.xs)
                     }
                     .listRowBackground(Tokens.Colors.card)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        // 不用 destructive role：SwiftUI 的自动消行动画会早于网络确认。
+                        // 只有模型收到 DELETE 成功后才移除行，失败时仍显示原会话。
+                        Button {
+                            Task { await model.deleteConversation(id: conversation.id) }
+                        } label: {
+                            Label(model.deletingIDs.contains(conversation.id) ? "正在删除…" : "删除",
+                                  systemImage: "trash")
+                        }
+                        .tint(Tokens.Colors.error)
+                        .disabled(model.deletingIDs.contains(conversation.id))
+                        .accessibilityIdentifier("chat.delete.\(conversation.id)")
+                    }
                 }
                 if let message = model.errorMessage {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
@@ -65,7 +80,7 @@ struct ChatView: View {
             .navigationTitle("AI 聊天")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { showsCreation = true } label: {
+                    Button { switchingScenarioID = nil; showsCreation = true } label: {
                         Label("新建对话", systemImage: "plus")
                     }
                     .disabled(!model.canOpenCreation)
@@ -74,17 +89,30 @@ struct ChatView: View {
             }
             .navigationDestination(for: String.self) { id in
                 // 列表保存每个会话模型，返回再进入时仍能重放尚未确认的原请求。
-                ChatHistoryView(model: model.history(id: id), service: service)
+                ChatHistoryView(model: model.history(id: id), service: service) {
+                    switchingScenarioID = model.history(id: id).conversation?.scenarioId
+                    showsCreation = true
+                }
+                // 场景切换会在同一个导航层替换会话 ID；显式换身份，避免 StateObject 沿用旧历史。
+                .id(id)
             }
             .refreshable { await model.refresh() }
             // 与现有目录一致：首次读取独立完成，切 Tab 不会把正在检查的能力留在半途。
             .onAppear { Task { await model.refresh() } }
             .sheet(isPresented: $showsCreation, onDismiss: openCreatedConversation) {
-                ChatCreationView(model: model) { detail in
+                ChatCreationView(model: model, currentScenarioID: switchingScenarioID) { detail in
                     createdConversationId = detail.id
                     showsCreation = false
                 }
             }
+        }
+        .alert("删除失败", isPresented: Binding(
+            get: { model.deletionMessage != nil },
+            set: { if !$0 { model.deletionMessage = nil } }
+        )) {
+            Button("知道了", role: .cancel) { model.deletionMessage = nil }
+        } message: {
+            Text(model.deletionMessage ?? "")
         }
     }
 
@@ -92,7 +120,12 @@ struct ChatView: View {
         guard let id = createdConversationId else { return }
         createdConversationId = nil
         // 等 sheet 完成退出再压入导航栈，避免两个系统转场同时争用展示状态。
-        path.append(id)
+        if switchingScenarioID != nil {
+            path = [id]
+        } else {
+            path.append(id)
+        }
+        switchingScenarioID = nil
         Task { await model.refreshConversations() }
     }
 }

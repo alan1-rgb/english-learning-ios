@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor
 struct ChatCreationView: View {
     @ObservedObject var model: ChatListModel
+    // 详情页传入当前场景时，点选其他场景即创建新会话；新建入口仍保留原确认按钮。
+    var currentScenarioID: String? = nil
     let created: (ChatConversationDetail) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -16,9 +18,25 @@ struct ChatCreationView: View {
                     }
                     .listRowBackground(Tokens.Colors.card)
                 }
+                if currentScenarioID != nil {
+                    Text("选择新场景会开启新对话，原对话仍保留在列表中。")
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .listRowBackground(Tokens.Colors.card)
+                }
                 Section("选择对话场景") {
                     ForEach(model.scenarios) { scenario in
-                        Button { model.selectScenario(scenario.id) } label: {
+                        Button {
+                            if currentScenarioID != nil {
+                                Task {
+                                    // 在同一次主线程任务内选中并发起创建，快速连点不能改写前一点击的场景。
+                                    guard !model.isCreating else { return }
+                                    model.selectScenario(scenario.id)
+                                    if let detail = await model.createSelectedConversation() { created(detail) }
+                                }
+                            } else {
+                                model.selectScenario(scenario.id)
+                            }
+                        } label: {
                             HStack(alignment: .top, spacing: Tokens.Spacing.sm) {
                                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                                     Text(scenario.title).fontWeight(.semibold)
@@ -29,7 +47,7 @@ struct ChatCreationView: View {
                                         .foregroundStyle(Tokens.Colors.textSecondary)
                                 }
                                 Spacer(minLength: 0)
-                                if model.selectedScenarioId == scenario.id {
+                                if (currentScenarioID ?? model.selectedScenarioId) == scenario.id {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(Tokens.Colors.primary)
                                 }
@@ -39,8 +57,9 @@ struct ChatCreationView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(model.isCreating || model.isLoadingScenarios)
-                        .accessibilityAddTraits(model.selectedScenarioId == scenario.id ? .isSelected : [])
+                        .disabled(model.isCreating || model.isLoadingScenarios
+                                  || (currentScenarioID != nil && (!model.canCreate || scenario.id == currentScenarioID)))
+                        .accessibilityAddTraits((currentScenarioID ?? model.selectedScenarioId) == scenario.id ? .isSelected : [])
                         .listRowBackground(Tokens.Colors.card)
                     }
                     if let message = model.scenarioMessage {
@@ -61,29 +80,34 @@ struct ChatCreationView: View {
                     Text(message).foregroundStyle(Tokens.Colors.textSecondary)
                         .listRowBackground(Tokens.Colors.card)
                 }
-                Button {
-                    Task {
-                        if let detail = await model.createSelectedConversation() { created(detail) }
+                if currentScenarioID == nil {
+                    Button {
+                        Task {
+                            if let detail = await model.createSelectedConversation() { created(detail) }
+                        }
+                    } label: {
+                        HStack {
+                            if model.isCreating { ProgressView() }
+                            Text(model.isCreating ? "正在创建…" : "创建并进入对话")
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                } label: {
-                    HStack {
-                        if model.isCreating { ProgressView() }
-                        Text(model.isCreating ? "正在创建…" : "创建并进入对话")
-                    }
-                    .frame(maxWidth: .infinity)
+                    // 新建入口保留明确确认；场景切换则在点选场景后直接走同一个创建接口。
+                    .buttonStyle(.appPrimary)
+                    .disabled(!model.canCreate)
+                    .accessibilityIdentifier("chat.confirmCreation")
+                    .listRowBackground(Tokens.Colors.card)
+                } else if model.isCreating {
+                    ProgressView("正在开启新场景…")
+                        .listRowBackground(Tokens.Colors.card)
                 }
-                // 48pt 最小高度和加载指示器颜色由按钮样式提供，不再叠加旧的 44pt 内容高度。
-                .buttonStyle(.appPrimary)
-                .disabled(!model.canCreate)
-                .accessibilityIdentifier("chat.confirmCreation")
-                .listRowBackground(Tokens.Colors.card)
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(Tokens.Colors.background)
             .tint(Tokens.Colors.primary)
             .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-            .navigationTitle("新建对话")
+            .navigationTitle(currentScenarioID == nil ? "新建对话" : "切换场景")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

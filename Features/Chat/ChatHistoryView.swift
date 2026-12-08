@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 struct ChatHistoryView: View {
@@ -6,13 +7,18 @@ struct ChatHistoryView: View {
     @StateObject private var camera = ChatCameraModel()
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var session: AuthSession
-    @FocusState private var inputFocused: Bool
+    // UIKit 输入框通过 Binding 双向同步焦点，编辑重发可直接调起键盘。
+    @State private var inputFocused = false
+    @State private var pasteTask: Task<Void, Never>?
+    @State private var pendingResendID: String?
     // 导航栈可能保留已离开的视图；前台通知只能恢复当前可见会话，不能复活旧订阅。
     @State private var isVisible = false
     private let service: ChatService
+    private let switchScenario: () -> Void
 
-    init(model: ChatHistoryModel, service: ChatService) {
+    init(model: ChatHistoryModel, service: ChatService, switchScenario: @escaping () -> Void) {
         self.service = service
+        self.switchScenario = switchScenario
         _model = StateObject(wrappedValue: model)
     }
 
@@ -31,7 +37,8 @@ struct ChatHistoryView: View {
                         }
                         ForEach(model.turns) { turn in
                             ChatTurnView(turn: turn, model: model, service: service,
-                                         lookAhead: session.readingPreferences.lookAhead)
+                                         lookAhead: session.readingPreferences.lookAhead,
+                                         editResend: { requestResend(turn.id) })
                                 .id(turn.id)
                         }
                     }
@@ -79,6 +86,40 @@ struct ChatHistoryView: View {
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle(model.conversation?.title ?? "对话历史")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button(action: switchScenario) {
+                    Label("切换场景", systemImage: "rectangle.2.swap")
+                }
+                .disabled(model.conversation == nil || !model.canEditResend || camera.isRequestingPermission)
+                .accessibilityIdentifier("chat.switchScenario")
+                Menu {
+                    Picker("回复语言", selection: Binding(
+                        get: { model.replyPreferences.language },
+                        set: { model.replyPreferences.language = $0 }
+                    )) {
+                        ForEach(ChatReplyLanguage.allCases) { language in
+                            Text(language.title).tag(language)
+                        }
+                    }
+                } label: {
+                    Text(model.replyPreferences.language.title)
+                }
+                .accessibilityLabel("回复语言：\(model.replyPreferences.language.title)")
+                .accessibilityIdentifier("chat.replyLanguage")
+            }
+        }
+        .confirmationDialog("替换当前输入草稿？", isPresented: Binding(
+            get: { pendingResendID != nil }, set: { if !$0 { pendingResendID = nil } }
+        ), titleVisibility: .visible) {
+            Button("填入原消息") {
+                if let id = pendingResendID { fillResend(id) }
+                pendingResendID = nil
+            }
+            Button("取消", role: .cancel) { pendingResendID = nil }
+        } message: {
+            Text("当前草稿会替换为这条语音的文字、图片和原录音；原历史不变。")
+        }
         .task {
             // 已取消的出现任务不能重新把离页视图标记为可见。
             guard !Task.isCancelled else { return }
@@ -90,6 +131,9 @@ struct ChatHistoryView: View {
             if !camera.showsCamera {
                 isVisible = false
                 camera.suspend()
+                pasteTask?.cancel()
+                pasteTask = nil
+                inputFocused = false
                 model.deactivate()
             }
         }
@@ -98,6 +142,9 @@ struct ChatHistoryView: View {
             // 权限弹窗本身会短暂 inactive；手指松开仍由触摸控件取消，不能把弹窗误当成离页。
             if phase == .background {
                 camera.suspend()
+                pasteTask?.cancel()
+                pasteTask = nil
+                inputFocused = false
                 model.deactivate()
             } else if phase == .inactive && model.voice.phase != .permission && !camera.isRequestingPermission {
                 model.deactivate()
@@ -141,7 +188,26 @@ struct ChatHistoryView: View {
                 }
             }
             if !model.voice.usesVoice {
-                ChatImageInputView(model: model, camera: camera)
+                ChatImageInputView(model: model, camera: camera, service: service)
+                if let restored = model.resendDraft {
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                        HStack {
+                            Label("编辑文字重发 · 保留原录音", systemImage: "waveform")
+                            Spacer(minLength: 0)
+                            Button("移除录音") { model.removeResendAudio() }
+                                .disabled(model.isSending)
+                        }
+                        Text("修改文字后将发送为新消息，发音点评沿用原录音。")
+                        if !restored.suggestions.isEmpty {
+                            DisclosureGroup("原录音发音点评") {
+                                ChatSuggestionContent(suggestions: restored.suggestions)
+                            }
+                        }
+                    }
+                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .speakerCard()
+                    .accessibilityIdentifier("chat.resendDraft")
+                }
             }
             HStack(alignment: .bottom, spacing: Tokens.Spacing.sm) {
                 Button { model.voice.usesVoice.toggle() } label: {
@@ -149,18 +215,16 @@ struct ChatHistoryView: View {
                         .font(.title3).frame(minWidth: 44, minHeight: 44)
                 }
                 .disabled(model.voice.isBusy || model.voice.file != nil || !model.images.items.isEmpty
-                          || model.images.isBusy || camera.isRequestingPermission)
+                          || model.images.isBusy || camera.isRequestingPermission || model.resendDraft != nil)
                 .accessibilityLabel(model.voice.usesVoice ? "切换键盘输入" : "切换语音输入")
                 .accessibilityIdentifier("chat.inputMode")
                 if model.voice.usesVoice {
                     ChatVoiceInputView(model: model.voice)
                 } else {
-                    TextField("输入英文消息", text: $model.draft, axis: .vertical)
-                        .focused($inputFocused)
-                        .lineLimit(1...5)
-                        // 多行输入保留原来的焦点与行数限制，只统一框外标签、12pt 圆角和留白。
+                    ChatComposerTextView(text: $model.draft, isFocused: $inputFocused,
+                                         onPasteImages: pasteImages)
+                        // 输入框只负责接收系统粘贴动作，图片仍由相册共用的模型处理和上传。
                         .speakerInputStyle(label: "消息")
-                        .accessibilityIdentifier("chat.input")
                     Button { Task { await model.send() } } label: {
                         Image(systemName: "arrow.up")
                     }
@@ -182,7 +246,7 @@ struct ChatHistoryView: View {
             }
             if model.draft.utf16.count > model.maxTextLength {
                 Text("消息过长，请缩短后发送（上限 \(model.maxTextLength) 字符，表情可能占多个字符）。")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Tokens.Colors.error)
             }
             if !model.isSending, let last = model.turns.last, last.status == .pending {
                 Text("上一轮仍在处理中。可下拉刷新，或点击该轮的「检查并重试」。")
@@ -192,6 +256,34 @@ struct ChatHistoryView: View {
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
         .padding(Tokens.Spacing.sm)
         .background(Tokens.Colors.background)
+    }
+
+    private func requestResend(_ id: String) {
+        guard model.canEditResend else { return }
+        if !model.draft.isEmpty || !model.images.items.isEmpty || model.resendDraft != nil {
+            pendingResendID = id
+        } else {
+            fillResend(id)
+        }
+    }
+
+    private func fillResend(_ id: String) {
+        if model.prepareResend(id: id) { inputFocused = true }
+    }
+
+    private func pasteImages(_ images: [UIImage]) {
+        guard model.canSelectImages, !camera.isRequestingPermission else {
+            model.images.message = "当前无法添加图片，请等待处理完成或检查看图服务。"
+            return
+        }
+        // 与相册共用降采样、累计五张校验、上传状态和失败重试；粘贴不自动发送消息。
+        pasteTask = Task {
+            let imported = await model.images.importImages(count: images.count) { index in
+                try ChatImagePayload.make(image: images[index])
+            }
+            guard imported, !Task.isCancelled else { return }
+            await model.images.uploadPending()
+        }
     }
 
     private func scenarioHeader(_ conversation: ChatConversationDetail) -> some View {
@@ -212,6 +304,7 @@ private struct ChatTurnView: View {
     @ObservedObject var model: ChatHistoryModel
     let service: ChatService
     let lookAhead: Bool
+    let editResend: () -> Void
     // 折叠状态保存在轮次模型，增量和最终快照更新不会让建议自行展开。
     private var showsSuggestions: Binding<Bool> {
         Binding(get: { turn.showsSuggestions }, set: { _ in model.toggleSuggestions(id: turn.id) })
@@ -220,7 +313,7 @@ private struct ChatTurnView: View {
     var body: some View {
         VStack(spacing: Tokens.Spacing.sm) {
             if !turn.hidesUserMessage {
-                ChatUserBubble(message: turn.userMessage, model: model, service: service)
+                ChatUserBubble(message: turn.userMessage, model: model, service: service, editResend: editResend)
             }
             HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
@@ -302,6 +395,7 @@ private struct ChatUserBubble: View {
     let message: ChatUserMessage
     @ObservedObject var model: ChatHistoryModel
     let service: ChatService
+    let editResend: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -320,6 +414,12 @@ private struct ChatUserBubble: View {
                 }
                 if let audioId = message.audioId {
                     ChatHistoryAudioButton(audioId: audioId, model: model)
+                    // 操作只回填草稿；用户确认发送后才新增轮次，不修改这条历史。
+                    Button(action: editResend) {
+                        Label("编辑文字重发", systemImage: "square.and.pencil")
+                    }
+                    .disabled(!model.canEditResend)
+                    .accessibilityIdentifier("chat.editResend.\(audioId)")
                 }
                 if !message.text.isEmpty {
                     if message.audioId != nil {

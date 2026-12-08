@@ -7,6 +7,7 @@ import UIKit
 struct ChatImageInputView: View {
     @ObservedObject var model: ChatHistoryModel
     @ObservedObject var camera: ChatCameraModel
+    let service: ChatService
     @State private var showsPhotos = false
     @State private var selection: [PhotosPickerItem] = []
     @State private var importTask: Task<Void, Never>?
@@ -55,7 +56,7 @@ struct ChatImageInputView: View {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: Tokens.Spacing.sm) {
                         ForEach(model.images.items) { item in
-                            ChatImageAttachmentView(item: item, onPreview: {
+                            ChatImageAttachmentView(item: item, service: service, onPreview: {
                                 preview = ChatLocalImagePreview(image: $0)
                             }, onRemove: { model.images.remove(id: item.id) })
                         }
@@ -70,7 +71,7 @@ struct ChatImageInputView: View {
                 }
             }
             if let message = model.images.message {
-                Text(message).foregroundStyle(.red)
+                Text(message).foregroundStyle(Tokens.Colors.error)
             }
         }
         // 系统选择器限制本次剩余额度；模型还会独立校验累计数量，防止连续选图绕过限制。
@@ -130,6 +131,7 @@ struct ChatImageInputView: View {
 @MainActor
 private struct ChatImageAttachmentView: View {
     let item: ChatImageAttachment
+    let service: ChatService
     let onPreview: (UIImage) -> Void
     let onRemove: () -> Void
     @State private var thumbnail: UIImage?
@@ -144,6 +146,10 @@ private struct ChatImageAttachmentView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("预览待发送图片")
+            } else if let reference = item.reference {
+                // 历史重发无需重传图片；沿用历史图片组件鉴权下载、缩略图和放大预览。
+                ChatHistoryImageView(image: reference, service: service)
+                    .frame(width: 88, height: 88).clipped()
             }
             switch item.phase {
             case .queued: Text("等待上传")
@@ -151,7 +157,7 @@ private struct ChatImageAttachmentView: View {
                 ProgressView(value: item.progress)
                 Text(item.progress < 1 ? "上传 \(Int(item.progress * 100))%" : "等待服务器确认…")
             case .uploaded: Label("已上传", systemImage: "checkmark.circle")
-            case .failed: Text("上传失败").foregroundStyle(.red)
+            case .failed: Text("上传失败").foregroundStyle(Tokens.Colors.error)
             }
             if let error = item.errorMessage {
                 Text(error).lineLimit(3).help(error)
@@ -162,7 +168,9 @@ private struct ChatImageAttachmentView: View {
         }
         .frame(width: 100, alignment: .leading)
         .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-        .task(id: item.id) { thumbnail = UIImage(data: item.payload.data) }
+        .task(id: item.id) {
+            thumbnail = item.payload.data.isEmpty ? nil : UIImage(data: item.payload.data)
+        }
     }
 }
 
