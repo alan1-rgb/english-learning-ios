@@ -41,12 +41,14 @@ struct DictionaryLookupView: View {
                     Text("请检查拼写，或稍后重试。")
                         .foregroundStyle(Tokens.Colors.textSecondary)
                     Button("重新查询") { retry += 1 }
+                        .buttonStyle(.appSecondary)
                 }
                 .accessibilityIdentifier("dictionary.empty")
             case .failed:
                 VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                     Text("查词失败，请检查网络后重试。")
                     Button("重试") { retry += 1 }
+                        .buttonStyle(.appSecondary)
                 }
                 .accessibilityIdentifier("dictionary.error")
             case .results:
@@ -65,9 +67,18 @@ struct DictionaryLookupView: View {
         .background(Tokens.Colors.background)
         .tint(Tokens.Colors.primary)
         .navigationTitle("词典")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "输入英文单词")
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // 系统 searchable 无法套用 Speaker 的框外标签和边框；替换为同一 query 的输入控件。
+            // 搜索仍由下方 SearchIdentity 任务响应文字变化，原有防抖、取消与重试逻辑无需复制。
+            TextField("输入英文单词", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .speakerInputStyle(label: "查词")
+                .accessibilityIdentifier("dictionary.query")
+                .padding(Tokens.Spacing.md)
+                .background(Tokens.Colors.background)
+        }
         // 输入与显式重试都是任务身份的一部分，系统在身份改变时先取消旧任务。
         .task(id: SearchIdentity(query: query, retry: retry)) { await model.search(query) }
         .onDisappear { model.cancel() }

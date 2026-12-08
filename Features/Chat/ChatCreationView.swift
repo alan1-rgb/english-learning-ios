@@ -70,8 +70,10 @@ struct ChatCreationView: View {
                         if model.isCreating { ProgressView() }
                         Text(model.isCreating ? "正在创建…" : "创建并进入对话")
                     }
-                    .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                    .frame(maxWidth: .infinity)
                 }
+                // 48pt 最小高度和加载指示器颜色由按钮样式提供，不再叠加旧的 44pt 内容高度。
+                .buttonStyle(.appPrimary)
                 .disabled(!model.canCreate)
                 .accessibilityIdentifier("chat.confirmCreation")
                 .listRowBackground(Tokens.Colors.card)

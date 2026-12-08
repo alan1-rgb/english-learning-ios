@@ -43,8 +43,8 @@ struct GrammarView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     Image(systemName: "chevron.right").accessibilityHidden(true)
                                 }
-                                .padding(Tokens.Spacing.lg)
-                                .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                                // 横向信息与尾部箭头保留，统一卡片内边距和表面，不新增课程锁定等业务状态。
+                                .speakerCard()
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("grammar.point.\(row.id)")
