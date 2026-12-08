@@ -19,6 +19,20 @@ struct DictionaryService {
         ])
     }
 
+    /// 标签名和计数直接采用服务端共享词库统计，不从搜索结果或本机收藏重新计算。
+    func tags() async throws -> DictionaryTagsResponse {
+        try await client.send(path: "api/v1/word-tags")
+    }
+
+    /// 首屏明确使用 afterId=0；后续原样回传服务端游标，不拿最后一行的 ID 猜下一页。
+    /// nil 标签表示浏览全部，只有用户点选标签时才发送 tag；特殊字符交给 URLQueryItem 编码。
+    func browse(tag: String?, afterId: String = "0") async throws -> DictionaryBrowsePage {
+        var query = [URLQueryItem(name: "afterId", value: afterId),
+                     URLQueryItem(name: "limit", value: "50")]
+        if let tag = tag { query.append(URLQueryItem(name: "tag", value: tag)) }
+        return try await client.send(path: "api/v1/words/browse", queryItems: query)
+    }
+
     func word(id: String) async throws -> DictionaryWord {
         try validate(id: id)
         return try await client.send(path: "api/v1/words/\(id)")

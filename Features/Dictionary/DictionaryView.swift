@@ -7,7 +7,8 @@ struct DictionaryView: View {
 
     var body: some View {
         NavigationStack {
-            DictionaryLookupView(service: service)
+            // 仅词典 Tab 展示共享词库入口；课文选词弹层继续保持聚焦当前单词的原有流程。
+            DictionaryLookupView(service: service, showsTagBrowsing: true)
         }
     }
 }
@@ -18,19 +19,34 @@ struct DictionaryView: View {
 struct DictionaryLookupView: View {
     let service: DictionaryService
     let lessonSource: DictionaryLessonSource?
+    let showsTagBrowsing: Bool
     @State private var query: String
     @State private var retry = 0
     @StateObject private var model: DictionarySearchModel
 
-    init(service: DictionaryService, initialQuery: String = "", lessonSource: DictionaryLessonSource? = nil) {
+    init(service: DictionaryService, initialQuery: String = "", lessonSource: DictionaryLessonSource? = nil,
+         showsTagBrowsing: Bool = false) {
         self.service = service
         self.lessonSource = lessonSource
+        self.showsTagBrowsing = showsTagBrowsing
         _query = State(initialValue: initialQuery)
         _model = StateObject(wrappedValue: DictionarySearchModel(fetch: service.search))
     }
 
     var body: some View {
         List {
+            if showsTagBrowsing {
+                Section {
+                    NavigationLink {
+                        DictionaryTagsView(service: service)
+                    } label: {
+                        Label("按标签浏览词库", systemImage: "tag")
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                    }
+                    .accessibilityIdentifier("dictionary.browseTags")
+                }
+                .listRowBackground(Tokens.Colors.card)
+            }
             switch model.phase {
             case .idle:
                 Text("输入英文单词，查看释义和发音。")

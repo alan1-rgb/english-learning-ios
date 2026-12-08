@@ -86,6 +86,19 @@ xcodebuild test \
 
 **协议核对边界与验证交接**：获准参考目录当前没有 W2 实现，也没有可确认的 Web 账号口音设置 API；W2 按任务提供的已部署音频接口接入。Linux 已完成工程/资源静态校验与 Swift 语法解析，未执行 Swift 类型检查、XCTest、模拟器或 archive。合入后由合入方手动触发 `.github/workflows/ios-ipa.yml`，确认真实 XCTest 非零执行且零失败、保留 `xctest-results`，并确认 Release archive 成功。真机还需确认已部署搜索参数兼容、词形还原、有道来源、字面换行、英美发音差异、断网/损坏音频回落、切页/后台停止、账号切换和大字体/深色外观。
 
+## 词典按标签浏览（Phase 3.5）
+
+词典 Tab 的「按标签浏览词库」进入标签目录，展示原始标签名与服务端词数；点击标签进入词条列表，点击词条复用 `DictionaryWordDetailView`。原有详情、收藏/加入词书、真人发音与 TTS 回落继续使用既有实现。课文选词弹层保留原有入口，不额外展示共享词库目录。
+
+- `GET /api/v1/word-tags` 解码 `{items:[{tag,wordCount}],message}`。标签不翻译、不改写大小写、不把考试标签或词频推断成职场分类；词数表示已导入的共享词条数。说明优先展示 `message`，缺失时使用相同统计口径的本地说明。一个词可能属于多个标签，因此不累加标签词数来估算词库总量。
+- `GET /api/v1/words/browse?tag=<原始标签>&afterId=0&limit=50` 加载首屏，「加载更多」原样回传 `nextAfterId`。游标保留字符串以避免大 ID 精度损失，空页和不足 50 条的页面仍按服务端游标决定是否继续；重叠词条按 ID 去重，重复或循环游标停止翻页。「浏览全部词条」省略 `tag` 参数。
+- 初始加载、空目录/空词库、网络错误、显式重试与下拉刷新均有独立反馈。翻页失败保留列表并重试相同游标，刷新失败重试 `afterId=0`；连点不并发翻页，刷新或离页后旧响应不能覆盖新状态。从详情返回保留已加载的词条和游标。请求复用现有会话绑定与鉴权。
+- 页面使用 Speaker 颜色/间距/字体令牌、现有列表形态、按钮样式和 `DictionaryResultRow`。词典页没有 Figma 设计依据，本实现不对应特定 Figma 节点。本机没有 Web 仓库，两个新增接口按本任务已核对的后端契约实现。
+
+新增 `Tests/DictionaryTagsTests.swift` 与 `Tests/DictionaryBrowseTests.swift`，覆盖标签/计数/说明、请求参数与鉴权、游标传递及错误重试、空页与去重、并发取消和旧会话，以及浏览词条进入既有详情并加入词书的 mock 网络链路。源码与测试由现有 XcodeGen 目录规则自动收录。
+
+验证命令为 `python3 Scripts/validate_scaffold.py .`（仓库已有 `.venv` 提供 PyYAML）。本机 Linux 未安装 Swift/Xcode，XCTest、iOS 类型检查和模拟器验证仍需在 macOS 上执行，不能用静态检查替代。人工验收：核对标签原文及词数，选择超过 50 词的标签连续翻页，检查浏览全部、详情/加入词书/朗读、断网重试与返回列表；另检查深色、大字体和 VoiceOver。按仓库现行流程，由合入方在合入后手动运行既有 workflow，确认 XCTest 真正执行且零失败并保留 `.xcresult`，再确认 archive 成功。
+
 ## AI 例句（Features/Examples）
 
 单词详情页与每条课文句子下均提供「AI 例句」入口，点击后就地展开说明、生成按钮和结果，不新增 Tab。每页共用一次 `GET /api/v1/ai/capabilities` 查询；`configured` 和 `examplesAvailable` 必须同时为 `true` 才能使用入口，否则置灰并展示服务端 `message`。能力查询失败可显式重试，不阻断原文阅读。
