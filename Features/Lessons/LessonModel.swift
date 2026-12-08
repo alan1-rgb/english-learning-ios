@@ -25,6 +25,8 @@ final class LessonModel: ObservableObject {
     let speaking: LessonSpeakingModel
     // 例句使用独立朗读模型，不走课文的 onSentenceChange，避免把例句序号写成阅读进度。
     let examples: ExamplesModel
+    // 全课只持有一个讲解目标；切句或离页时统一取消，避免流式结果落到错误的句子下。
+    let explanation: LessonExplanationModel
     let lessonId: String
     private let service: LessonsService
     private let saver: LessonProgressSaver
@@ -41,6 +43,7 @@ final class LessonModel: ObservableObject {
         self.reading = reading ?? TTSReadingModel(service: service.ttsService)
         speaking = service.speakingModel(lessonId: lessonId)
         examples = ExamplesModel(service: service.examplesService)
+        explanation = LessonExplanationModel(service: service.explanationService)
         saver = service.progressSaver(lessonId: lessonId)
         // ObservableObject 不会自动转发子对象通知；转发后句子按钮才能随能力状态刷新。
         readingObservation = self.reading.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
@@ -105,6 +108,7 @@ final class LessonModel: ObservableObject {
             guard isActive else { return }
             // 刷新正文时丢弃旧版本的例句目标和请求，不让历史句子结果附到新正文上。
             examples.close()
+            explanation.close()
             self.lesson = lesson
             saver.prepare(contentVersion: lesson.version)
             let progress = lesson.restoredProgress
@@ -264,6 +268,7 @@ final class LessonModel: ObservableObject {
         isActive = false
         reading.deactivate()
         examples.deactivate()
+        explanation.close()
         speaking.suspend()
         playWhenAudioReady = false
         audioGeneration = UUID()

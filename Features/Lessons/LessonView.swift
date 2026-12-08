@@ -96,11 +96,19 @@ private struct LessonReaderContent: View {
         }
         .onChange(of: preferences.blindMode) { blind in
             // 跟读面板持有原句和录音草稿，进入盲听时收好草稿；原音频及课文 TTS 继续播放。
-            if blind { model.speaking.close(); model.examples.close() }
+            if blind {
+                model.speaking.close()
+                model.examples.close()
+                // 盲听不能继续展示或生成带原句内容的讲解，旧流也必须立即取消。
+                model.explanation.close()
+            }
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .background { model.suspend() }
-            else if phase == .inactive { model.suspend(preservingPermissionRequest: true) }
+            if phase == .background {
+                model.suspend()
+                // 真正进入后台才取消讲解；临时系统弹窗不应丢掉正在等待的首段内容。
+                model.explanation.close()
+            } else if phase == .inactive { model.suspend(preservingPermissionRequest: true) }
         }
     }
 
@@ -172,7 +180,8 @@ private struct LessonReaderContent: View {
         ExamplesCapabilityView(model: model.examples)
         // 紧凑列表单独观察阅读偏好；句子仍使用原始零基索引，供播放和滚动定位复用。
         // 大字号只提高 Dynamic Type 下限，紧凑行内的 ScaledMetric 随环境缩放。
-        LessonSentenceList(model: model, preferences: preferences, lesson: lesson) { index in
+        // 查词 sheet 与内嵌讲解都沿用本页服务，不重新创建或读取下一账号的客户端。
+        LessonSentenceList(model: model, preferences: preferences, lesson: lesson, service: service) { index in
             openSentenceDictation(lesson: lesson, index: index)
         }
         .modifier(LessonReadingTextSize(largeText: preferences.largeText))

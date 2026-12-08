@@ -4,17 +4,21 @@ import SwiftUI
 @MainActor
 struct WordbookView: View {
     @StateObject private var model: WordbookListModel
+    // 课文收藏与词书成员是后端的不同资源；现有生词本页同时展示它们，收藏后可以直接读回。
+    @StateObject private var favorites: WordbookFavoritesModel
     @State private var showingCreate = false
     @State private var editingPriority: Wordbook?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(service: WordbookService) {
         _model = StateObject(wrappedValue: WordbookListModel(service: service))
+        _favorites = StateObject(wrappedValue: WordbookFavoritesModel(service: service))
     }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
+                favoriteWords
                 Text("选择新词来源，安排自己的词书。")
                     .foregroundStyle(Tokens.Colors.textSecondary)
                 if let notice = model.notice { Text(notice).foregroundStyle(Tokens.Colors.primary) }
@@ -52,12 +56,53 @@ struct WordbookView: View {
                     .accessibilityIdentifier("wordbook.create")
             }
         }
-        .refreshable { await model.refresh() }
-        .onAppear { Task { await model.refresh() } }
+        .refreshable {
+            await favorites.refresh()
+            await model.refresh()
+        }
+        .onAppear {
+            // 返回生词本重新读回服务端收藏，确保课文 sheet 中刚保存的单词立即可见。
+            Task { await favorites.refresh() }
+            Task { await model.refresh() }
+        }
         .sheet(isPresented: $showingCreate) { WordbookCreateView(model: model) }
         .sheet(item: $editingPriority) { WordbookPriorityView(book: $0, model: model) }
         // 参考 swipe-flipping-cards 的 ease-out 300ms；仅对选书反馈应用，不对整个长列表翻转。
         .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.savingBookId)
+    }
+
+    private var favoriteWords: some View {
+        LearningContentSection("生词收藏") {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                if favorites.isLoading { ProgressView("正在读取收藏…") }
+                if favorites.hasLoaded && favorites.words.isEmpty {
+                    Text("暂无收藏，可在课文中点词并收藏到生词本。")
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                }
+                ForEach(favorites.words) { word in
+                    NavigationLink {
+                        // 收藏列表继续打开同一个词典详情，不复制释义、发音和加入词书逻辑。
+                        DictionaryWordDetailView(wordID: word.id, service: DictionaryService(client: model.service.client))
+                    } label: {
+                        DictionaryResultRow(word: word)
+                    }
+                    .buttonStyle(.plain)
+                    Divider()
+                }
+                if let error = favorites.errorMessage {
+                    Text(error).foregroundStyle(Tokens.Colors.error)
+                    Button("重试读取收藏") {
+                        Task { await favorites.retry() }
+                    }
+                    .disabled(favorites.isLoading)
+                }
+                if favorites.nextAfterId != nil {
+                    Button("加载更多收藏") { Task { await favorites.loadNext() } }
+                        .disabled(favorites.isLoading)
+                }
+            }
+        }
+        .accessibilityIdentifier("wordbook.favorites")
     }
 
     private func bookCard(_ book: Wordbook) -> some View {

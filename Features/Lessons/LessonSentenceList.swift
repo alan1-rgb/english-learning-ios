@@ -7,9 +7,12 @@ struct LessonSentenceList: View {
     @ObservedObject var model: LessonModel
     @ObservedObject var preferences: TTSReadingPreferences
     let lesson: LessonDetail
+    // 查词与详解从课文服务派生，继续使用进入本页时绑定的登录会话。
+    let service: LessonsService
     // 听写模型由 LessonView 持有（返回正文保留待确认提交），这里只回调句索引。
     let openDictation: (Int) -> Void
     @State private var expandedIndex: Int?
+    @State private var lookupSelection: LessonLookupSelection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
@@ -35,6 +38,20 @@ struct LessonSentenceList: View {
                 }
             }
         }
+        .sheet(item: $lookupSelection) { selection in
+            NavigationStack {
+                // 复用词典搜索、词形还原和详情；这里只提供初始单词和关闭按钮。
+                DictionaryLookupView(service: service.dictionaryService, initialQuery: selection.query,
+                                     lessonSource: DictionaryLessonSource(lessonId: lesson.id,
+                                                                         contentVersion: lesson.version,
+                                                                         sentenceIndex: selection.sentenceIndex))
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("关闭") { lookupSelection = nil }
+                        }
+                    }
+            }
+        }
         // 切换语言或正文来源时收起旧操作面板，避免旧版本的跟读或例句继续占用声音。
         .onChange(of: preferences.lessonLanguage) { _ in closeActions() }
         .onChange(of: lesson.id) { _ in closeActions() }
@@ -46,27 +63,20 @@ struct LessonSentenceList: View {
             sentence: sentence, language: preferences.lessonLanguage
         )
         return HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xxs) {
-            Button {
-                // 点选只走原来的播放与阅读定位逻辑，不改变语言偏好或显示范围。
+            LessonSentenceText(presentation: presentation, index: index, selectSentence: {
+                // 译文、标点与文字间空白继续调用原来的播放入口；单词链接独立处理查词。
                 model.selectSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
-            } label: {
-                LessonSentenceText(presentation: presentation, index: index)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            }, lookup: { word in
+                // 查词详情可以发音，先停止课文及面板音频，避免两个来源同时播放。
+                model.suspend()
+                lookupSelection = LessonLookupSelection(sentenceIndex: index, word: word)
+            })
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("lesson.sentence.\(index)")
             .accessibilityAddTraits(model.highlightedSentenceIndex == index ? .isSelected : [])
             .accessibilityHint(playbackHint(sentence))
-            .contextMenu {
-                if model.media == nil {
-                    Button {
-                        model.readSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
-                    } label: {
-                        Label("朗读此句", systemImage: "speaker.wave.2")
-                    }
-                    .disabled(!model.reading.configured || model.isLoadingAudio || model.audioErrorMessage != nil)
-                }
+            .accessibilityAction(named: "播放此句") {
+                model.selectSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
             }
             // 操作按钮与正文按钮互为同级，避免展开、录音或生成例句时误触正文播放。
             Button {
@@ -83,6 +93,17 @@ struct LessonSentenceList: View {
             .accessibilityLabel("第 \(index + 1) 句操作")
             .accessibilityValue(expandedIndex == index ? "已展开" : "已收起")
             .accessibilityIdentifier("lesson.actions.\(index)")
+            .contextMenu {
+                // 旧的朗读菜单移到操作按钮上，避免整段 contextMenu 抢走单词的长按查词。
+                if model.media == nil {
+                    Button {
+                        model.readSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
+                    } label: {
+                        Label("朗读此句", systemImage: "speaker.wave.2")
+                    }
+                    .disabled(!model.reading.configured || model.isLoadingAudio || model.audioErrorMessage != nil)
+                }
+            }
         }
         // 高亮由整行浅蓝底和 VoiceOver 选中状态共同表达，不再画每句的圆角卡片。
         .background(model.highlightedSentenceIndex == index ? Tokens.Colors.surfaceBlue : .clear)
@@ -118,6 +139,11 @@ struct LessonSentenceList: View {
             .disabled(model.speaking.capabilities?.transcriptionAvailable != true)
             .accessibilityLabel("跟读第 \(index + 1) 句")
             .accessibilityIdentifier("lesson.speaking.open.\(index)")
+            // 入口与结果共用一个观察子视图，流式更新不需要重建整篇课文。
+            // 此组件只内嵌显示讲解，不创建 NavigationLink 或独立详解页。
+            LessonExplanationView(model: model.explanation,
+                                  target: LessonExplanationTarget(lesson: lesson, index: index),
+                                  onWillOpen: { model.suspend() })
             if let target = model.speaking.target,
                target.sentenceIndex == index, target.contentVersion == lesson.version {
                 LessonSpeakingView(model: model.speaking, target: target)
@@ -138,45 +164,8 @@ struct LessonSentenceList: View {
         // 收起面板必须停止其声音并保留跟读草稿，不能让不可见的录音继续运行。
         model.examples.close()
         model.speaking.close()
+        model.explanation.close()
+        lookupSelection = nil
         expandedIndex = nil
-    }
-}
-
-/// 英文和小字译文组成同一个 Text，在同一段落内连续排版，不再上下堆两块文字。
-/// 短句保持单行；长句和辅助大字号自然换行，不能用 lineLimit(1) 截断课文。
-private struct LessonSentenceText: View {
-    let presentation: LessonSentencePresentation
-    let index: Int
-    @ScaledMetric(relativeTo: .body) private var englishSize = Tokens.Typography.bodyTextMedium.size
-    @ScaledMetric(relativeTo: .footnote) private var translationSize = Tokens.Typography.bodyTextSmall.size
-    @ScaledMetric(relativeTo: .body) private var lineHeight = Tokens.Typography.bodyTextMedium.lineHeight
-
-    var body: some View {
-        text
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            // Speaker Table Views 101:759 未读到。本行只回退现有 Typography 的最小行高，
-            // 不声称采用 Table Views 实测几何；自然字体行高更大时允许增高，不裁字。
-            .frame(minHeight: lineHeight, alignment: .leading)
-    }
-
-    private var text: Text {
-        if let placeholder = presentation.placeholder {
-            // 缺失译文时保留句号与明确提示，方便定位；不额外显示未选择的英文。
-            return Text("\(index + 1). \(placeholder)")
-                .font(.system(size: translationSize))
-                .foregroundColor(Tokens.Colors.textTertiary)
-        }
-        let english = Text(verbatim: presentation.english ?? "")
-            .font(.system(size: englishSize))
-            .kerning(Tokens.Typography.bodyTextMedium.letterSpacing)
-            .foregroundColor(Tokens.Colors.textPrimary)
-        let translation = Text(verbatim: presentation.translation ?? "")
-            .font(.system(size: translationSize))
-            .kerning(Tokens.Typography.bodyTextSmall.letterSpacing)
-            .foregroundColor(Tokens.Colors.textTertiary)
-        // 使用普通空格连接文字，不猜测设计稿中的固定列宽或两种语言的宽度比例。
-        let separator = presentation.english != nil && presentation.translation != nil ? " " : ""
-        return english + Text(separator) + translation
     }
 }
