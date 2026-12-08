@@ -152,7 +152,9 @@ final class LessonPlayerIntegrationTests: XCTestCase {
             }
             return MockHTTPResponse(statusCode: 204)
         }
-        let model = LessonModel(lessonId: "10", service: lessonsTestService(harness))
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service)
+        retainNetworkUntilProgressSaved(model: model, service: service, harness: harness)
         defer { model.deactivate(); withExtendedLifetime(harness) {} }
         // 模拟同页重入保留的单句偏好，首次下载失败会清掉运行时范围。
         model.audio.cycleLoopMode()
@@ -272,7 +274,9 @@ final class LessonPlayerIntegrationTests: XCTestCase {
                 return MockHTTPResponse(statusCode: 404)
             }
         }
-        let model = LessonModel(lessonId: "10", service: lessonsTestService(harness))
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service)
+        retainNetworkUntilProgressSaved(model: model, service: service, harness: harness)
         await model.activate()
         let ready = expectation(description: "媒体下载并准备就绪")
         let observation = model.audio.$isReady.filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
@@ -283,6 +287,35 @@ final class LessonPlayerIntegrationTests: XCTestCase {
         return (model, harness)
     }
 
+    private func retainNetworkUntilProgressSaved(model: LessonModel, service: LessonsService,
+                                                harness: NetworkTestHarness) {
+        // deactivate 会启动异步补存；原先同步 defer 结束就销毁 URLSession，迟到的保存会使宿主崩溃。
+        // 异步 teardown 持有同一个 service 和 harness，等待同一保存队列排空后才释放测试网络。
+        addTeardownBlock { @MainActor in
+            model.deactivate()
+            await service.progressSaver(lessonId: "10").flush()
+            withExtendedLifetime(harness) { }
+        }
+    }
+
+    func testGeneratedAudioSurvivesServiceDownloadBeforePlayback() async throws {
+        let data = try silentAudioData()
+        let harness = try NetworkTestHarness { request in
+            XCTAssertEqual(request.url?.path, "/api/v1/media/99/content")
+            return MockHTTPResponse(headers: ["Content-Type": "audio/x-caf"], chunks: [data])
+        }
+        let service = lessonsTestService(harness)
+        let url = try await service.downloadMedia(id: "99")
+        defer { try? FileManager.default.removeItem(at: url); withExtendedLifetime(harness) { } }
+        // 直接验证快照到下载文件再到 AVFoundation 的链路，失败会抛出原始错误，而非等“就绪”超时。
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration)
+        let playable = try await asset.load(.isPlayable)
+        XCTAssertTrue(playable, "下载文件后缀：\(url.pathExtension)")
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.01)
+    }
+
     private func silentAudioData() throws -> Data {
         // 生成两秒 CAF 后立即读成响应数据并删除源文件，下载副本由播放器 reset 负责清理。
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
@@ -291,7 +324,9 @@ final class LessonPlayerIntegrationTests: XCTestCase {
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 88_200))
         buffer.frameLength = buffer.frameCapacity
         try XCTUnwrap(buffer.floatChannelData?[0]).initialize(repeating: 0, count: Int(buffer.frameLength))
-        do {
+        // AVAudioFile 是 Objective-C 对象；读取字节快照前必须排空自动释放池，让写入句柄关闭。
+        // 只离开 Swift 的 do 作用域不保证底层句柄已经释放，快照可能缺少最终文件头或音频数据。
+        try autoreleasepool {
             let file = try AVAudioFile(forWriting: url, settings: format.settings)
             try file.write(from: buffer)
         }
