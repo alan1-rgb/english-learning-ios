@@ -62,7 +62,7 @@ private struct LessonReaderContent: View {
     let service: LessonsService
 
     var body: some View {
-        // 根视图已经用 safeAreaInset 放置胶囊 TabBar，这里不能再嵌套底部插入区。
+        // 根层通过 VStack 为胶囊 TabBar 实际分配高度，本页只在剩余内容区域内排版。
         // VStack 让正文和播放器各占一块实际高度；播放器变高时，滚动区会自动缩短，
         // 而不是被播放器盖住。正文自身的 padding 继续为最后一句保留底部阅读间距。
         VStack(spacing: 0) {

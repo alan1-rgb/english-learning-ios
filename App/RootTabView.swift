@@ -29,22 +29,26 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        TabView(selection: $selection) {
-            ForEach(AppTab.allCases) { tab in
-                page(for: tab)
-                    .tag(tab)
-                    .tabItem {
-                        Label(tab.title, systemImage: tab.symbol)
-                    }
-                    // iOS 16 支持隐藏系统 TabBar；每个子页面都声明，切页时不会恢复系统栏。
-                    .toolbar(.hidden, for: .tabBar)
+        RootTabLayout {
+            TabView(selection: $selection) {
+                ForEach(AppTab.allCases) { tab in
+                    page(for: tab)
+                        .tag(tab)
+                        .tabItem {
+                            Label(tab.title, systemImage: tab.symbol)
+                        }
+                        // iOS 16 支持隐藏系统 TabBar；每个子页面都声明，切页时不会恢复系统栏。
+                        .toolbar(.hidden, for: .tabBar)
+                }
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            // safeAreaInset 会为导航栏预留空间，正文不会被覆盖，也会避开 Home 指示条。
+            // 根容器也明确隐藏系统栏，避免导航栈首次挂载或键盘改变安全区时恢复系统栏占位。
+            // 子页面上的声明继续保留，确保切换 Tab 后同样生效。
+            .toolbar(.hidden, for: .tabBar)
+        } bar: {
+            // 底栏由根 VStack 实际分配高度，不再依赖 TabView 向导航栈传递底部 inset。
             CapsuleTabBar(selection: $selection)
                 .padding(.horizontal, Tokens.Spacing.md)
-                .padding(.vertical, Tokens.Spacing.xs)
+                .padding(.vertical, Tokens.Spacing.xxs)
                 .background(Tokens.Colors.background)
         }
     }
@@ -104,9 +108,8 @@ private struct CapsuleTabBar: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    // Speaker 未选中使用明暗正文色，选中使用蓝色图标与蓝色表面。
-                    // 实测未提供精确尺寸，保留 20pt 图标、56pt 最小高度与 44pt 触摸目标。
-                    // 胶囊形状和滑动方式仍使用既有实现，不把四个无标签样例替换为本应用的入口。
+                    // 图标缩为 18pt、选中胶囊最小高缩为 46pt，但整块点击区域仍不小于 44pt。
+                    // 使用最小高度而非固定高度，大字号可以自然撑高底栏，不会裁掉中文标签。
                     .foregroundStyle(selection == tab ? Tokens.Colors.primary : Tokens.Colors.textPrimary)
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, maxWidth: .infinity)
                     .frame(minHeight: Tokens.TabBar.minimumItemHeight)
@@ -126,7 +129,9 @@ private struct CapsuleTabBar: View {
                 .accessibilityIdentifier("tab.\(tab.rawValue)")
             }
         }
-        .padding(Tokens.Spacing.xs)
+        // 横向留白保持 8pt，上下留白从 8pt 减为 4pt；根层外侧上下留白也同样减半。
+        .padding(.horizontal, Tokens.Spacing.xs)
+        .padding(.vertical, Tokens.Spacing.xxs)
         .background(Tokens.Colors.card, in: Capsule())
         // 动画限定在导航栏内；开启“减弱动态效果”时立即切换，避免横向滑动。
         .animation(reduceMotion ? nil : Tokens.Motion.tabSelection, value: selection)

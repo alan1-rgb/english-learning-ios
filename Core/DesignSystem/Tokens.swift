@@ -150,9 +150,10 @@ enum Tokens {
 
     enum TabBar {
         // 图形结构参考 tab-bar-18-133.png、tab-bar-133-295.png 的悬浮胶囊与滑动选中态。
-        // 原稿只有图标；此处为五个中文入口增加文字，以下为适配 iPhone 的初始尺寸。
-        static let iconSize: CGFloat = 20
-        static let minimumItemHeight: CGFloat = 56
+        // 原稿只有图标；五个中文入口使用紧凑尺寸。46pt 是项目/选中胶囊的最小高度，
+        // 加上内外各一组 4pt 上下留白后，根底栏正常字号占高 62pt（不含 Home 安全区）。
+        static let iconSize: CGFloat = 18
+        static let minimumItemHeight: CGFloat = 46
         static let minimumTouchSize: CGFloat = 44
     }
 }
