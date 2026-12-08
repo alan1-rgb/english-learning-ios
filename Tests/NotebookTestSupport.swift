@@ -46,7 +46,7 @@ func notebookModelFixture() throws -> NotebookWord {
     try JSONDecoder().decode(NotebookWord.self, from: JSONSerialization.data(withJSONObject: notebookWordFixture()))
 }
 
-/// 自由练习的每个请求都经过此检查，任何正式学习预览、评分或排期写入都会明确失败。
+/// 检查练习分页请求，确保没有误用正式学习的预览或队列接口；掌握写入另行核验正文。
 func notebookAssertPracticeRequest(_ request: URLRequest,
                                    file: StaticString = #filePath, line: UInt = #line) throws {
     XCTAssertEqual(request.httpMethod, "GET", file: file, line: line)
@@ -54,7 +54,8 @@ func notebookAssertPracticeRequest(_ request: URLRequest,
     let query = try wordbookQuery(request)
     XCTAssertEqual(Set(query.keys), Set(["filter", "afterId", "limit"]), file: file, line: line)
     XCTAssertEqual(query["limit"], "50", file: file, line: line)
-    XCTAssertTrue(["favorite", "mistaken"].contains(query["filter"] ?? ""), file: file, line: line)
+    // paused 是生词合并分页的第二条流，仍然只读取既有接口。
+    XCTAssertTrue(["favorite", "mistaken", "paused"].contains(query["filter"] ?? ""), file: file, line: line)
     XCTAssertNotNil(query["afterId"], file: file, line: line)
     XCTAssertNil(request.httpBody, file: file, line: line)
     XCTAssertNil(request.httpBodyStream, file: file, line: line)

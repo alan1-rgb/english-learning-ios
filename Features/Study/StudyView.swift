@@ -41,11 +41,11 @@ struct StudyView: View {
                         .buttonStyle(.bordered)
                         .tint(Tokens.Colors.primary)
                         .accessibilityIdentifier("study.statistics")
-                        // 笔记本是学习 Tab 内的新页面；进入它不会清空当前正式学习卡片或增加 Tab。
+                        // 生词本继续使用 Notebook 路由；改名只统一入口文案，不清空当前学习卡片或增加 Tab。
                         NavigationLink {
                             NotebookView(service: model.notebookService)
                         } label: {
-                            Label("笔记本", systemImage: "book.closed")
+                            Label("生词本", systemImage: "book.closed")
                                 .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
                         }
                         .buttonStyle(.bordered)
@@ -127,11 +127,12 @@ struct StudyView: View {
                     .accessibilityIdentifier("study.grammar")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    // 从学习页推入生词本，返回时保留当前卡片与尚未确认的评分。
+                    // 这个工具栏入口实际打开词书，明确写“词书”可避免与上方 Notebook 生词本入口同名。
+                    // 继续使用现有导航栈，返回时保留当前卡片与尚未确认的评分。
                     NavigationLink {
                         WordbookView(service: model.wordbookService)
                     } label: {
-                        Label("生词本", systemImage: "books.vertical")
+                        Label("词书", systemImage: "books.vertical")
                     }
                     .accessibilityIdentifier("study.wordbook")
                 }

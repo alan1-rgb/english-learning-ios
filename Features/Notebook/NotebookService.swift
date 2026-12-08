@@ -9,7 +9,8 @@ struct NotebookService {
         self.client = client.scopedToCurrentSession()
     }
 
-    func words(filter: NotebookFilter, afterId: String = "0") async throws -> NotebookPage {
+    // 网络层保留 paused 原始查询，页面层负责将它归并到生词页签。
+    func words(filter: NotebookQueryFilter, afterId: String = "0") async throws -> NotebookPage {
         try await client.send(path: "api/v1/me/words", queryItems: [
             URLQueryItem(name: "filter", value: filter.rawValue),
             URLQueryItem(name: "afterId", value: afterId),
@@ -35,18 +36,16 @@ struct NotebookService {
 
     func updateFlag(wordId: String, action: NotebookAction) async throws {
         struct Body: Encodable {
-            let favorite: Bool?
-            let mistaken: Bool?
+            let favorite: Bool
         }
         try validateID(wordId)
-        guard action == .unfavorite || action == .clearMistaken else {
+        guard action == .favorite || action == .unfavorite else {
             throw APIError.invalidRequest("状态操作必须使用 status 接口。")
         }
-        // Optional 未赋值的属性不会被编码；每次 PATCH 只发送用户刚修改的那一个标记。
+        // 书签只修改 favorite，不顺带清除错词、恢复暂停或重置掌握状态。
         try await client.sendIgnoringResponse(
             path: "api/v1/me/words/\(wordId)", method: .patch,
-            body: Body(favorite: action == .unfavorite ? false : nil,
-                       mistaken: action == .clearMistaken ? false : nil)
+            body: Body(favorite: action == .favorite)
         )
     }
 

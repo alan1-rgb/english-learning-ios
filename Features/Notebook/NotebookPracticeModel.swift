@@ -1,8 +1,8 @@
 import Foundation
 import Combine
 
-/// 自由练习只持有读分页的闭包，没有 StudyService，也没有任何写入学习进度的入口。
-/// Again/Hard 只将当前词放回本轮队列，Good/Easy 只完成本轮的该词；退出后不保存这些选择。
+/// 自由练习不持有 StudyService，也不调用正式评分接口。
+/// 忘记、困难、良好只改变本轮顺序；轻松仅通过既有状态接口标记掌握，不提交评分或排期参数。
 @MainActor
 final class NotebookPracticeModel: ObservableObject {
     @Published private(set) var source: NotebookFilter
@@ -14,22 +14,28 @@ final class NotebookPracticeModel: ObservableObject {
     @Published private(set) var hasLoaded = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var nextAfterId: String? = "0"
+    @Published private(set) var isSaving = false
+    @Published private(set) var masteryError: String?
     // 同一单词连续重练也更换卡片身份，让 SwiftUI 将它当作新一次展示。
     @Published private(set) var presentationID = UUID()
+    // 空页和切换到 paused 首屏时也改变身份，让视图继续加载，而不是误停在空白卡片。
+    @Published private(set) var pageID = UUID()
 
-    private let fetchPage: (NotebookFilter, String) async throws -> NotebookPage
+    private let service: NotebookService
+    private var pagination: NotebookPagination
     private var generation = UUID()
     private var seenIDs: Set<String> = []
-    private var seenCursors: Set<String> = []
 
     init(source: NotebookFilter, service: NotebookService) {
-        self.source = source.supportsPractice ? source : .favorite
-        fetchPage = { try await service.words(filter: $0, afterId: $1) }
+        let source = source.supportsPractice ? source : .favorite
+        self.source = source
+        self.service = service
+        pagination = NotebookPagination(filter: source)
     }
 
     var currentWord: NotebookWord? { queue.first }
-    var canRate: Bool { currentWord != nil && isFlipped && !isLoading }
-    var isComplete: Bool { hasLoaded && queue.isEmpty && nextAfterId == nil && !isLoading }
+    var canRate: Bool { currentWord != nil && isFlipped && !isLoading && !isSaving && masteryError == nil }
+    var isComplete: Bool { hasLoaded && queue.isEmpty && nextAfterId == nil && !isLoading && !isSaving }
 
     func loadIfNeeded() async {
         guard !hasLoaded, !isLoading else { return }
@@ -37,22 +43,23 @@ final class NotebookPracticeModel: ObservableObject {
     }
 
     func loadMore() async {
-        guard !isLoading, let cursor = nextAfterId else { return }
+        guard !isLoading, !isSaving, masteryError == nil, let cursor = nextAfterId else { return }
         let current = generation
         isLoading = true
         errorMessage = nil
         defer { if current == generation { isLoading = false } }
         do {
-            let page = try await fetchPage(source, cursor)
+            let page = try await service.words(filter: pagination.queryFilter, afterId: cursor)
             try Task.checkCancellation()
             guard current == generation else { return }
-            // 保留已经练过的 ID，重叠页不能把完成的词再次当成新词加入本轮。
-            let newWords = page.items.filter { seenIDs.insert($0.id).inserted }
+            // 已完成的 ID 仍保留：收藏与暂停分页重叠时，不能把已练过的词再次加入本轮。
+            let newWords = page.items.filter { source.contains($0) && seenIDs.insert($0.id).inserted }
             queue.append(contentsOf: newWords)
             totalCount = seenIDs.count
-            seenCursors.insert(cursor)
-            nextAfterId = page.nextAfterId.flatMap { seenCursors.contains($0) ? nil : $0 }
+            pagination.accept(page, requestedCursor: cursor)
+            nextAfterId = pagination.nextAfterId
             hasLoaded = true
+            pageID = UUID()
         } catch is CancellationError {
         } catch {
             guard current == generation else { return }
@@ -61,24 +68,26 @@ final class NotebookPracticeModel: ObservableObject {
     }
 
     func restart(source: NotebookFilter) async {
-        guard source.supportsPractice else { return }
+        // 掌握写入期间不能切源或重开一轮，否则响应可能推进另一类的卡片。
+        guard source.supportsPractice, !isSaving else { return }
         generation = UUID()
         self.source = source
         queue = []
         seenIDs = []
-        seenCursors = []
+        pagination = NotebookPagination(filter: source)
         nextAfterId = "0"
         completedCount = 0
         totalCount = 0
         hasLoaded = false
         isLoading = false
         isFlipped = false
+        masteryError = nil
         presentationID = UUID()
         await loadMore()
     }
 
     func flip() {
-        guard currentWord != nil else { return }
+        guard currentWord != nil, !isSaving else { return }
         isFlipped.toggle()
     }
 
@@ -88,13 +97,32 @@ final class NotebookPracticeModel: ObservableObject {
         case .hard:
             let gap = min(3, max(0, queue.count - 1))
             return gap == 0 ? "立即重练" : "\(gap) 张后重练"
-        case .good, .easy: return "本轮不再重复"
+        case .good: return "本轮不再重复"
+        case .easy: return "移入已掌握"
         }
     }
 
-    func rate(_ rating: StudyRating) {
-        guard canRate else { return }
-        let word = queue.removeFirst()
+    func rate(_ rating: StudyRating) async {
+        guard canRate, let word = currentWord else { return }
+        if rating == .easy {
+            let current = generation
+            isSaving = true
+            defer { if current == generation { isSaving = false } }
+            do {
+                let result = try await service.updateStatus(word: word, status: .mastered)
+                try Task.checkCancellation()
+                guard current == generation else { return }
+                guard result.wordId == word.id, result.status == .mastered else { throw APIError.invalidResponse }
+                // 只有服务端确认后才移走卡片；不改 dueAt，也不伪造正式学习评分。
+            } catch {
+                guard current == generation else { return }
+                // 409、断网和取消都可能使本地 version 过期。保留当前卡片及进度，要求重新读取整类，
+                // 不自动重放 PUT，也不让用户用旧版本继续评分。若服务端其实已写入，刷新后会自然排除它。
+                masteryError = "掌握状态未确认，请刷新本类闪卡后继续。"
+                return
+            }
+        }
+        queue.removeFirst()
         switch rating {
         case .again: queue.insert(word, at: 0)
         case .hard: queue.insert(word, at: min(3, queue.count))
@@ -105,8 +133,10 @@ final class NotebookPracticeModel: ObservableObject {
     }
 
     func cancel() {
-        // 即使网络底层暂时不能取消，离页前的响应也不能改写下一轮队列。
+        // 退出页面后，迟到的写入或分页响应不能推进另一轮。
         generation = UUID()
+        if isSaving { masteryError = "掌握状态未确认，请刷新本类闪卡后继续。" }
+        isSaving = false
         isLoading = false
     }
 }

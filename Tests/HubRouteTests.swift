@@ -11,6 +11,9 @@ final class HubRouteTests: XCTestCase {
                        [.reading, .listening, .grammar, .speaking, .lessons, .chat, .matching, .history])
         XCTAssertEqual(LearningHub.words.routes,
                        [.flashcards, .dueReview, .wordbook, .notebook, .dictionary, .matching])
+        // 单词中心和其他入口统一称“生词本”，但仍需打开 Notebook，不能与旁边的词书入口混淆。
+        XCTAssertEqual(HubRoute.notebook.title, "生词本")
+        XCTAssertEqual(HubRoute.notebook.destination, .notebook)
         XCTAssertEqual(Set(LearningHub.allCases.flatMap(\.routes)), Set(HubRoute.allCases))
         for hub in LearningHub.allCases {
             XCTAssertEqual(Set(hub.routes.map(\.id)).count, hub.routes.count,

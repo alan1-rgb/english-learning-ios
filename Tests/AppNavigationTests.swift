@@ -12,18 +12,22 @@ final class AppNavigationTests: XCTestCase {
     }
 
     func testMeEntriesHaveExpectedOrderAndUniqueIdentifiers() {
+        // 标题是用户实际看到的入口名称；改为“生词本”后，顺序和原有路由标识仍应保持不变。
         let entries = AppNavigationEntry.meEntries
-        XCTAssertEqual(entries.map(\.title), ["学习历史", "学习统计", "我的生词", "导入提示", "离线内容", "设置"])
+        XCTAssertEqual(entries.map(\.title), ["学习历史", "学习统计", "生词本", "导入提示", "离线内容", "设置"])
         XCTAssertEqual(Set(entries.map(\.id)).count, 6)
+        // 学习历史也复用同一个入口名称，防止仅修改“我的”后留下旧的“我的生词”文案。
+        let historyNotebook = AppNavigationEntry.learningHistoryEntries.first { $0.route == .notebook }
+        XCTAssertEqual(historyNotebook?.title, "生词本")
     }
 
     func testEveryMeEntryOpensItsExpectedRoute() {
-        // 逐个按用户看到的标题核对目标；“我的生词”复用 Notebook，学习历史进入真实列表页。
+        // 逐个按用户看到的标题核对目标；“生词本”复用 Notebook，学习历史进入真实列表页。
         // 导入和离线入口只打开说明页，不能误接成统计、设置或任何执行操作的入口。
         let expected: [(String, AppRoute)] = [
             ("学习历史", .learningHistory),
             ("学习统计", .statistics),
-            ("我的生词", .notebook),
+            ("生词本", .notebook),
             ("导入提示", .importHelp),
             ("离线内容", .offlineStatus),
             ("设置", .settings)

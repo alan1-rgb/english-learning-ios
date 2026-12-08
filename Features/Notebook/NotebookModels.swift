@@ -1,20 +1,57 @@
 import Foundation
 
-/// 四种筛选值直接对应后端 filter；标题只用于界面，不参与请求编码。
+/// 页面只有三类；后端仍保留 paused 查询，专门用于把历史暂停词并入生词。
+/// 掌握状态优先于收藏、错词标记，因此同一词掌握后不会继续出现在前两类。
 enum NotebookFilter: String, CaseIterable, Identifiable {
-    case favorite, mistaken, paused, mastered
+    case favorite, mistaken, mastered
 
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .favorite: return "生词收藏"
+        case .favorite: return "生词"
         case .mistaken: return "错词"
-        case .paused: return "暂停"
-        case .mastered: return "掌握"
+        case .mastered: return "已掌握"
         }
     }
 
     var supportsPractice: Bool { self == .favorite || self == .mistaken }
+
+    func contains(_ word: NotebookWord) -> Bool {
+        switch self {
+        case .favorite: return word.status != .mastered && (word.favorite || word.status == .paused)
+        case .mistaken: return word.status != .mastered && word.mistaken
+        case .mastered: return word.status == .mastered
+        }
+    }
+}
+
+/// 网络筛选与页面页签分开：保留既有四种协议值，不增加或修改后端接口。
+enum NotebookQueryFilter: String, CaseIterable {
+    case favorite, mistaken, paused, mastered
+}
+
+/// 生词先分页读取 favorite，再分页读取 paused。每次最多请求一页，避免整类学习一次拉完。
+/// 两条数据流可以返回相同游标，所以循环检测必须同时包含来源；跨来源去重由调用方按 ID 完成。
+struct NotebookPagination {
+    let filter: NotebookFilter
+    private(set) var queryFilter: NotebookQueryFilter
+    private(set) var nextAfterId: String? = "0"
+    private var seenCursors: Set<String> = []
+
+    init(filter: NotebookFilter) {
+        self.filter = filter
+        queryFilter = filter == .favorite ? .favorite : (filter == .mistaken ? .mistaken : .mastered)
+    }
+
+    mutating func accept(_ page: NotebookPage, requestedCursor: String) {
+        seenCursors.insert(requestedCursor)
+        nextAfterId = page.nextAfterId.flatMap { seenCursors.contains($0) ? nil : $0 }
+        if nextAfterId == nil && filter == .favorite && queryFilter == .favorite {
+            queryFilter = .paused
+            nextAfterId = "0"
+            seenCursors = []
+        }
+    }
 }
 
 enum NotebookStatus: String, Codable {
@@ -102,7 +139,8 @@ struct NotebookCounts: Decodable, Equatable {
     let paused: Int64
     let mastered: Int64
 
-    subscript(filter: NotebookFilter) -> Int64 {
+    // 原始计数仍按网络口径解码；页面不把 favorite + paused 相加，以免重复计算交集。
+    subscript(filter: NotebookQueryFilter) -> Int64 {
         switch filter {
         case .favorite: return favorite
         case .mistaken: return mistaken
@@ -129,34 +167,30 @@ struct NotebookStatusResponse: Decodable {
 
 /// 操作枚举让视图和测试共用同一条路由，避免把状态更新误发到 PATCH。
 enum NotebookAction: CaseIterable, Hashable {
-    case pause, master, resume, unfavorite, clearMistaken
+    case favorite, unfavorite, master
+
+    // 生词本不再提供暂停、恢复和清错词操作；历史 paused 值只用于读取和归类。
 
     var title: String {
         switch self {
-        case .pause: return "暂停"
-        case .master: return "标记掌握"
-        case .resume: return "恢复学习"
+        case .favorite: return "加入生词本"
         case .unfavorite: return "取消收藏"
-        case .clearMistaken: return "清除错词标记"
+        case .master: return "标记掌握"
         }
     }
 
     var status: NotebookStatus? {
         switch self {
-        case .pause: return .paused
         case .master: return .mastered
-        case .resume: return .active
-        case .unfavorite, .clearMistaken: return nil
+        case .favorite, .unfavorite: return nil
         }
     }
 
     func isAvailable(for word: NotebookWord) -> Bool {
         switch self {
-        case .pause: return word.status != .paused
-        case .master: return word.status != .mastered
-        case .resume: return word.status != .active
+        case .favorite: return !word.favorite
         case .unfavorite: return word.favorite
-        case .clearMistaken: return word.mistaken
+        case .master: return word.status != .mastered
         }
     }
 }

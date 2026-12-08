@@ -24,9 +24,10 @@ struct AppNavigationEntry: Identifiable {
         title: "查词", symbol: "magnifyingglass", route: .dictionary
     )
 
-    // 学习历史只复用现有笔记本与统计路由；聊天记录由根页面切换到已有聊天 Tab。
+    // 学习历史与“我的”都将 Notebook 称为“生词本”；这里只改用户看到的名称，路由标识保持稳定。
+    // 聊天记录由根页面切换到已有聊天 Tab，生词本继续打开原来的 NotebookView。
     static let learningHistoryEntries: [AppNavigationEntry] = [
-        .init(title: "我的生词", symbol: "book.closed", route: .notebook),
+        .init(title: "生词本", symbol: "book.closed", route: .notebook),
         .init(title: "学习统计", symbol: "chart.bar.xaxis", route: .statistics)
     ]
 
@@ -34,7 +35,7 @@ struct AppNavigationEntry: Identifiable {
     static let meEntries: [AppNavigationEntry] = [
         .init(title: "学习历史", symbol: "clock.arrow.circlepath", route: .learningHistory),
         .init(title: "学习统计", symbol: "chart.bar.xaxis", route: .statistics),
-        .init(title: "我的生词", symbol: "book.closed", route: .notebook),
+        .init(title: "生词本", symbol: "book.closed", route: .notebook),
         .init(title: "导入提示", symbol: "info.circle", route: .importHelp),
         .init(title: "离线内容", symbol: "wifi.slash", route: .offlineStatus),
         .init(title: "设置", symbol: "gearshape", route: .settings)

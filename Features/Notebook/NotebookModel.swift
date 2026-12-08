@@ -21,7 +21,9 @@ final class NotebookModel: ObservableObject {
     private let service: NotebookService
     private var generation = UUID()
     private var countsGeneration = UUID()
-    private var seenCursors: Set<String> = []
+    // 列表与整类练习共用同一个分页状态机，防止暂停词只在其中一个入口出现。
+    private var pagination = NotebookPagination(filter: .favorite)
+    @Published var selectedWord: NotebookWord?
     private var failedRefresh = false
 
     init(service: NotebookService) { self.service = service }
@@ -96,15 +98,21 @@ final class NotebookModel: ObservableObject {
         errorMessage = nil
         defer { if current == generation { isLoading = false } }
         do {
-            let page = try await service.words(filter: requestedFilter, afterId: afterId)
+            var paging = replacing ? NotebookPagination(filter: requestedFilter) : pagination
+            let page = try await service.words(filter: paging.queryFilter, afterId: afterId)
             try Task.checkCancellation()
             guard current == generation else { return }
             var ids = Set<String>()
-            words = ((replacing ? [] : words) + page.items).filter { ids.insert($0.id).inserted }
-            if replacing { seenCursors = [] }
-            seenCursors.insert(afterId)
-            // 服务器游标原样回传，且防止异常的重复/循环游标导致无限请求。
-            nextAfterId = page.nextAfterId.flatMap { seenCursors.contains($0) ? nil : $0 }
+            // 服务端标记可能与状态重叠，必须先执行页面映射，再按 ID 合并两条数据流。
+            words = ((replacing ? [] : words) + page.items)
+                .filter { requestedFilter.contains($0) && ids.insert($0.id).inserted }
+            paging.accept(page, requestedCursor: afterId)
+            pagination = paging
+            nextAfterId = paging.nextAfterId
+            if let selected = selectedWord {
+                // 首屏刷新后没有权威行时收起详情，避免第二页旧快照携带过期版本继续写入。
+                selectedWord = words.first { $0.id == selected.id }
+            }
             hasLoaded = true
             failedRefresh = false
             if replacing { requiresRefresh = false }
@@ -141,12 +149,13 @@ final class NotebookModel: ObservableObject {
             } else {
                 try await service.updateFlag(wordId: word.id, action: action)
                 if let index = words.firstIndex(where: { $0.id == word.id }) {
-                    if action == .unfavorite { words[index].favorite = false }
-                    if action == .clearMistaken { words[index].mistaken = false }
+                    words[index].favorite = action == .favorite
                 }
             }
             // 仅在服务器确认后移除不再匹配的行；失败时原行保持可见。
-            words.removeAll { !matchesFilter($0) }
+            words.removeAll { !filter.contains($0) }
+            // 详情使用确认后的同一份词条；移出当前分类时关闭详情，避免拿旧 version 继续修改。
+            if selectedWord?.id == word.id { selectedWord = words.first { $0.id == word.id } }
             notice = "已\(action.title)。"
             requiresRefresh = true
             await fetch(afterId: "0", replacing: true)
@@ -168,12 +177,4 @@ final class NotebookModel: ObservableObject {
         }
     }
 
-    private func matchesFilter(_ word: NotebookWord) -> Bool {
-        switch filter {
-        case .favorite: return word.favorite
-        case .mistaken: return word.mistaken
-        case .paused: return word.status == .paused
-        case .mastered: return word.status == .mastered
-        }
-    }
 }
