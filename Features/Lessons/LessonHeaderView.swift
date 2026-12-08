@@ -9,6 +9,14 @@ struct LessonHeaderView: View {
     let courseTitle: String
     let openDictation: () -> Void
 
+    // 可见标题和 VoiceOver 使用同一份状态文案；本地 completed 为 true 也可能尚未同步成功。
+    // 因此保存中、保存失败的优先级必须高于“已完成”，避免向用户误报服务器保存结果。
+    var completionTitle: String {
+        if model.isSavingCompletion { return "保存中…" }
+        if model.completionErrorMessage != nil { return "重试保存" }
+        return model.completed ? "已完成" : "标记完成"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             HStack(spacing: Tokens.Spacing.xs) {
@@ -30,8 +38,7 @@ struct LessonHeaderView: View {
                     Task { await model.markCompleted() }
                 } label: {
                     LessonChipLabel(
-                        title: model.isSavingCompletion ? "保存中…" :
-                            (model.completionErrorMessage != nil ? "重试保存" : (model.completed ? "已完成" : "标记完成")),
+                        title: completionTitle,
                         systemImage: model.completed ? "checkmark.circle.fill" : "checkmark.circle",
                         isSelected: model.completed
                     )
@@ -39,7 +46,7 @@ struct LessonHeaderView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .disabled(model.isLoading || model.isSavingCompletion || lesson.sentences.isEmpty ||
                           (model.completed && model.completionErrorMessage == nil))
-                .accessibilityLabel(model.completed ? "本课已完成" : "标记本课完成")
+                .accessibilityLabel(completionTitle)
                 .accessibilityIdentifier("lesson.markCompleted")
             }
             LessonHeaderTools(preferences: preferences,

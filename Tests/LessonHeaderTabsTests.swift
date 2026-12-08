@@ -61,6 +61,34 @@ final class LessonHeaderTabsTests: XCTestCase {
         XCTAssertFalse(preferences.autoNext)
     }
 
+    func testCompletionChipReportsFailedSaveBeforeLocalCompletedState() async throws {
+        var attempts = 0
+        let harness = try NetworkTestHarness { request in
+            if request.url?.path.hasSuffix("/progress") == true {
+                attempts += 1
+                return MockHTTPResponse(statusCode: attempts == 1 ? 503 : 204)
+            }
+            if request.url?.path.hasSuffix("/media") == true { return MockHTTPResponse(statusCode: 204) }
+            return MockHTTPResponse(chunks: [Data(#"{"id":"10","courseId":"7","title":"课文","version":1,"sentences":[{"text":"Hello.","translation":"你好。"}],"progress":null}"#.utf8)])
+        }
+        let model = LessonModel(lessonId: "10", service: lessonsTestService(harness))
+        await model.activate()
+        let lesson = try XCTUnwrap(model.lesson)
+        let header = LessonHeaderView(model: model, preferences: try makePreferences(), lesson: lesson,
+                                      courseTitle: "第一册", openDictation: {})
+        XCTAssertEqual(header.completionTitle, "标记完成")
+        await model.markCompleted()
+        // 模型先乐观更新 completed；失败时可见标题和无障碍标签都应提示重试，不能误报已保存。
+        XCTAssertTrue(model.completed)
+        XCTAssertNotNil(model.completionErrorMessage)
+        XCTAssertEqual(header.completionTitle, "重试保存")
+        await model.markCompleted()
+        XCTAssertNil(model.completionErrorMessage)
+        XCTAssertEqual(header.completionTitle, "已完成")
+        XCTAssertEqual(attempts, 2)
+        model.deactivate()
+    }
+
     func testHeaderLongTitleKeepsCompactHeightAtPhoneWidths() throws {
         let preferences = try makePreferences()
         let harness = try NetworkTestHarness { _ in
