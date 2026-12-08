@@ -87,7 +87,8 @@ struct SpellingCardView: View {
                 .accessibilityIdentifier("study.spelling.answer")
             if model.answer.utf16.count > 255 {
                 Text("答案过长，请缩短后检查。")
-                    .foregroundStyle(.red)
+                    // 输入错误与判定错误共用 Speaker 错误色，避免系统红色绕过主题令牌。
+                    .foregroundStyle(Tokens.Colors.error)
             }
             if model.spellingCheck == nil {
                 Button(action: checkAnswer) {
@@ -120,7 +121,8 @@ struct SpellingCardView: View {
                 .accessibilityIdentifier("study.spelling.correction")
             if model.correction.utf16.count > 255 {
                 Text("纠错答案过长，请缩短后检查。")
-                    .foregroundStyle(.red)
+                    // 输入错误与判定错误共用 Speaker 错误色，避免系统红色绕过主题令牌。
+                    .foregroundStyle(Tokens.Colors.error)
             }
             Button(model.isCheckingSpelling ? "正在判定…" : "检查纠错", action: checkCorrection)
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize)
@@ -164,13 +166,14 @@ struct SpellingCardView: View {
     }
 
     private func feedback(correct: Bool, title: String) -> some View {
-        // 图标和文字共同表达结果，避免只靠红绿颜色区分；系统颜色同时适配明暗外观。
+        // 图标和文字共同表达结果，避免只靠颜色区分；成功/错误色来自 Speaker 令牌。
+        // 保留既有反馈组件，没有 Figma 实测依据时不添加或声称来自其他文件的反馈形态。
         Label(title, systemImage: correct ? "checkmark.circle.fill" : "xmark.circle.fill")
             .fontWeight(.semibold)
-            .foregroundStyle(correct ? Color.green : Color.red)
+            .foregroundStyle(correct ? Tokens.Colors.success : Tokens.Colors.error)
             .padding(Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background((correct ? Color.green : Color.red).opacity(0.10),
+            .background((correct ? Tokens.Colors.success : Tokens.Colors.error).opacity(0.10),
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
             .accessibilityElement(children: .combine)
     }

@@ -1,0 +1,274 @@
+import Foundation
+import XCTest
+@testable import EnglishLearning
+
+/// 直接测试界面使用的手势规则；这些测试不依赖模拟器触摸坐标或动画帧数。
+final class StudyGestureTests: XCTestCase {
+    func testDragFollowsFingerAndUsesActualReleaseThresholdInBothDirections() {
+        var drag = StudyCardGesture()
+        drag.update(x: -60, y: 5, canGoPrevious: true, canGoNext: true)
+        XCTAssertEqual(drag.offset, -60, "拖动中应跟随手指，而不是只在松手后跳转")
+        XCTAssertNil(drag.destination(x: -65.9, y: 5, width: 300, canGoPrevious: true, canGoNext: true))
+        XCTAssertEqual(drag.destination(x: -66, y: 5, width: 300, canGoPrevious: true, canGoNext: true), .next)
+        XCTAssertEqual(drag.destination(x: 66, y: 5, width: 300, canGoPrevious: true, canGoNext: true), .previous)
+        // 即使曾经拖得很远，只要松手前退回阈值内，就必须回弹而不切词。
+        drag.update(x: -180, y: 0, canGoPrevious: true, canGoNext: true)
+        XCTAssertNil(drag.destination(x: -20, y: 0, width: 300, canGoPrevious: true, canGoNext: true))
+    }
+
+    func testShortTapDoesNotStartDragAndSmallCardsKeepMinimumThreshold() {
+        var drag = StudyCardGesture()
+        drag.update(x: 8, y: 2, canGoPrevious: true, canGoNext: true)
+        XCTAssertNil(drag.isHorizontal)
+        XCTAssertEqual(drag.offset, 0)
+        XCTAssertNil(drag.destination(x: 8, y: 2, width: 100, canGoPrevious: true, canGoNext: true))
+        drag.update(x: 16, y: 0, canGoPrevious: true, canGoNext: true)
+        XCTAssertNil(drag.destination(x: 43.9, y: 0, width: 100, canGoPrevious: true, canGoNext: true))
+        XCTAssertEqual(drag.destination(x: 44, y: 0, width: 100, canGoPrevious: true, canGoNext: true), .previous)
+        XCTAssertNil(drag.destination(x: 100, y: 0, width: 0, canGoPrevious: true, canGoNext: true))
+    }
+
+    func testVerticalScrollLocksDirectionEvenWhenFingerLaterMovesSideways() {
+        var drag = StudyCardGesture()
+        drag.update(x: 5, y: 30, canGoPrevious: true, canGoNext: true)
+        drag.update(x: 160, y: 40, canGoPrevious: true, canGoNext: true)
+        XCTAssertEqual(drag.isHorizontal, false)
+        XCTAssertEqual(drag.offset, 0)
+        XCTAssertNil(drag.destination(x: 160, y: 40, width: 300, canGoPrevious: true, canGoNext: true))
+    }
+
+    func testDragStartedWhileLoadingCannotBecomeNavigationWhenLoadingFinishes() {
+        // 同一触摸跨越网络加载结束时刻；横向、竖向起拖都不能在中途取得切词资格。
+        for initial in [(x: 5.0, y: 30.0), (x: -30.0, y: 5.0)] {
+            var drag = StudyCardGesture()
+            drag.update(x: initial.x, y: initial.y, canGoPrevious: false, canGoNext: false,
+                        canNavigate: false)
+            drag.update(x: -160, y: 40, canGoPrevious: true, canGoNext: true, canNavigate: true)
+            XCTAssertEqual(drag.startedEnabled, false)
+            XCTAssertEqual(drag.offset, 0)
+            XCTAssertNil(drag.destination(x: -160, y: 40, width: 300,
+                                          canGoPrevious: true, canGoNext: true))
+        }
+        // 松手后 GestureState 会重新创建默认状态，下一次正常横滑应恢复可用。
+        var freshDrag = StudyCardGesture()
+        freshDrag.update(x: -160, y: 40, canGoPrevious: true, canGoNext: true, canNavigate: true)
+        XCTAssertEqual(freshDrag.destination(x: -160, y: 40, width: 300,
+                                             canGoPrevious: true, canGoNext: true), .next)
+    }
+
+    func testDiagonalOrUnavailableDirectionReturnsToRest() {
+        var diagonal = StudyCardGesture()
+        diagonal.update(x: 100, y: 100, canGoPrevious: true, canGoNext: true)
+        XCTAssertEqual(diagonal.offset, 0)
+        XCTAssertNil(diagonal.destination(x: 100, y: 100, width: 300, canGoPrevious: true, canGoNext: true))
+        var edge = StudyCardGesture()
+        edge.update(x: 100, y: 0, canGoPrevious: false, canGoNext: true)
+        XCTAssertEqual(edge.offset, 20, "边界提供阻尼反馈，但不允许越界")
+        XCTAssertNil(edge.destination(x: 100, y: 0, width: 300, canGoPrevious: false, canGoNext: true))
+        edge.update(x: -100, y: 0, canGoPrevious: true, canGoNext: false)
+        XCTAssertEqual(edge.offset, -20)
+        XCTAssertNil(edge.destination(x: -100, y: 0, width: 300, canGoPrevious: true, canGoNext: false))
+        // 即使起拖时允许下一词，提交锁在松手前变化也必须阻止切换。
+        XCTAssertNil(edge.destination(x: -100, y: 0, width: 300, canGoPrevious: false, canGoNext: false))
+        XCTAssertNil(edge.destination(x: 100, y: 100, width: 300, canGoPrevious: true, canGoNext: true))
+    }
+}
+
+/// 经现有网络测试链路验证切词不会计分、评分不会删错卡，以及沉浸状态不会被换词清除。
+@MainActor
+final class StudyNavigationTests: XCTestCase {
+    func testBrowsingBothDirectionsPreservesQueueAndDoesNotSubmitReviews() async throws {
+        let server = try StudyMockServer(ids: ["101", "102", "103"])
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        XCTAssertFalse(model.canGoPrevious)
+        XCTAssertTrue(model.canGoNext)
+        model.flip()
+        await model.navigate(.next)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        XCTAssertEqual(model.word?.id, "102")
+        XCTAssertEqual(model.preview?.wordId, "102")
+        XCTAssertFalse(model.isFlipped)
+        XCTAssertFalse(model.canRate)
+        XCTAssertTrue(model.canGoPrevious)
+        await model.navigate(.next)
+        XCTAssertFalse(model.canGoNext)
+        await model.navigate(.next)
+        XCTAssertEqual(model.currentCard?.wordId, "103", "最后一张不循环，也不丢掉前面未评分的词")
+        await model.navigate(.previous)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        XCTAssertEqual(model.navigationDirection, .previous)
+        await model.navigate(.previous)
+        await model.navigate(.previous)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertEqual(model.cards.map(\.wordId), ["101", "102", "103"])
+        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertEqual(model.totalCount, 3)
+        XCTAssertFalse(harness.requests.contains { $0.httpMethod == "POST" })
+    }
+
+    func testRatingBrowsedCardRemovesThatWordAndKeepsSkippedWords() async throws {
+        let server = try StudyMockServer(ids: ["101", "102", "103"])
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        await model.navigate(.next)
+        model.flip()
+        await model.rate(.good)
+        XCTAssertEqual(model.lastCompletedCard?.word.id, "102")
+        XCTAssertEqual(model.cards.map(\.wordId), ["101", "103"])
+        XCTAssertEqual(model.currentCard?.wordId, "103")
+        XCTAssertEqual(model.completedCount, 1)
+        XCTAssertEqual(model.totalCount, 3)
+        // 在队尾评分后回到仍未评分的词，不能误报整轮完成。
+        model.flip()
+        await model.rate(.easy)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertFalse(model.isComplete)
+        XCTAssertTrue(model.canGoPrevious, "队列开头仍可回看最近已保存的词")
+        let count = harness.requests.count
+        await model.navigate(.previous)
+        XCTAssertEqual(harness.requests.count, count, "回看由只读弹层承接，不再次入队或计分")
+        model.flip()
+        await model.rate(.hard)
+        XCTAssertTrue(model.isComplete)
+        XCTAssertEqual(model.completedCount, 3)
+        XCTAssertEqual(server.reviewBodies.count, 3)
+    }
+
+    func testRefreshPreservesSelectedWordAndNewScopeResetsPosition() async throws {
+        let server = try StudyMockServer(ids: ["101", "102", "103"])
+        // 第二次刷新移除前一项；不能仅保留旧索引，否则会跳到另一个词。
+        server.pages = [try StudyMockServer.queue(["101", "102", "103"]),
+                        try StudyMockServer.queue(["102", "103"])]
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        await model.navigate(.next)
+        model.flip()
+        await model.load(scope: .all)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        XCTAssertEqual(model.currentIndex, 0)
+        XCTAssertTrue(model.isFlipped, "仍是同一词的刷新应保留翻面状态")
+        await model.navigate(.next)
+        await model.load(scope: .due)
+        XCTAssertEqual(model.currentIndex, 0)
+        XCTAssertEqual(model.currentCard?.wordId, "201")
+        XCTAssertFalse(model.isFlipped)
+    }
+
+    func testPendingReviewBlocksNavigationAndRetryStillUsesSelectedWord() async throws {
+        let server = try StudyMockServer(ids: ["101", "102", "103"])
+        server.reviewResponses = [MockHTTPResponse(statusCode: 503)]
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        await model.navigate(.next)
+        model.flip()
+        await model.rate(.hard)
+        XCTAssertTrue(model.hasPendingReview)
+        XCTAssertFalse(model.canGoNext)
+        XCTAssertFalse(model.canGoPrevious)
+        let count = harness.requests.count
+        await model.navigate(.next)
+        await model.navigate(.previous)
+        XCTAssertEqual(harness.requests.count, count)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        await model.retryReview()
+        XCTAssertEqual(model.lastCompletedCard?.word.id, "102")
+        XCTAssertEqual(model.cards.map(\.wordId), ["101", "103"])
+        let posts = harness.requests.filter { $0.httpMethod == "POST" }
+        XCTAssertEqual(posts[0].value(forHTTPHeaderField: "Idempotency-Key"),
+                       posts[1].value(forHTTPHeaderField: "Idempotency-Key"))
+    }
+
+    func testNavigationIsLockedWhileReviewIsInFlight() async throws {
+        let started = expectation(description: "评分正在进行")
+        let server = try StudyMockServer()
+        server.reviewResponses = [MockHTTPResponse(keepsConnectionOpen: true)]
+        server.onReview = { started.fulfill() }
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        model.flip()
+        let task = Task { await model.rate(.good) }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertFalse(model.canNavigate)
+        let count = harness.requests.count
+        await model.navigate(.next)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertEqual(harness.requests.count, count)
+        task.cancel()
+        await task.value
+    }
+
+    func testSpellingAndExpiredSessionCannotBrowse() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let context = SessionContext()
+        let model = StudyModel(service: studyTestService(harness, context: context), sessionContext: context)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer("first attempt")
+        await model.navigate(.next)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertEqual(model.answer, "first attempt")
+        XCTAssertFalse(model.canNavigate)
+        model.changeMode(.flashcard)
+        context.advance()
+        let count = harness.requests.count
+        await model.navigate(.next)
+        XCTAssertEqual(harness.requests.count, count)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+    }
+
+    func testImmersionHidesAnswerBlocksFlipAndPersistsAcrossNavigationAndRating() async throws {
+        let server = try StudyMockServer(ids: ["101", "102", "103"])
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        model.flip()
+        XCTAssertTrue(model.isFlipped)
+        model.setImmersive(true)
+        XCTAssertTrue(model.isImmersive)
+        XCTAssertFalse(model.isFlipped)
+        model.flip()
+        XCTAssertFalse(model.isFlipped, "沉浸期间点卡或辅助功能翻面都不能揭晓答案")
+        XCTAssertTrue(model.canRate, "隐藏答案时仍可自评，不能迫使用户先退出沉浸")
+        await model.navigate(.next)
+        XCTAssertTrue(model.isImmersive)
+        XCTAssertFalse(model.isFlipped)
+        await model.rate(.good)
+        XCTAssertTrue(model.isImmersive)
+        XCTAssertFalse(model.isFlipped)
+        XCTAssertEqual(model.currentCard?.wordId, "103")
+        model.setImmersive(false)
+        XCTAssertFalse(model.isFlipped, "退出沉浸后仍从单词面开始")
+        XCTAssertFalse(model.canRate)
+        model.flip()
+        XCTAssertTrue(model.isFlipped)
+        XCTAssertTrue(model.canRate)
+    }
+
+    func testImmersionSurvivesRefreshAndModeChangeButNeverEnablesSpellingRating() async throws {
+        let server = try StudyMockServer()
+        server.pages = [try StudyMockServer.queue(["101", "102"])]
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        model.setImmersive(true)
+        await model.load(scope: .all)
+        XCTAssertTrue(model.isImmersive)
+        model.changeMode(.spelling)
+        XCTAssertFalse(model.showsRatings)
+        XCTAssertFalse(model.canRate)
+        model.setImmersive(false)
+        XCTAssertTrue(model.isImmersive, "拼写流程不能改写闪卡的沉浸偏好")
+        model.changeMode(.flashcard)
+        XCTAssertTrue(model.isImmersive)
+        XCTAssertFalse(model.isFlipped)
+        let freshModel = StudyModel(service: studyTestService(harness))
+        XCTAssertFalse(freshModel.isImmersive, "新学习模型不从磁盘或全局设置恢复本页偏好")
+    }
+}

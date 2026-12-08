@@ -58,9 +58,9 @@ struct StudyView: View {
                                         SpellingCardView(model: model)
                                     } else {
                                         FlashcardView(
-                                            card: card, word: model.word, isFlipped: model.isFlipped,
+                                            card: card, word: model.word, model: model,
                                             width: max(1, geometry.size.width - Tokens.Spacing.xl * 2),
-                                            flip: model.flip
+                                            isShowingPreviousCard: showingPreviousCard, navigate: navigate
                                         )
                                     }
                                 }
@@ -72,7 +72,8 @@ struct StudyView: View {
                         .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.currentCard?.id)
 
                         if model.currentCard != nil {
-                            if model.mode == .flashcard && model.isFlipped { ratings }
+                            // 沉浸自测时保持答案隐藏，也可按自己的回忆程度选择四档评级。
+                            if model.showsRatings { ratings }
                             if model.isPreparingCard {
                                 Text("正在读取词条与评分间隔…")
                                     .foregroundStyle(Tokens.Colors.textSecondary)
@@ -85,18 +86,11 @@ struct StudyView: View {
                             Button("读取后续队列") { Task { await model.loadMore() } }
                                 .buttonStyle(.borderedProminent)
                         }
-                        if model.lastCompletedCard != nil {
-                            // 次级回看入口不改队列或当前输入，提交期间也不需要用全屏锁挡住它。
-                            Button {
-                                showingPreviousCard = true
-                            } label: {
-                                Label("上一词", systemImage: "arrow.left")
-                                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(Tokens.Colors.primary)
-                            .accessibilityHint("回看上一词已保存的结果，不会重复计分")
-                            .accessibilityIdentifier("study.previous")
+                        if model.mode == .flashcard {
+                            cardNavigation
+                        } else if model.lastCompletedCard != nil {
+                            // 拼写模式保留只读回看，避免浏览入口绕过首次答案的提交保护。
+                            previousButton
                         }
                         if !model.hasPendingReview {
                             Button("刷新卡片与间隔") { Task { await model.load(scope: model.scope) } }
@@ -134,9 +128,57 @@ struct StudyView: View {
             .task(id: model.scope) { await model.loadIfNeeded() }
             .sheet(isPresented: $showingPreviousCard) {
                 if let card = model.lastCompletedCard {
-                    StudyPreviousCardView(card: card)
+                    // 沉浸自测也覆盖已完成词的回看，不能从辅助入口泄露释义。
+                    StudyPreviousCardView(card: card, hidesAnswer: model.mode == .flashcard && model.isImmersive)
                 }
             }
+        }
+    }
+
+    private var cardNavigation: some View {
+        VStack(spacing: Tokens.Spacing.sm) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                previousButton
+                    .disabled(!model.canGoPrevious)
+                Button { navigate(.next) } label: {
+                    Label("下一词", systemImage: "arrow.right")
+                        .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Tokens.Colors.primary)
+                .foregroundStyle(Tokens.Colors.onPrimary)
+                .disabled(!model.canGoNext)
+                .accessibilityHint("浏览下一张待学卡，不提交评分；当前词仍保留在队列")
+                .accessibilityIdentifier("study.next")
+            }
+            if model.currentCard != nil {
+                Text("待学卡 \(model.currentIndex + 1) / \(model.cards.count) · 左右滑动或点按钮浏览，不计分")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+            }
+        }
+    }
+
+    private var previousButton: some View {
+        Button {
+            if model.mode == .spelling { showingPreviousCard = true }
+            else { navigate(.previous) }
+        } label: {
+            Label("上一词", systemImage: "arrow.left")
+                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+        }
+        .buttonStyle(.bordered)
+        .tint(Tokens.Colors.primary)
+        .accessibilityHint(model.mode == .flashcard && model.currentIndex > 0
+                           ? "返回前一张待学卡，不提交评分" : "回看上一词已保存的结果，不会重复计分")
+        .accessibilityIdentifier("study.previous")
+    }
+
+    private func navigate(_ direction: StudySwipeDirection) {
+        guard model.canNavigate else { return }
+        if direction == .previous, model.currentIndex == 0, model.lastCompletedCard != nil {
+            showingPreviousCard = true
+        } else {
+            Task { await model.navigate(direction) }
         }
     }
 
@@ -153,7 +195,8 @@ struct StudyView: View {
             .accessibilityIdentifier("study.mode")
             Text(model.mode == .spelling
                  ? "根据释义输入单词。首次错误记 Again；正确后选择回忆难度。"
-                 : "先在心里回忆，翻面后如实选择记忆程度。")
+                 : (model.isImmersive ? "释义已隐藏，请回忆词义后直接选择记忆程度。"
+                    : "点朗读按钮听发音，点内容区翻面，再如实选择记忆程度。"))
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
                 .foregroundStyle(Tokens.Colors.textSecondary)
         }
@@ -262,14 +305,11 @@ struct StudyView: View {
     private func cardTransition(width: CGFloat) -> AnyTransition {
         guard !reduceMotion else { return .identity }
         let identity = StudyCardSlide(x: 0, y: 0, angle: 0)
+        let direction: CGFloat = model.navigationDirection == .next ? 1 : -1
+        // 转场方向与浏览方向一致；沿用令牌时长，水平平移是本次交互适配，不宣称为 Figma 实测。
         return .asymmetric(
-            // 参考仅规定旧卡滑出；新卡从右侧进入是本任务要求的移动端适配。
-            insertion: .modifier(active: StudyCardSlide(x: width, y: 0, angle: Tokens.Flashcard.rearAngle), identity: identity),
-            removal: .modifier(active: StudyCardSlide(
-                x: width * Tokens.Flashcard.exitXRatio,
-                y: width * Tokens.Flashcard.exitYRatio,
-                angle: Tokens.Flashcard.exitAngle
-            ), identity: identity)
+            insertion: .modifier(active: StudyCardSlide(x: width * direction, y: 0, angle: 0), identity: identity),
+            removal: .modifier(active: StudyCardSlide(x: -width * direction, y: 0, angle: 0), identity: identity)
         )
     }
 }
