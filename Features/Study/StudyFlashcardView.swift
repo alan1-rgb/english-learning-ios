@@ -140,9 +140,13 @@ struct StudyFlashcardView: View {
     }
 
     private var pronunciationWord: DictionaryWord {
-        DictionaryWord(id: card.wordId, word: word?.word ?? card.word, phonetic: word?.phonetic,
-                       definition: nil, translation: nil, pos: nil, collins: nil, oxford: nil,
-                       bnc: nil, frq: nil, exchange: nil, tags: nil, source: nil)
+        // onChange 可能执行上一次视图值捕获的闭包；此刻应读可观察模型中的当前卡，不能读旧 self.card。
+        // 这样无论父页面重建卡片还是复用视图，换词都只会播放新词，测试也覆盖两种生命周期。
+        let current = model.currentCard ?? card
+        let detail = model.word
+        return DictionaryWord(id: current.wordId, word: detail?.word ?? current.word, phonetic: detail?.phonetic,
+                              definition: nil, translation: nil, pos: nil, collins: nil, oxford: nil,
+                              bnc: nil, frq: nil, exchange: nil, tags: nil, source: nil)
     }
 
     private var definitionSheet: some View {
