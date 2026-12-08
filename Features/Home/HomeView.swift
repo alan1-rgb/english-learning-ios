@@ -12,17 +12,21 @@ struct HomeView: View {
     // 使用根视图传入的会话客户端打开词典，查词与课程服务保持同一个登录账号。
     let navigationClient: APIClient
     let showAllCourses: () -> Void
+    // 路由共用根页面的 Tab 切换动作，避免在已有导航栈内嵌套聊天导航栈。
+    let showChatHistory: () -> Void
     let startStudy: (StudyModel.Scope) -> Void
 
     init(model: TodayModel, service: LessonsService, history: LessonHistoryStore,
          hubs: LearningHubDependencies, navigationClient: APIClient,
-         showAllCourses: @escaping () -> Void, startStudy: @escaping (StudyModel.Scope) -> Void) {
+         showAllCourses: @escaping () -> Void, showChatHistory: @escaping () -> Void,
+         startStudy: @escaping (StudyModel.Scope) -> Void) {
         self.model = model
         self.service = service
         self.history = history
         self.hubs = hubs
         self.navigationClient = navigationClient
         self.showAllCourses = showAllCourses
+        self.showChatHistory = showChatHistory
         self.startStudy = startStudy
         _courses = StateObject(wrappedValue: CursorListModel(
             failureMessage: "课程加载失败，请重试。", fetch: service.courses
@@ -124,7 +128,9 @@ struct HomeView: View {
             .background(Tokens.Colors.background)
             .navigationTitle("今日")
             .navigationDestination(for: AppRoute.self) { route in
-                AppDestinationView(route: route, client: navigationClient)
+                AppDestinationView(route: route, client: navigationClient, lessonsService: service,
+                                   history: history, showAllCourses: showAllCourses,
+                                   showChatHistory: showChatHistory)
             }
             .refreshable {
                 await model.refresh()

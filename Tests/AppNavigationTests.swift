@@ -18,10 +18,10 @@ final class AppNavigationTests: XCTestCase {
     }
 
     func testEveryMeEntryOpensItsExpectedRoute() {
-        // 逐个按用户看到的标题核对目标；“我的生词”复用 Notebook，历史未合入时明确走占位路由。
+        // 逐个按用户看到的标题核对目标；“我的生词”复用 Notebook，学习历史进入真实列表页。
         // 导入和离线入口只打开说明页，不能误接成统计、设置或任何执行操作的入口。
         let expected: [(String, AppRoute)] = [
-            ("学习历史", .learningHistoryPlaceholder),
+            ("学习历史", .learningHistory),
             ("学习统计", .statistics),
             ("我的生词", .notebook),
             ("导入提示", .importHelp),

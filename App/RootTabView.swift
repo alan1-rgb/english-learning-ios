@@ -57,10 +57,8 @@ struct RootTabView: View {
             HomeView(model: today, service: lessonsService, history: history,
                      hubs: LearningHubDependencies(today: today, study: study, lessons: lessonsService,
                                                    history: history, chat: chatService, dictionary: dictionaryService),
-                     navigationClient: navigationClient, showAllCourses: {
-                         coursesNavigationID = UUID()
-                         selection = .lessons
-                     }) { scope in
+                     navigationClient: navigationClient, showAllCourses: showAllCourses,
+                     showChatHistory: { selection = .chat }) { scope in
                 // 同范围保留当前进度；待确认提交禁止切换范围，但仍可返回该卡重试。
                 study.open(scope: scope)
                 selection = .study
@@ -70,8 +68,17 @@ struct RootTabView: View {
             LessonsView(service: lessonsService, history: history)
                 .id(coursesNavigationID)
         case .chat: ChatView(service: chatService)
-        case .me: MeView(client: navigationClient)
+        case .me:
+            MeView(client: navigationClient, lessonsService: lessonsService, history: history,
+                   showAllCourses: showAllCourses, showChatHistory: { selection = .chat })
         }
+    }
+
+    /// 首页“查看全部”和历史空态共用动作；更换身份会重建课文 Tab 的导航栈，
+    /// 即使该 Tab 原先停在正文，点击“选择课文”也会回到课程列表供用户重新选择。
+    private func showAllCourses() {
+        coursesNavigationID = UUID()
+        selection = .lessons
     }
 }
 

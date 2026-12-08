@@ -4,6 +4,11 @@ import SwiftUI
 @MainActor
 struct MeView: View {
     let client: APIClient
+    // 从根 Tab 传入同一套依赖；历史页不能另建存储，否则无法跟随账号和课文更新。
+    let lessonsService: LessonsService
+    let history: LessonHistoryStore
+    let showAllCourses: () -> Void
+    let showChatHistory: () -> Void
 
     var body: some View {
         NavigationStack {
@@ -24,7 +29,9 @@ struct MeView: View {
             .designFont(Tokens.Typography.bodySize, relativeTo: .body)
             .navigationTitle("我的")
             .navigationDestination(for: AppRoute.self) { route in
-                AppDestinationView(route: route, client: client)
+                AppDestinationView(route: route, client: client, lessonsService: lessonsService,
+                                   history: history, showAllCourses: showAllCourses,
+                                   showChatHistory: showChatHistory)
             }
         }
     }

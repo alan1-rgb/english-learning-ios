@@ -4,7 +4,7 @@ import SwiftUI
 /// 首页与“我的”各自注册这些路由，因此返回时会回到发起跳转的那个 Tab。
 enum AppRoute: String, Hashable {
     case dictionary
-    case learningHistoryPlaceholder
+    case learningHistory
     case statistics
     case notebook
     case importHelp
@@ -24,9 +24,15 @@ struct AppNavigationEntry: Identifiable {
         title: "查词", symbol: "magnifyingglass", route: .dictionary
     )
 
-    // 数组顺序就是“我的”列表顺序；占位功能仍有可进入、可返回的页面，不使用失效按钮。
+    // 学习历史只复用现有笔记本与统计路由；聊天记录由根页面切换到已有聊天 Tab。
+    static let learningHistoryEntries: [AppNavigationEntry] = [
+        .init(title: "我的生词", symbol: "book.closed", route: .notebook),
+        .init(title: "学习统计", symbol: "chart.bar.xaxis", route: .statistics)
+    ]
+
+    // 数组顺序就是“我的”列表顺序；尚未开放的导入、离线功能仍有可返回的说明页。
     static let meEntries: [AppNavigationEntry] = [
-        .init(title: "学习历史", symbol: "clock.arrow.circlepath", route: .learningHistoryPlaceholder),
+        .init(title: "学习历史", symbol: "clock.arrow.circlepath", route: .learningHistory),
         .init(title: "学习统计", symbol: "chart.bar.xaxis", route: .statistics),
         .init(title: "我的生词", symbol: "book.closed", route: .notebook),
         .init(title: "导入提示", symbol: "info.circle", route: .importHelp),
@@ -41,13 +47,19 @@ struct AppNavigationEntry: Identifiable {
 struct AppDestinationView: View {
     let route: AppRoute
     let client: APIClient
+    // 所有入口沿用根视图的历史与课文服务，共享阅读保存队列和播放器协调状态。
+    let lessonsService: LessonsService
+    let history: LessonHistoryStore
+    let showAllCourses: () -> Void
+    let showChatHistory: () -> Void
 
     var body: some View {
         switch route {
         case .dictionary:
             DictionaryView(service: DictionaryService(client: client))
-        case .learningHistoryPlaceholder:
-            notice(title: "学习历史", message: "学习历史页面暂未开放，后续可在这里查看学习记录。")
+        case .learningHistory:
+            LearningHistoryView(history: history, service: lessonsService,
+                                showAllCourses: showAllCourses, showChatHistory: showChatHistory)
         case .statistics:
             StatisticsView(service: StatisticsService(client: client))
         case .notebook:
