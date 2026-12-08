@@ -68,7 +68,8 @@ private struct LessonReaderContent: View {
         VStack(spacing: 0) {
             lessonContent
             audioArea
-                .padding(.horizontal, Tokens.Spacing.lg)
+                // 播放器外侧改用 8pt 留白，为同排七个按钮保留宽度；正文仍沿用原来的阅读边距。
+                .padding(.horizontal, Tokens.Spacing.xs)
                 .background(Tokens.Colors.background)
         }
         .background(Tokens.Colors.background)
@@ -227,51 +228,33 @@ private struct LessonReaderContent: View {
 
     @ViewBuilder
     private var audioArea: some View {
-        if preferences.blindMode, let lesson = model.lesson, !lesson.sentences.isEmpty {
-            // 盲听移除了可点击正文，仍提供不泄露文本的换句入口，单句播放模式也能学完整课。
-            HStack {
-                Button("上一句") {
-                    model.selectSentence(model.currentSentenceIndex - 1, lookAhead: preferences.lookAhead,
-                                         autoNext: preferences.autoNext)
-                }
-                .disabled(model.currentSentenceIndex == 0)
-                Spacer()
-                Text("第 \(model.currentSentenceIndex + 1) / \(lesson.sentences.count) 句")
-                Spacer()
-                Button("下一句") {
-                    model.selectSentence(model.currentSentenceIndex + 1, lookAhead: preferences.lookAhead,
-                                         autoNext: preferences.autoNext)
-                }
-                .disabled(model.currentSentenceIndex >= lesson.sentences.count - 1)
-            }
-            .padding(.vertical, Tokens.Spacing.xs)
-        }
-        // 常驻容器不依赖 media：查询中、失败、无媒体时都有可见内容，且仍占据 VStack 的底部。
-        // Player 的高度/圆角未实测，使用已有间距和圆角令牌，让内容与 Dynamic Type 决定高度。
+        // 蓝卡始终存在：无媒体或尚未就绪时，禁用原音频操作，仍可用底栏切换课文和句子。
+        // 加载、错误及缺媒体说明放在蓝卡下方，避免提示把七键控制栏拆散。
         VStack(spacing: Tokens.Spacing.xs) {
-            if model.media != nil {
-                LessonPlayerControls(audio: model.audio,
-                                 togglePlayback: { model.togglePlayback(autoNext: preferences.autoNext) },
-                                 seek: { model.seek(to: $0, autoNext: preferences.autoNext) }, retry: model.retryAudio)
-                if !preferences.autoNext, model.lesson?.sentences.contains(where: { !$0.hasTiming }) == true {
-                    Text("部分句子没有时间轴，无法逐句播放原音频；请开启自动下一句播放整段。")
-                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                }
-            } else if model.isLoading || model.isLoadingAudio {
+            if preferences.blindMode, let lesson = model.lesson, !lesson.sentences.isEmpty {
+                // 底栏已有上一句/下一句，这里只报句数，不重复按钮，也不泄露盲听原句。
+                Text("第 \(model.currentSentenceIndex + 1) / \(lesson.sentences.count) 句")
+            }
+            LessonPlayerControls(model: model, navigation: navigation, audio: model.audio,
+                                 lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
+            if model.isLoading || model.isLoadingAudio {
                 ProgressView("正在读取音频…")
-            } else if model.audioErrorMessage == nil, model.lesson != nil {
+            } else if model.media == nil, model.audioErrorMessage == nil, model.lesson != nil {
                 missingAudio
             } else if model.lesson == nil {
                 Text("课文加载后可播放音频或整篇朗读。")
             }
-            if model.media != nil, model.isLoadingAudio { ProgressView("正在读取音频…") }
             if let message = model.audioErrorMessage {
                 Text(message)
                 Button("重试加载音频") { model.retryAudio() }
                     .disabled(model.isLoadingAudio)
             }
-            LessonTransportControls(model: model, navigation: navigation,
-                                    lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
+            // 目录失败只影响切课，重试入口留在卡片下方，不占用七个按钮的同排空间。
+            if let message = navigation.errorMessage {
+                Text(message)
+                Button("重试课程目录") { Task { await navigation.load() } }
+                    .disabled(navigation.isLoading)
+            }
         }
         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
         .tracking(Tokens.Typography.bodyTextSmall.letterSpacing)
@@ -309,74 +292,97 @@ private struct LessonReaderContent: View {
     }
 }
 
-/// 拖动期间用独立草稿驱动滑块，播放 tick 不会把手指正在选择的位置拉回原处。
+/// 蓝卡把标题、进度、七个控制按钮各放一行，提示信息则留在卡片下方。
+/// 直接观察 audio：播放时间和循环模式属于子对象，不能只依赖 model 的更新通知。
 @MainActor
 private struct LessonPlayerControls: View {
+    @ObservedObject var model: LessonModel
+    @ObservedObject var navigation: LessonNavigationModel
     @ObservedObject var audio: LessonAudioPlayer
-    // 播放范围由页面模型按阅读偏好决定，底部控件只发送用户操作。
-    let togglePlayback: () -> Void
-    let seek: (Int) -> Void
-    let retry: () -> Void
+    let lookAhead: Bool
+    let autoNext: Bool
+    // 拖动期间使用独立草稿，防止播放进度更新把手指正在选择的位置拉回原处。
     @State private var isDragging = false
     @State private var draftPosition = 0.0
 
     var body: some View {
         VStack(spacing: Tokens.Spacing.xs) {
-            HStack(spacing: Tokens.Spacing.md) {
-                Button(action: togglePlayback) {
-                    Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
-                        .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                                .strokeBorder(Tokens.Colors.onPrimary, lineWidth: 1)
-                        }
-                }
-                .disabled(!audio.isReady)
-                .accessibilityLabel(audio.isPlaying ? "暂停" : "播放")
-                .accessibilityIdentifier("lesson.player.playPause")
-                Slider(
-                    value: Binding(
-                        get: { isDragging ? draftPosition : Double(audio.positionMs) },
-                        set: { value in
-                            draftPosition = value
-                            // VoiceOver 调整可能不触发触摸编辑回调，同样需要真正定位音频。
-                            if !isDragging { seek(Int(value)) }
-                        }
-                    ),
-                    in: 0...Double(max(1, audio.durationMs)),
-                    onEditingChanged: { editing in
-                        if editing {
-                            draftPosition = Double(audio.positionMs)
-                            isDragging = true
-                        } else {
-                            isDragging = false
-                            seek(Int(draftPosition))
-                        }
-                    }
-                )
-                .disabled(!audio.isReady)
-                .accessibilityLabel("播放进度")
-                .accessibilityValue("\(LessonTimeline.timeText(milliseconds: audio.positionMs))，共 \(LessonTimeline.timeText(milliseconds: audio.durationMs))")
-                .accessibilityIdentifier("lesson.player.progress")
+            VStack(spacing: Tokens.Spacing.xxs) {
+                Text(model.lesson?.title ?? "课文音频")
+                    .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
+                    // 长标题只在视觉上尾部省略；VoiceOver 仍能朗读完整的课文标题。
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                progressRow
+                LessonTransportControls(model: model, navigation: navigation,
+                                        lookAhead: lookAhead, autoNext: autoNext)
             }
-            HStack {
-                Text(LessonTimeline.timeText(milliseconds: isDragging ? Int(draftPosition) : audio.positionMs))
-                Spacer()
-                Text(LessonTimeline.timeText(milliseconds: audio.durationMs))
+            .buttonStyle(.plain)
+            .foregroundStyle(Tokens.Colors.onPrimary)
+            .tint(Tokens.Colors.onPrimary)
+            // 内外各 8pt：375pt 屏幕剩余 343pt，每键约 49pt；320pt 时每键约 41pt。
+            // 按钮允许横向收窄，但高度保持至少 44pt，不用固定最小宽度撑出屏幕。
+            .padding(Tokens.Spacing.xs)
+            .background(Tokens.Colors.primary, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+
+            if model.media != nil, model.sentenceLoopUnavailable {
+                // 该计算属性已判断是否选择单句循环；缺时间轴时解释暂停原因和继续方法。
+                Text("当前句没有有效时间轴，单句循环已暂停；请选择有时间轴的句子继续。")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+            } else if model.media != nil, audio.loopMode != .sentence, !autoNext,
+                      model.lesson?.sentences.contains(where: { !$0.hasTiming }) == true {
+                // 不循环与整篇循环都遵守自动下一句偏好；逐句停止时同样需要可靠时间轴。
+                Text("部分句子没有时间轴，无法逐句播放原音频；请开启自动下一句播放整段。")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
             }
-            .monospacedDigit()
-            .designFont(Tokens.Typography.labelSmall.size, relativeTo: .caption)
-            .tracking(Tokens.Typography.labelSmall.letterSpacing)
             if let message = audio.errorMessage {
                 Text(message)
-                Button("重试加载音频", action: retry)
+                Button("重试加载音频") { model.retryAudio() }
+                    .disabled(model.isLoadingAudio)
             }
         }
-        // Speaker Audio Message 的蓝底、白色控件和带描边播放键；精确尺寸沿用现有令牌。
-        .buttonStyle(.plain)
-        .foregroundStyle(Tokens.Colors.onPrimary)
-        .tint(Tokens.Colors.onPrimary)
-        .padding(Tokens.Spacing.sm)
-        .background(Tokens.Colors.primary, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+    }
+
+    private var progressRow: some View {
+        // 时间与滑块共用一行；时间允许缩小以适应大字号或超长音频，滑块使用剩余宽度。
+        HStack(spacing: Tokens.Spacing.xxs) {
+            Text(LessonTimeline.timeText(milliseconds: isDragging ? Int(draftPosition) : audio.positionMs))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .layoutPriority(1)
+            Slider(
+                value: Binding(
+                    get: { isDragging ? draftPosition : Double(audio.positionMs) },
+                    set: { value in
+                        draftPosition = value
+                        // VoiceOver 调整可能不触发触摸编辑回调，也必须把新位置交给页面模型。
+                        if !isDragging { model.seek(to: Int(value), autoNext: autoNext) }
+                    }
+                ),
+                in: 0...Double(max(1, audio.durationMs)),
+                onEditingChanged: { editing in
+                    if editing {
+                        draftPosition = Double(audio.positionMs)
+                        isDragging = true
+                    } else {
+                        isDragging = false
+                        model.seek(to: Int(draftPosition), autoNext: autoNext)
+                    }
+                }
+            )
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .disabled(model.media == nil || !audio.isReady)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue("\(LessonTimeline.timeText(milliseconds: audio.positionMs))，共 \(LessonTimeline.timeText(milliseconds: audio.durationMs))")
+            .accessibilityIdentifier("lesson.player.progress")
+            Text(LessonTimeline.timeText(milliseconds: audio.durationMs))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .layoutPriority(1)
+        }
+        .monospacedDigit()
+        .designFont(Tokens.Typography.labelSmall.size, relativeTo: .caption)
+        .tracking(Tokens.Typography.labelSmall.letterSpacing)
     }
 }

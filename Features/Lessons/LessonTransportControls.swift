@@ -19,63 +19,67 @@ struct LessonTransportControls: View {
     }
 
     var body: some View {
-        VStack(spacing: Tokens.Spacing.xxs) {
-            // 图标保持至少 44pt 的点击区域；文字说明通过 VoiceOver 标签提供。
-            // 倍速单独占一行，避免小屏设备把六个控件挤在同一行。
-            HStack(spacing: Tokens.Spacing.xs) {
-                transportButton("上一课", symbol: "backward.end.fill", identifier: "previousLesson",
-                                enabled: navigation.previous != nil) {
-                    if let target = navigation.previous { changeLesson(target.id) }
-                }
-                Spacer(minLength: 0)
-                transportButton("上一句", symbol: "backward.fill", identifier: "previousSentence",
-                                enabled: model.isActive && model.currentSentenceIndex > 0) {
-                    selectSentence(model.currentSentenceIndex - 1)
-                }
-                Spacer(minLength: 0)
-                transportButton("下一句", symbol: "forward.fill", identifier: "nextSentence",
-                                enabled: model.isActive && model.currentSentenceIndex + 1 < (model.lesson?.sentences.count ?? 0)) {
-                    selectSentence(model.currentSentenceIndex + 1)
-                }
-                Spacer(minLength: 0)
-                transportButton("下一课", symbol: "forward.end.fill", identifier: "nextLesson",
-                                enabled: navigation.next != nil) {
-                    if let target = navigation.next { changeLesson(target.id) }
-                }
+        // 七个控件采用相同的弹性宽度，间距设为 0，让可用空间全部成为按钮的点击区域。
+        // 不设置 44pt 最小宽度：标准 375pt 屏幕可达到该宽度，320pt 小屏则等比例收窄、不换行。
+        HStack(spacing: 0) {
+            transportButton("上一课", symbol: "backward.end.fill", identifier: "previousLesson",
+                            enabled: navigation.previous != nil) {
+                if let target = navigation.previous { changeLesson(target.id) }
             }
-            HStack(spacing: Tokens.Spacing.md) {
-                Button { audio.toggleLooping() } label: {
-                    Label(audio.isLooping ? "循环开" : "循环关", systemImage: "repeat")
-                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                }
-                .accessibilityLabel("整篇循环")
-                .accessibilityValue(audio.isLooping ? "开启" : "关闭")
-                .accessibilityIdentifier("lesson.player.loop")
-                Spacer(minLength: 0)
-                Menu {
-                    Picker("播放倍速", selection: Binding(get: { audio.rate }, set: audio.setRate)) {
-                        ForEach(LessonAudioPlayer.supportedRates, id: \.self) { rate in
-                            Text("\(rate.formatted())×").tag(rate)
-                        }
+            transportButton("上一句", symbol: "backward.fill", identifier: "previousSentence",
+                            enabled: model.isActive && model.currentSentenceIndex > 0) {
+                selectSentence(model.currentSentenceIndex - 1)
+            }
+            transportButton(audio.isPlaying ? "暂停" : "播放",
+                            symbol: audio.isPlaying ? "pause.fill" : "play.fill", identifier: "playPause",
+                            enabled: canControlAudio) {
+                // 播放范围仍由模型决定，确保自动下一句与单句循环使用同一套规则。
+                model.togglePlayback(autoNext: autoNext)
+            }
+            transportButton("下一句", symbol: "forward.fill", identifier: "nextSentence",
+                            enabled: model.isActive && model.currentSentenceIndex + 1 < (model.lesson?.sentences.count ?? 0)) {
+                selectSentence(model.currentSentenceIndex + 1)
+            }
+            transportButton("下一课", symbol: "forward.end.fill", identifier: "nextLesson",
+                            enabled: navigation.next != nil) {
+                if let target = navigation.next { changeLesson(target.id) }
+            }
+            transportButton("循环模式", symbol: audio.loopMode.systemImage, identifier: "loop",
+                            enabled: canControlAudio) {
+                // 使用页面模型切换三态循环，不能只改音频开关，否则会漏掉当前句的时间轴检查。
+                model.cycleLoopMode(autoNext: autoNext)
+            }
+            .accessibilityValue(audio.loopMode.title)
+            .accessibilityHint("切换关闭、单句循环和整篇循环")
+            Menu {
+                Picker("播放倍速", selection: Binding(get: { audio.rate }, set: audio.setRate)) {
+                    ForEach(LessonAudioPlayer.supportedRates, id: \.self) { rate in
+                        Text("\(rate.formatted())×").tag(rate)
                     }
-                } label: {
-                    Text("\(audio.rate.formatted())× 倍速")
-                        .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
                 }
-                .accessibilityLabel("播放倍速")
-                .accessibilityValue("\(audio.rate.formatted()) 倍")
-                .accessibilityIdentifier("lesson.player.rate")
+            } label: {
+                // 只显示当前倍率，完整用途交给无障碍标签；长倍率和大字号也不会挤出独立一行。
+                Text("\(audio.rate.formatted())×")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                    .contentShape(Rectangle())
             }
-            // 无媒体与下载未完成时仍看得见设置，但不能把音频倍速/循环误用到 TTS。
-            .disabled(model.media == nil || !audio.isReady)
-            if let message = navigation.errorMessage {
-                Text(message)
-                Button("重试课程目录") { Task { await navigation.load() } }
-                    .disabled(navigation.isLoading)
-            }
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .disabled(!canControlAudio)
+            .opacity(canControlAudio ? 1 : 0.4)
+            .accessibilityLabel("播放倍速")
+            .accessibilityValue("\(audio.rate.formatted()) 倍")
+            .accessibilityIdentifier("lesson.player.rate")
         }
+        .buttonStyle(.plain)
         .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline)
         .tracking(Tokens.Typography.labelSmall.letterSpacing)
+    }
+
+    private var canControlAudio: Bool {
+        // 无媒体与下载未完成时仍展示控制栏，但播放、循环和倍速不可用于 TTS 朗读。
+        model.media != nil && audio.isReady
     }
 
     private func selectSentence(_ index: Int) {
@@ -98,9 +102,16 @@ struct LessonTransportControls: View {
                                  enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+                // 图标限制在 20pt 内，再放进弹性点击框；最小宽度为 0，避免符号撑宽整行。
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 20, maxHeight: 20)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                .contentShape(Rectangle())
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
         .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
         .accessibilityLabel(title)
         .accessibilityIdentifier("lesson.player.\(identifier)")
     }

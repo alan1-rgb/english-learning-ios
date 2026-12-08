@@ -18,6 +18,8 @@ final class LessonModel: ObservableObject {
     @Published private(set) var isSavingCompletion = false
     @Published private(set) var completionErrorMessage: String?
     private var audioSentenceEndMs: Int?
+    // 服务端允许句子时间重叠，单靠时间反查会总是命中较早一句；显式记住循环句的身份。
+    private var audioLoopSentenceIndex: Int?
     @Published private(set) var isActive = false
 
     let audio = LessonAudioPlayer()
@@ -39,6 +41,52 @@ final class LessonModel: ObservableObject {
     // 重新激活可与上一次正文 GET 交错；保存任务及代次，等旧读取收尾后再开始新读取。
     private var loadTask: Task<Void, Never>?
     private var activationGeneration = UUID()
+
+    /// UI 直接观察 audio 的循环模式；此处只计算当前句是否能形成有效循环区间。
+    /// 媒体尚未就绪时先验证字幕，就绪后还要排除落在文件时长之外的句子。
+    var sentenceLoopUnavailable: Bool {
+        guard audio.loopMode == .sentence else { return false }
+        guard let sentence = selectedSentence, let range = LessonAudioRange(sentence: sentence) else { return true }
+        return audio.isReady && range.clamped(to: audio.durationMs) == nil
+    }
+
+    private var selectedSentence: LessonSentence? {
+        guard let lesson = lesson, lesson.sentences.indices.contains(currentSentenceIndex) else { return nil }
+        return lesson.sentences[currentSentenceIndex]
+    }
+
+    /// 模式切换先暂停并采样，再安装新边界；原先暂停的播放器不会因为切换模式而开播。
+    /// 单句模式优先于 autoNext，离开单句模式后恢复用户原来的自动下一句偏好。
+    func cycleLoopMode(autoNext: Bool) {
+        guard isActive, media != nil, audio.isReady else { return }
+        let shouldPlay = audio.wantsPlayback
+        audio.pause()
+        audio.cycleLoopMode()
+        setLoopSentence(at: currentSentenceIndex)
+        playWhenAudioReady = false
+        guard !sentenceLoopUnavailable else {
+            audioSentenceEndMs = nil
+            return
+        }
+        audioSentenceEndMs = audio.loopMode == .sentence || !autoNext ? selectedSentence?.endMs : nil
+        // 无时间轴且已经暂停时仅切偏好，即使 autoNext=true 也不定位到上次音频位置覆盖阅读选句。
+        // 正在连续播放且碰到时间轴间隙时仍可切换整篇模式，原有播放意图继续有效。
+        let hasPlayableSentence = selectedSentence.flatMap {
+            LessonAudioRange(sentence: $0)?.clamped(to: audio.durationMs)
+        } != nil
+        guard hasPlayableSentence || (autoNext && shouldPlay) else { return }
+        audio.seek(to: positionMs, play: shouldPlay, endMs: audioSentenceEndMs)
+    }
+
+    private func setLoopSentence(at index: Int?) {
+        guard let index = index, let lesson = lesson, lesson.sentences.indices.contains(index) else {
+            audioLoopSentenceIndex = nil
+            audio.setLoopSentence(nil)
+            return
+        }
+        audioLoopSentenceIndex = index
+        audio.setLoopSentence(lesson.sentences[index])
+    }
 
     init(lessonId: String, service: LessonsService, reading: TTSReadingModel? = nil) {
         self.lessonId = lessonId
@@ -91,7 +139,9 @@ final class LessonModel: ObservableObject {
             // 恢复时同时参考服务端保存的句子索引，区分“上一句已读完”和“下一句刚开始”。
             // 关闭自动下一句且位置仍在该句闭区间内时，重新安装句末边界后再准备播放器。
             audioSentenceEndMs = nil
-            if !autoNext, lesson.sentences.indices.contains(currentSentenceIndex) {
+            // 同页返回保留循环偏好，但范围必须来自本次重新读取的正文，不能沿用旧版本时间轴。
+            setLoopSentence(at: currentSentenceIndex)
+            if audio.loopMode == .sentence || !autoNext, lesson.sentences.indices.contains(currentSentenceIndex) {
                 let sentence = lesson.sentences[currentSentenceIndex]
                 if sentence.hasTiming, let start = sentence.startMs, let end = sentence.endMs,
                    (start...end).contains(positionMs) {
@@ -191,12 +241,19 @@ final class LessonModel: ObservableObject {
         let sentence = lesson.sentences[index]
         currentSentenceIndex = index
         highlightedSentenceIndex = index
+        // 手动切句同时替换循环范围；无时间轴会清空旧范围并停留在新句供阅读。
+        setLoopSentence(at: index)
+        if media != nil, sentenceLoopUnavailable {
+            // 起点在文件之外也算无有效时间轴：保留新句的阅读选择，不定位到旧文件末尾。
+            scheduleProgress()
+            return
+        }
         if media != nil || isLoadingAudio, sentence.hasTiming, let start = sentence.startMs {
             // 下载和 AVPlayer 准备阶段都接受最新目标；若最终无媒体，只保存阅读位置。
             positionMs = start
             playWhenAudioReady = true
             // 原音频复用听写已使用的 AVPlayerItem 句末边界，关闭自动下一句时准确停在本句末。
-            audioSentenceEndMs = autoNext ? nil : sentence.endMs
+            audioSentenceEndMs = audio.loopMode == .sentence || !autoNext ? sentence.endMs : nil
             audio.seek(to: start, play: true, endMs: audioSentenceEndMs)
         } else if media == nil, !isLoadingAudio, audioErrorMessage == nil, reading.configured {
             // 确认没有课文音频才使用 TTS；媒体查询失败不能当作“没有音频”。
@@ -252,13 +309,19 @@ final class LessonModel: ObservableObject {
             audio.pause()
             return
         }
-        let target = positionMs >= audio.durationMs ? 0 : positionMs
-        let index = LessonTimeline.sentenceIndex(at: target, sentences: lesson.sentences) ?? currentSentenceIndex
-        guard autoNext || (lesson.sentences.indices.contains(index) && lesson.sentences[index].hasTiming) else { return }
-        audioSentenceEndMs = autoNext ? nil : lesson.sentences[index].endMs
-        // 停在最后一句的末尾或音频间隙时，单句模式从最近有效句的开头重播。
+        let isSentenceLoop = audio.loopMode == .sentence
+        // 单句循环以选中句为准，尤其停在相邻句共享的 endMs 时不能改选下一句。
+        let target = !isSentenceLoop && positionMs >= audio.durationMs ? 0 : positionMs
+        let index = isSentenceLoop ? currentSentenceIndex
+            : (LessonTimeline.sentenceIndex(at: target, sentences: lesson.sentences) ?? currentSentenceIndex)
+        let sentence = lesson.sentences.indices.contains(index) ? lesson.sentences[index] : nil
+        setLoopSentence(at: index)
+        guard !sentenceLoopUnavailable,
+              autoNext || sentence?.hasTiming == true else { return }
+        audioSentenceEndMs = isSentenceLoop || !autoNext ? sentence?.endMs : nil
+        // 停在句末或间隙时，逐句播放从最近有效句的开头重播；循环范围由播放器进一步约束。
         let start = !autoNext && LessonTimeline.sentenceIndex(at: target, sentences: lesson.sentences) == nil
-            ? (lesson.sentences[index].startMs ?? target) : target
+            ? (sentence?.startMs ?? target) : target
         playWhenAudioReady = true
         audio.seek(to: start, play: true, endMs: audioSentenceEndMs)
     }
@@ -266,9 +329,14 @@ final class LessonModel: ObservableObject {
     func seek(to milliseconds: Int, autoNext: Bool = true) {
         guard isActive, audio.isReady, let lesson = lesson else { return }
         let index = LessonTimeline.sentenceIndex(at: milliseconds, sentences: lesson.sentences)
-        // 间隙没有可靠句末，关闭自动下一句时定位但不自动播放，不能悄悄退回整段播放。
-        audioSentenceEndMs = autoNext ? nil : index.flatMap { lesson.sentences[$0].endMs }
-        audio.seek(to: milliseconds, play: audio.isPlaying && (autoNext || index != nil), endMs: audioSentenceEndMs)
+        let sentence = index.map { lesson.sentences[$0] }
+        // 拖到另一句就循环新句；拖到时间轴间隙则清空范围并暂停，不能继续套用上一句边界。
+        setLoopSentence(at: index)
+        let isSentenceLoop = audio.loopMode == .sentence
+        audioSentenceEndMs = isSentenceLoop || !autoNext ? sentence?.endMs : nil
+        let canPlay = isSentenceLoop ? sentence.flatMap { LessonAudioRange(sentence: $0)?.clamped(to: audio.durationMs) } != nil
+            : (autoNext || index != nil)
+        audio.seek(to: milliseconds, play: audio.isPlaying && canPlay, endMs: audioSentenceEndMs)
     }
 
     func updatePlaybackPosition(_ milliseconds: Int) {
@@ -280,7 +348,15 @@ final class LessonModel: ObservableObject {
         positionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
         // 时间轴是半开区间；单句恰好停在相邻句起点时，仍保留刚读完的句子，不能误跳到下一句。
         let highlightPosition = audioSentenceEndMs.map { min(positionMs, max(0, $0 - 1)) } ?? positionMs
-        let index = LessonTimeline.sentenceIndex(at: highlightPosition, sentences: lesson.sentences)
+        let index: Int?
+        if audio.loopMode == .sentence, let loopIndex = audioLoopSentenceIndex,
+           let range = audio.sentenceLoopRange?.clamped(to: audio.durationMs),
+           (range.startMs...range.endMs).contains(positionMs) {
+            // 循环末尾仍属于用户选中的句子，即使另一句覆盖了相同毫秒，也不能抢走高亮与保存索引。
+            index = loopIndex
+        } else {
+            index = LessonTimeline.sentenceIndex(at: highlightPosition, sentences: lesson.sentences)
+        }
         highlightedSentenceIndex = index
         // 音频间隙没有高亮，但保存最近有效句索引；不能把“不在某句内”编码成非法的 -1。
         if let index = index { currentSentenceIndex = index }
@@ -355,6 +431,9 @@ final class LessonModel: ObservableObject {
                     try? FileManager.default.removeItem(at: fileURL)
                     return
                 }
+                // 上一次失败会 reset 清空循环范围。每次安装媒体都从最新选中句重建，
+                // 既支持失败重试，也能接住下载期间的切句，避免显示单句模式却没有可循环区间。
+                self.setLoopSentence(at: self.currentSentenceIndex)
                 try await self.audio.prepare(
                     fileURL: fileURL, positionMs: self.positionMs, playWhenReady: self.playWhenAudioReady,
                     endMs: self.audioSentenceEndMs
