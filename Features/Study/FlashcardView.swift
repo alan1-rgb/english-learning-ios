@@ -1,9 +1,54 @@
 import SwiftUI
 
-/// 卡内工具栏与翻面区域是兄弟视图：朗读按钮、沉浸开关不进入点按/拖动识别区域。
-/// 普通模式两面同时布局以保持高度；沉浸模式直接移除答案面，VoiceOver 也读不到释义。
-@MainActor
+/// 自由练习只接收展示数据和翻面闭包，不依赖 StudyModel 或正式学习的评分服务。
+/// 保留笔记本原有入口，避免为了复用卡片而把本地练习接入 FSRS 排期。
 struct FlashcardView: View {
+    let card: StudyCard
+    let word: StudyWord?
+    let isFlipped: Bool
+    let width: CGFloat
+    let flip: () -> Void
+    // 笔记本两面使用同一背景令牌，浅色是白卡、深色自动适配；不硬编码 Color.white。
+    var usesPlainSurface = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            face(isBack: false)
+                .modifier(CardFaceRotation(angle: isFlipped ? Tokens.Flashcard.flipAngle : 0,
+                                           reduceMotion: reduceMotion))
+                .accessibilityHidden(isFlipped)
+            face(isBack: true)
+                .modifier(CardFaceRotation(angle: isFlipped ? 0 : -Tokens.Flashcard.flipAngle,
+                                           reduceMotion: reduceMotion))
+                .accessibilityHidden(!isFlipped)
+        }
+        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: isFlipped)
+        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .onTapGesture(perform: flip)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: Text(isFlipped ? "查看单词" : "翻面看释义"), flip)
+        .accessibilityIdentifier("study.flashcard")
+    }
+
+    private func face(isBack: Bool) -> some View {
+        // 共用文字布局，背景和边框仍由入口决定，保留笔记本的大白卡外观。
+        FlashcardFace(card: card, word: word, width: width, isBack: isBack)
+            .foregroundStyle(isBack && !usesPlainSurface ? Tokens.Colors.onPrimary : Tokens.Colors.textPrimary)
+            .background(usesPlainSurface ? Tokens.Colors.background : (isBack ? Tokens.Colors.primary : Tokens.Colors.card),
+                        in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .overlay {
+                RoundedRectangle(cornerRadius: Tokens.Radius.card)
+                    .strokeBorder(Tokens.Colors.primary.opacity(0.15), lineWidth: 1)
+            }
+    }
+}
+
+/// 正式学习单独观察 StudyModel，只有这个入口提供沉浸自测、朗读工具栏和滑动切词。
+/// 卡内工具栏与翻面区域是兄弟视图：朗读按钮、沉浸开关不进入点按/拖动识别区域。
+@MainActor
+struct StudyFlashcardView: View {
     let card: StudyCard
     let word: StudyWord?
     @ObservedObject var model: StudyModel
@@ -109,6 +154,28 @@ struct FlashcardView: View {
     }
 
     private func face(isBack: Bool) -> some View {
+        // 共享卡面只负责文字布局；沉浸时是否创建答案面仍由上面的 ZStack 决定。
+        FlashcardFace(card: card, word: word, width: width, isBack: isBack, isImmersive: model.isImmersive)
+    }
+
+    private var pronunciationWord: DictionaryWord {
+        // 发音只需要词条 ID 与英文；使用队列信息即可播放，不必为朗读重复请求词条详情。
+        DictionaryWord(id: card.wordId, word: word?.word ?? card.word, phonetic: nil,
+                       definition: nil, translation: nil, pos: nil, collins: nil, oxford: nil,
+                       bnc: nil, frq: nil, exchange: nil, tags: nil, source: nil)
+    }
+}
+
+/// 两种入口复用同一份词条文字、空值回退和尺寸布局，不在这里处理手势或提交评分。
+/// 两面同时布局时高度保持稳定；长释义可撑高卡片，由外层 ScrollView 处理滚动。
+private struct FlashcardFace: View {
+    let card: StudyCard
+    let word: StudyWord?
+    let width: CGFloat
+    let isBack: Bool
+    var isImmersive = false
+
+    var body: some View {
         VStack(spacing: Tokens.Spacing.lg) {
             Spacer(minLength: Tokens.Spacing.lg)
             if isBack {
@@ -129,24 +196,17 @@ struct FlashcardView: View {
                     .designFont(Tokens.Typography.subheadingSize, relativeTo: .body)
             }
             Spacer(minLength: Tokens.Spacing.lg)
-            Text(model.isImmersive ? "沉浸自测中 · 关闭开关后可翻面"
+            Text(isImmersive ? "沉浸自测中 · 关闭开关后可翻面"
                  : (isBack ? "点按查看单词" : "点按翻面看释义"))
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
         }
         .multilineTextAlignment(.center)
         .padding(Tokens.Spacing.xl)
         .frame(maxWidth: .infinity, minHeight: width / Tokens.Flashcard.aspectRatio)
-        // 文字可自然撑高卡片，外层 ScrollView 承接大字体和长释义，不裁掉答案。
-    }
-
-    private var pronunciationWord: DictionaryWord {
-        // 发音只需要词条 ID 与英文；使用队列信息即可播放，不必为朗读重复请求词条详情。
-        DictionaryWord(id: card.wordId, word: word?.word ?? card.word, phonetic: nil,
-                       definition: nil, translation: nil, pos: nil, collins: nil, oxford: nil,
-                       bnc: nil, frq: nil, exchange: nil, tags: nil, source: nil)
     }
 
     private func nonempty(_ text: String?) -> String? {
+        // 与拼写题面共用展示清理：ECDICT 的字面 \\n 应呈现为真正换行，不改动服务端原始数据。
         StudyText.readable(text)
     }
 }

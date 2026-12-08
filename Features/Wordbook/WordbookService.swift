@@ -14,6 +14,17 @@ struct WordbookService {
         try await client.send(path: "api/v1/books")
     }
 
+    /// 课文收藏写入个人 favorite 标记，不是任意自建词书；用对应列表接口才能读回真实收藏。
+    func favorites(afterId: String?) async throws -> WordbookFavoritesPage {
+        var query = [URLQueryItem(name: "filter", value: "favorite"),
+                     URLQueryItem(name: "limit", value: String(Self.pageLimit))]
+        if let afterId = afterId {
+            try validateID(afterId)
+            query.append(URLQueryItem(name: "afterId", value: afterId))
+        }
+        return try await client.send(path: "api/v1/me/words", queryItems: query)
+    }
+
     func create(name: String) async throws -> Wordbook {
         struct Body: Encodable { let name: String }
         return try await client.send(

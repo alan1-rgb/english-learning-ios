@@ -13,16 +13,18 @@ struct DictionaryView: View {
 }
 
 /// 可复用查词入口：外部只需传入选中的文本，不需要复制防抖、词形还原或网络逻辑。
-/// 此次只开放 initialQuery 对接点，不给课文页和闪卡添加长按手势。
+/// 课文通过 initialQuery 传入单词，并固定 lessonSource，让详情收藏保留点词时的句子来源。
 @MainActor
 struct DictionaryLookupView: View {
     let service: DictionaryService
+    let lessonSource: DictionaryLessonSource?
     @State private var query: String
     @State private var retry = 0
     @StateObject private var model: DictionarySearchModel
 
-    init(service: DictionaryService, initialQuery: String = "") {
+    init(service: DictionaryService, initialQuery: String = "", lessonSource: DictionaryLessonSource? = nil) {
         self.service = service
+        self.lessonSource = lessonSource
         _query = State(initialValue: initialQuery)
         _model = StateObject(wrappedValue: DictionarySearchModel(fetch: service.search))
     }
@@ -54,7 +56,7 @@ struct DictionaryLookupView: View {
             case .results:
                 ForEach(model.results) { word in
                     NavigationLink {
-                        DictionaryWordDetailView(wordID: word.id, service: service)
+                        DictionaryWordDetailView(wordID: word.id, service: service, lessonSource: lessonSource)
                     } label: {
                         DictionaryResultRow(word: word)
                     }

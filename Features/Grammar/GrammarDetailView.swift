@@ -77,10 +77,7 @@ struct GrammarDetailView: View {
 
     /// 长讲解保持自然换行与文字选择；不把服务端字符串当作 HTML 或自行缩略。
     private func contentSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-            Text(title).fontWeight(.semibold)
-            content().textSelection(.enabled)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // 将原来的排版提取成共用组件；课文内嵌讲解也使用同一套标题、间距和文字选择行为。
+        LearningContentSection(title, content: content)
     }
 }

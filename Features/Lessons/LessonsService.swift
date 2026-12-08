@@ -35,6 +35,12 @@ struct LessonsService {
     /// 听写子服务复用课文的鉴权和会话代次，不需要页面重新组装网络客户端。
     var dictationService: DictationService { DictationService(client: client) }
 
+    /// 课文查词直接复用词典服务，保留鉴权、词形还原以及切换账号后的请求隔离。
+    var dictionaryService: DictionaryService { DictionaryService(client: client) }
+
+    /// 内嵌讲解通过同一客户端消费后端 SSE，不在设备端配置 AI 提供商。
+    var explanationService: LessonExplanationService { LessonExplanationService(client: client) }
+
     /// 跟读上传也绑定本次登录，防止退出账号后旧草稿使用另一个账号的 token。
     @MainActor
     var speakingService: LessonSpeakingService { LessonSpeakingService(client: client) }

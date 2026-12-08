@@ -10,13 +10,16 @@ struct DictionaryWordDetailView: View {
     @StateObject private var pronunciation: DictionaryPronunciationModel
     // 页面共用一份 AI 能力与结果状态；服务继续绑定词典当前的登录会话。
     @StateObject private var examples: ExamplesModel
+    // 每个词条持有独立收藏状态；同一个词在不同课文出现时，不混用句子来源。
+    @StateObject private var collection: DictionaryCollectionModel
     @State private var retry = 0
 
-    init(wordID: String, service: DictionaryService) {
+    init(wordID: String, service: DictionaryService, lessonSource: DictionaryLessonSource? = nil) {
         self.wordID = wordID
         _model = StateObject(wrappedValue: DictionaryDetailModel(fetch: service.word))
         _pronunciation = StateObject(wrappedValue: DictionaryPronunciationModel(service: service))
         _examples = StateObject(wrappedValue: ExamplesModel(service: ExamplesService(client: service.client)))
+        _collection = StateObject(wrappedValue: DictionaryCollectionModel(wordID: wordID, service: service, source: lessonSource))
     }
 
     var body: some View {
@@ -31,6 +34,10 @@ struct DictionaryWordDetailView: View {
                         Text("来源：有道词典").font(.caption).foregroundStyle(Tokens.Colors.textSecondary)
                     }
                     DictionaryPronunciationControls(word: word, model: pronunciation, preferences: session.readingPreferences)
+                }
+                .listRowBackground(Tokens.Colors.card)
+                Section("收藏") {
+                    DictionaryCollectionView(model: collection)
                 }
                 .listRowBackground(Tokens.Colors.card)
                 DictionaryWordContent(word: word)
@@ -132,8 +139,9 @@ struct DictionaryWordContent: View {
     }
 }
 
+/// 词典详情与笔记本闪卡共用发音控件，口音偏好和真人失败后的提示保持一致。
 @MainActor
-private struct DictionaryPronunciationControls: View {
+struct DictionaryPronunciationControls: View {
     let word: DictionaryWord
     @ObservedObject var model: DictionaryPronunciationModel
     @ObservedObject var preferences: TTSReadingPreferences

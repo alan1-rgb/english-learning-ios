@@ -41,6 +41,16 @@ struct StudyView: View {
                         .buttonStyle(.bordered)
                         .tint(Tokens.Colors.primary)
                         .accessibilityIdentifier("study.statistics")
+                        // 笔记本是学习 Tab 内的新页面；进入它不会清空当前正式学习卡片或增加 Tab。
+                        NavigationLink {
+                            NotebookView(service: model.notebookService)
+                        } label: {
+                            Label("笔记本", systemImage: "book.closed")
+                                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Tokens.Colors.primary)
+                        .accessibilityIdentifier("study.notebook")
                         modePicker
                         scopePicker
                         progress
@@ -57,7 +67,8 @@ struct StudyView: View {
                                     if model.mode == .spelling {
                                         SpellingCardView(model: model)
                                     } else {
-                                        FlashcardView(
+                                        // 正式学习使用带手势和朗读的入口；笔记本继续使用不持有 StudyModel 的 FlashcardView。
+                                        StudyFlashcardView(
                                             card: card, word: model.word, model: model,
                                             width: max(1, geometry.size.width - Tokens.Spacing.xl * 2),
                                             isShowingPreviousCard: showingPreviousCard, navigate: navigate
@@ -239,29 +250,13 @@ struct StudyView: View {
 
     private var ratings: some View {
         VStack(spacing: Tokens.Spacing.sm) {
-            // 两列保证小屏幕及辅助功能大字体下仍有足够触摸空间，四个英文评分值保持清晰可见。
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Tokens.Spacing.sm) {
-                ForEach(StudyRating.allCases) { rating in
-                    Button {
-                        Task { await model.rate(rating) }
-                    } label: {
-                        VStack(spacing: Tokens.Spacing.xxs) {
-                            Text(rating.rawValue).fontWeight(.semibold)
-                            Text(rating.title)
-                            Text(model.preview?.intervalText(for: rating) ?? "正在读取…")
-                                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                        }
-                        .padding(Tokens.Spacing.sm)
-                        .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-                        .foregroundStyle(Tokens.Colors.onPrimary)
-                        .background(Tokens.Colors.primary,
-                                    in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!model.canRate)
-                    .opacity(model.canRate ? 1 : 0.5)
-                    .accessibilityIdentifier("study.rating.\(rating.rawValue)")
-                }
+            // 共享纯展示按钮；这里仍调用正式学习模型，笔记本则传入自己的本地推进闭包。
+            StudyRatingButtons(
+                canRate: model.canRate,
+                intervalText: { model.preview?.intervalText(for: $0) ?? "正在读取…" },
+                identifierPrefix: "study"
+            ) { rating in
+                Task { await model.rate(rating) }
             }
             if model.isSubmitting {
                 Text("正在保存评级…")
