@@ -4,6 +4,8 @@
 
 开发前确认 `HEAD` 为 `95a236a70136795d564e0ac620278a7cb9f7129e`，`git merge-base --is-ancestor 95a236a HEAD` 成功，工作区干净；从该基线创建 `feature/learning-history`。本阶段替换 4.1 的学习历史占位页，复用 3.3 的本机历史。
 
+独立复核另确认基线 `RootTabView` 给 hub 传入了未声明的 `dictionaryService`。本 PR 将其改为已有的 `lessonsService.dictionaryService`，修复该未定义引用，同时保留词典服务的登录会话绑定。该问题由静态源码检查确认，尚未通过 Xcode 编译验证。
+
 Web 对照实际位置为 `/data/workspace/english-learning/frontend/src/clients/mobile/pages/HistoryPage.vue`。本阶段仅实现用户指定的最近课文、三个功能入口和空状态；Web 的筛选、删除和每课听写历史按钮不属于本阶段范围。
 
 ## 页面与数据

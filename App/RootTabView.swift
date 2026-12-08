@@ -54,9 +54,11 @@ struct RootTabView: View {
         switch tab {
         case .home:
             // 两个 hub 使用当前登录已持有的依赖；从 hub 打开闪卡仍操作学习 Tab 的同一个模型。
+            // 词典服务由已有课文服务提供，继续使用绑定当前登录的客户端；根视图没有独立的同名属性。
             HomeView(model: today, service: lessonsService, history: history,
                      hubs: LearningHubDependencies(today: today, study: study, lessons: lessonsService,
-                                                   history: history, chat: chatService, dictionary: dictionaryService),
+                                                   history: history, chat: chatService,
+                                                   dictionary: lessonsService.dictionaryService),
                      navigationClient: navigationClient, showAllCourses: showAllCourses,
                      showChatHistory: { selection = .chat }) { scope in
                 // 同范围保留当前进度；待确认提交禁止切换范围，但仍可返回该卡重试。
