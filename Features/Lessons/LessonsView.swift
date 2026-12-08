@@ -51,7 +51,8 @@ private struct CourseLessonsView: View {
     var body: some View {
         ContentListView(model: model, loadingText: "正在读取课文目录…", emptyText: "暂无课文。") { lesson in
             NavigationLink {
-                LessonView(lessonId: lesson.id, courseTitle: course.title, service: service)
+                // 带上课程 ID，常驻播放器才能按同一课程的分页目录找到上一课和下一课。
+                LessonView(lessonId: lesson.id, courseId: course.id, courseTitle: course.title, service: service)
             } label: {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     Text(lesson.title).fontWeight(.semibold)
