@@ -288,18 +288,16 @@ final class LessonModel: ObservableObject {
                      lookAhead: lookAhead)
     }
 
-    /// 打开跟读面板只选择句子并保存阅读位置，不触发此句的原音频或 TTS。
+    /// 跟读半屏只选择练习目标，不改正文索引、高亮或滚动锚点。
+    /// 先暂停原声音，随后独立的半屏播放器负责听原句；关闭后正文仍停在打开前的位置。
     func openSpeaking(_ index: Int) {
         guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index) else { return }
         playWhenAudioReady = false
+        audio.pause()
         reading.stop()
         examples.reading.stop()
-        audio.pause()
-        currentSentenceIndex = index
-        highlightedSentenceIndex = index
         speaking.select(SpeakingTarget(contentVersion: lesson.version, sentenceIndex: index,
                                        text: lesson.sentences[index].text))
-        scheduleProgress()
     }
 
     /// 播放键也遵守自动下一句，避免仅点句时生效、底部播放键却继续播完整段。

@@ -20,12 +20,28 @@ enum SpeakingPhase: Equatable {
     case idle, recording, uploading, transcribing, done, failed
 }
 
+/// 步骤描述用户当前要做的事；SpeakingPhase 仍负责原有录音、上传和转写状态。
+/// 两者分开后，网络错误可以留在录音步骤重试，不必把三块内容同时铺开。
+enum SpeakingStep: Int, CaseIterable {
+    case listen = 1, record, compare
+
+    var title: String {
+        switch self {
+        case .listen: return "听原句"
+        case .record: return "录音"
+        case .compare: return "对比"
+        }
+    }
+}
+
 @MainActor
 final class LessonSpeakingModel: ObservableObject {
     static let comparisonNotice = "仅比较转写文本与参考句的词序，不是发音评分"
 
     private struct Draft {
         var phase: SpeakingPhase = .idle
+        // 步骤随本句草稿保存，关闭半屏再回来时不会把待重试录音当作新练习。
+        var step: SpeakingStep = .listen
         var fileURL: URL?
         var durationMs = 0
         // 文件存在不代表录制成功；只有 stop 验证通过，才允许把它作为音频上传。
@@ -77,6 +93,36 @@ final class LessonSpeakingModel: ObservableObject {
     }
 
     var phase: SpeakingPhase { draft.phase }
+    var step: SpeakingStep { draft.step }
+
+    /// 点击“开始练习”只进入录音步骤，不隐式请求麦克风；大录音键才真正启动设备。
+    func prepareRecording() {
+        guard let target = target, !isBusy, !isRequestingPermission else { return }
+        var value = drafts[target] ?? Draft()
+        value.step = .record
+        drafts[target] = value
+    }
+
+    /// 下一句由课文的原始顺序决定；最后一句不回绕，也不启动自动循环。
+    /// 不接触 LessonModel 的正文索引，因此半屏连练不会移动背后的阅读位置。
+    func nextTarget(in targets: [SpeakingTarget]) -> SpeakingTarget? {
+        guard step == .compare, !isRequestingPermission, let target = target,
+              let index = targets.firstIndex(of: target), targets.indices.contains(index + 1) else { return nil }
+        return targets[index + 1]
+    }
+
+    func selectNext(in targets: [SpeakingTarget]) {
+        guard let next = nextTarget(in: targets) else { return }
+        select(next)
+    }
+
+    /// 用户主动停录时先同步封存文件，再复用原来的上传/转写流程。
+    /// 关闭、后台和系统中断仍调用 stopRecording，只留草稿，避免离开后意外上传。
+    func finishRecording() async {
+        guard phase == .recording else { return }
+        stopRecording()
+        await submit()
+    }
     var fileURL: URL? { draft.fileURL }
     var durationMs: Int { draft.durationMs }
     var result: LessonRecording? { draft.recording }
@@ -153,6 +199,8 @@ final class LessonSpeakingModel: ObservableObject {
 
     func startRecording() async {
         guard canRecord, let target = target else { return }
+        // 即使通过恢复草稿入口直接重录，权限失败也应留在录音步骤显示重试提示。
+        prepareRecording()
         let attempt = UUID()
         generation = attempt
         isRequestingPermission = true
@@ -171,7 +219,7 @@ final class LessonSpeakingModel: ObservableObject {
             let url = try recorder.start()
             // 新文件成功创建之后才替换旧草稿；权限拒绝或设备启动失败不会丢掉旧录音。
             let previous = drafts[target]?.fileURL
-            drafts[target] = Draft(phase: .recording, fileURL: url)
+            drafts[target] = Draft(phase: .recording, step: .record, fileURL: url)
             levels = Array(repeating: 0, count: 24)
             if let previous = previous, previous != url { try? FileManager.default.removeItem(at: previous) }
         } catch {
@@ -261,6 +309,8 @@ final class LessonSpeakingModel: ObservableObject {
             case "COMPLETED":
                 guard recording.transcript != nil else { throw APIError.invalidResponse }
                 drafts[target]?.phase = .done
+                // 只有拿到可用转写才前进到对比；上传、轮询及失败都留在第二步。
+                drafts[target]?.step = .compare
             case "UNAVAILABLE":
                 capabilities = nil
                 capabilityMessage = "跟读转写暂不可用，请稍后重试。"
@@ -295,7 +345,18 @@ final class LessonSpeakingModel: ObservableObject {
         drafts[target]?.durationMs = min(maximumDurationMs, Int(min(120, max(0, elapsed)) * 1_000))
         levels.removeFirst()
         levels.append(level.isFinite ? min(1, max(0, level)) : 0)
-        if elapsed * 1_000 >= Double(maximumDurationMs) { stopRecording() }
+        if elapsed * 1_000 >= Double(maximumDurationMs) {
+            stopRecording()
+            // 达到时长上限也走自动提交。异步任务真正开始前核对代次和草稿键，
+            // 防止用户恰好下滑关闭、换句或重录后，把旧任务提交到新的目标上。
+            let stoppedGeneration = generation
+            let stoppedKey = draft.uploadKey
+            Task { [weak self] in
+                guard let self = self, self.generation == stoppedGeneration,
+                      self.target == target, self.draft.uploadKey == stoppedKey else { return }
+                await self.submit()
+            }
+        }
     }
 
     private func stopForInterruption(_ message: String) {

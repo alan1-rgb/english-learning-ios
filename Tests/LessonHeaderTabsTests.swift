@@ -123,6 +123,36 @@ final class LessonHeaderTabsTests: XCTestCase {
         XCTAssertTrue(harness.requests.isEmpty)
     }
 
+    func testSpeakingSheetSelectionAndClosePreserveReaderPosition() async throws {
+        let harness = try NetworkTestHarness { request in
+            if request.url?.path.hasSuffix("/progress") == true { return MockHTTPResponse(statusCode: 204) }
+            if request.url?.path.hasSuffix("/media") == true { return MockHTTPResponse(statusCode: 204) }
+            return MockHTTPResponse(chunks: [Data(#"{"id":"10","courseId":"7","title":"课文","version":1,"sentences":[{"text":"First.","translation":"第一句。"},{"text":"Second.","translation":"第二句。"},{"text":"Third.","translation":"第三句。"}],"progress":{"contentVersion":1,"sentenceIndex":0,"positionMs":0,"completed":false}}"#.utf8)])
+        }
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service)
+        addTeardownBlock { @MainActor in
+            model.deactivate()
+            await service.progressSaver(lessonId: "10").flush()
+            withExtendedLifetime(harness) {}
+        }
+        await model.activate()
+        let lesson = try XCTUnwrap(model.lesson)
+        let readerIndex = model.currentSentenceIndex
+        let readerHighlight = model.highlightedSentenceIndex
+        let readerPosition = model.positionMs
+        // 从另一句打开跟读，再在半屏内部切句；正文滚动由高亮驱动，这三个字段必须保持不变。
+        model.openSpeaking(1)
+        XCTAssertEqual(model.speaking.target?.sentenceIndex, 1)
+        model.speaking.select(SpeakingTarget(contentVersion: lesson.version, sentenceIndex: 2, text: "Third."))
+        model.speaking.close()
+        XCTAssertEqual(model.currentSentenceIndex, readerIndex)
+        XCTAssertEqual(model.highlightedSentenceIndex, readerHighlight)
+        XCTAssertEqual(model.positionMs, readerPosition)
+        XCTAssertFalse(model.audio.isPlaying)
+        XCTAssertFalse(model.reading.isReading)
+    }
+
     func testAllFourTabsSwitchWithinTheExpandedSentence() {
         var state = LessonSentenceActionState()
         var closes = 0
