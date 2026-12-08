@@ -70,7 +70,8 @@ enum HubRoute: String, CaseIterable, Identifiable {
         case .flashcards: return "闪卡"
         case .dueReview: return "到期复习"
         case .wordbook: return "词书"
-        case .notebook: return "生词（笔记本）"
+        // 与学习页、学习历史及“我的”统一名称，让用户明确这些入口打开的是同一份生词本。
+        case .notebook: return "生词本"
         case .dictionary: return "查词（词典）"
         }
     }

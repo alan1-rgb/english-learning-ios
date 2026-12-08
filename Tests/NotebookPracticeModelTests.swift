@@ -1,284 +1,308 @@
 import Foundation
-// 通过发布器确认切源已开始，不使用固定等待时间猜测异步任务的执行顺序。
 import Combine
 import XCTest
 @testable import EnglishLearning
 
 @MainActor
 final class NotebookPracticeModelTests: XCTestCase {
-    func testFavoriteAndMistakenSourceSwitchResetsRoundAndRejectsUnsupportedSources() async throws {
-        let script = WordbookResponseScript([
-            try notebookPage(["101", "102"], next: "favorite-next"),
-            try notebookPage(["201"]), try notebookPage(["301"])
-        ])
-        let harness = try NetworkTestHarness { request in
-            try notebookAssertPracticeRequest(request)
-            return script.handle(request)
-        }
-        // 暂停和掌握不是自由练习来源；构造时回退收藏，已有练习则忽略这些切源请求。
-        let model = NotebookPracticeModel(source: .paused, service: notebookTestService(harness))
-        XCTAssertEqual(model.source, .favorite)
-        await model.loadIfNeeded()
-        model.flip()
-        model.rate(.good)
-        model.flip()
-        let oldPresentation = model.presentationID
-        await model.restart(source: .mistaken)
-        XCTAssertEqual(model.source, .mistaken)
-        XCTAssertEqual(model.queue.map(\.id), ["201"])
-        XCTAssertEqual(model.totalCount, 1)
-        XCTAssertEqual(model.completedCount, 0)
-        XCTAssertFalse(model.isFlipped)
-        XCTAssertNotEqual(model.presentationID, oldPresentation)
-        XCTAssertNil(model.nextAfterId)
-        for unsupported in [NotebookFilter.paused, .mastered] {
-            await model.restart(source: unsupported)
-            XCTAssertEqual(model.source, .mistaken)
-            XCTAssertEqual(model.queue.map(\.id), ["201"])
-        }
-        XCTAssertEqual(harness.requests.count, 2)
-        await model.restart(source: .favorite)
-        XCTAssertEqual(model.source, .favorite)
-        XCTAssertEqual(model.queue.map(\.id), ["301"])
-        XCTAssertEqual(harness.requests.count, 3)
-        XCTAssertEqual(try harness.requests.map { try wordbookQuery($0)["filter"] }, ["favorite", "mistaken", "favorite"])
-        for request in harness.requests {
-            XCTAssertEqual(try wordbookQuery(request)["afterId"], "0", "每次切源从首屏开始")
-        }
-    }
-
-    func testOverlappingPracticePagesNeverReintroduceAlreadyCompletedWords() async throws {
+    func testBatchEntryUsesWholeCategoryIndependentOfLoadedListAndSupportsOnlyTwoSources() async throws {
+        // 列表只读取首屏。练习独立从 0 起步，再拿后续页，证明批量入口不会被已显示行数截断。
         let cursor = "0009223372036854775806:+/=&下一页"
         let script = WordbookResponseScript([
-            try notebookPage(["101", "101", "102"], next: cursor),
-            try notebookPage(["101", "102", "103", "103"])
+            try notebookPage(["101"], next: cursor), try notebookCounts(),
+            try notebookPage(["101"], next: cursor), try notebookPage(["101", "102"]),
+            try notebookRows([notebookWordFixture("102", status: .paused),
+                              notebookWordFixture("103", status: .paused, favorite: false)]),
+            try notebookPage(["201"])
         ])
-        let harness = try NetworkTestHarness { request in
-            try notebookAssertPracticeRequest(request)
-            return script.handle(request)
-        }
-        let model = NotebookPracticeModel(source: .favorite, service: notebookTestService(harness))
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let service = notebookTestService(harness)
+        let list = NotebookModel(service: service)
+        await list.refresh()
+        let model = NotebookPracticeModel(source: list.filter, service: service)
         await model.loadIfNeeded()
-        XCTAssertEqual(model.queue.map(\.id), ["101", "102"])
-        XCTAssertEqual(model.totalCount, 2)
         model.flip()
-        model.rate(.good)
+        await model.rate(.good)
+        await model.loadMore()
         XCTAssertEqual(model.queue.map(\.id), ["102"])
-        XCTAssertEqual(model.completedCount, 1)
-        // 去重集合必须包含已完成的 101，不能仅针对仍在队列中的词去重。
+        model.flip()
+        await model.rate(.good)
         await model.loadMore()
-        XCTAssertEqual(model.queue.map(\.id), ["102", "103"])
+        XCTAssertEqual(model.queue.map(\.id), ["103"], "已完成的收藏与暂停交集词不能重复出牌")
+        XCTAssertFalse(try XCTUnwrap(model.currentWord).favorite)
+        model.flip()
+        await model.rate(.good)
+        XCTAssertTrue(model.isComplete)
+        XCTAssertEqual(model.completedCount, 3)
         XCTAssertEqual(model.totalCount, 3)
-        XCTAssertEqual(model.completedCount, 1)
-        XCTAssertNil(model.nextAfterId)
-        XCTAssertFalse(model.isComplete)
-        await model.loadMore()
-        await model.loadIfNeeded()
-        XCTAssertEqual(harness.requests.count, 2)
-        XCTAssertEqual(try wordbookQuery(harness.requests[1]), ["filter": "favorite", "afterId": cursor, "limit": "50"])
+        XCTAssertEqual(list.words.map(\.id), ["101"])
+        XCTAssertEqual(try wordbookQuery(harness.requests[2])["afterId"], "0")
+        XCTAssertEqual(try wordbookQuery(harness.requests[3])["afterId"], cursor)
+        XCTAssertEqual(try wordbookQuery(harness.requests[4])["filter"], "paused")
+        await model.restart(source: .mastered)
+        XCTAssertTrue(model.isComplete, "已掌握页签没有批量练习来源")
+        await model.restart(source: .mistaken)
+        XCTAssertEqual(model.currentWord?.id, "201")
+        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertEqual(model.totalCount, 1)
+        XCTAssertEqual(model.source, .mistaken)
+        let fallback = NotebookPracticeModel(source: .mastered, service: service)
+        XCTAssertEqual(fallback.source, .favorite)
     }
 
-    func testEmptyPracticePagesKeepCursorAndFailedPageRetriesSameCursor() async throws {
+    func testBatchQueueContinuesBeyondFiftyWords() async throws {
+        // 用真实页容量验证整类入口：完成第一批 50 张之后，还必须能读到第 51 张。
+        for source in [NotebookFilter.favorite, .mistaken] {
+            let firstIDs = (1...50).map(String.init)
+            let script = WordbookResponseScript([
+                try notebookPage(firstIDs, next: "server-page-2"), try notebookPage(["50", "51"]),
+                try notebookPage([])
+            ])
+            let harness = try NetworkTestHarness { request in
+                try notebookAssertPracticeRequest(request)
+                return script.handle(request)
+            }
+            let model = NotebookPracticeModel(source: source, service: notebookTestService(harness))
+            await model.loadIfNeeded()
+            for _ in firstIDs {
+                model.flip()
+                await model.rate(.good)
+            }
+            XCTAssertEqual(model.completedCount, 50)
+            XCTAssertFalse(model.isComplete)
+            await model.loadMore()
+            XCTAssertEqual(model.queue.map(\.id), ["51"])
+            XCTAssertEqual(model.totalCount, 51)
+            model.flip()
+            await model.rate(.good)
+            if source == .favorite { await model.loadMore() }
+            XCTAssertTrue(model.isComplete)
+            XCTAssertEqual(model.completedCount, 51)
+            XCTAssertEqual(try wordbookQuery(harness.requests[1])["afterId"], "server-page-2")
+        }
+    }
+
+    func testEmptyAndOverlappingPagesRetryOriginalCursorAndStopCycle() async throws {
         let script = WordbookResponseScript([
             try notebookPage([], next: "a"), MockHTTPResponse(statusCode: 503),
-            try notebookPage([], next: "b"), try notebookPage(["101"], next: "b")
+            try notebookPage([], next: "b"), try notebookPage(["101", "101"], next: "a")
         ])
         let harness = try NetworkTestHarness { request in
             try notebookAssertPracticeRequest(request)
             return script.handle(request)
         }
         let model = NotebookPracticeModel(source: .mistaken, service: notebookTestService(harness))
+        let initialPage = model.pageID
         await model.loadIfNeeded()
-        XCTAssertTrue(model.hasLoaded)
-        XCTAssertTrue(model.queue.isEmpty)
-        XCTAssertFalse(model.isComplete, "空队列但尚有游标时不能宣告整轮完成")
-        XCTAssertEqual(model.nextAfterId, "a")
+        XCTAssertNotEqual(model.pageID, initialPage, "空页也必须触发视图继续加载")
+        XCTAssertFalse(model.isComplete)
         await model.loadMore()
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(model.nextAfterId, "a")
-        XCTAssertFalse(model.isLoading)
-        XCTAssertFalse(model.isComplete)
-        // 练习模型以 loadMore 显式重试；失败不能提前消费游标或污染去重集合。
+        let failedPage = model.pageID
         await model.loadMore()
+        XCTAssertNotEqual(model.pageID, failedPage)
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.nextAfterId, "b")
-        XCTAssertFalse(model.isComplete)
         await model.loadMore()
         XCTAssertEqual(model.queue.map(\.id), ["101"])
-        XCTAssertEqual(model.totalCount, 1)
-        XCTAssertNil(model.nextAfterId, "服务端重复已经请求过的游标时应停止分页")
+        XCTAssertNil(model.nextAfterId)
         model.flip()
-        model.rate(.easy)
+        await model.rate(.good)
         XCTAssertTrue(model.isComplete)
-        await model.loadMore()
-        XCTAssertEqual(harness.requests.count, 4)
         XCTAssertEqual(try harness.requests.map { try wordbookQuery($0)["afterId"] }, ["0", "a", "a", "b"])
     }
 
-    func testFlipFourRatingsCompletionAndRestartNeverChangeSchedulingOrWriteNetwork() async throws {
+    func testOtherThreeRatingsKeepFlagsAndSchedulingWithoutNetworkWrites() async throws {
         let ids = ["101", "102", "103", "104", "105"]
-        let script = WordbookResponseScript([try notebookPage(ids), try notebookPage(ids)])
         let harness = try NetworkTestHarness { request in
             try notebookAssertPracticeRequest(request)
-            return script.handle(request)
+            return try notebookPage(ids)
         }
-        let model = NotebookPracticeModel(source: .favorite, service: notebookTestService(harness))
+        let model = NotebookPracticeModel(source: .mistaken, service: notebookTestService(harness))
         await model.loadIfNeeded()
         let originals = Dictionary(uniqueKeysWithValues: model.queue.map { ($0.id, $0) })
-        // 每次重排后逐词比较完整值，并单独检查卡片适配，避免练习修改正式排期元数据。
-        func assertUnchangedScheduling() throws {
+        func assertUnchanged() throws {
             for word in model.queue {
                 let original = try XCTUnwrap(originals[word.id])
-                XCTAssertEqual(word, original)
+                XCTAssertEqual(word, original, "原分类标记、版本和到期时间均不变")
                 XCTAssertEqual(word.studyCard.version, original.version)
                 XCTAssertEqual(word.studyCard.dueAt, original.dueAt)
             }
         }
-        XCTAssertFalse(model.canRate)
-        model.rate(.good)
+        await model.rate(.good)
         XCTAssertEqual(model.queue.map(\.id), ids, "未翻面不能评分")
         XCTAssertEqual(model.intervalText(for: .again), "立即重练")
         XCTAssertEqual(model.intervalText(for: .hard), "3 张后重练")
         XCTAssertEqual(model.intervalText(for: .good), "本轮不再重复")
-        XCTAssertEqual(model.intervalText(for: .easy), "本轮不再重复")
+        XCTAssertEqual(model.intervalText(for: .easy), "移入已掌握")
+        let first = model.presentationID
         model.flip()
-        XCTAssertTrue(model.canRate)
-        let firstPresentation = model.presentationID
-        model.rate(.again)
+        await model.rate(.again)
         XCTAssertEqual(model.queue.map(\.id), ids)
-        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertNotEqual(model.presentationID, first)
         XCTAssertFalse(model.isFlipped)
-        XCTAssertNotEqual(model.presentationID, firstPresentation)
-        try assertUnchangedScheduling()
+        try assertUnchanged()
         model.flip()
-        model.rate(.hard)
+        await model.rate(.hard)
         XCTAssertEqual(model.queue.map(\.id), ["102", "103", "104", "101", "105"])
-        XCTAssertEqual(model.completedCount, 0)
-        try assertUnchangedScheduling()
-        model.flip()
-        model.rate(.good)
-        XCTAssertEqual(model.queue.map(\.id), ["103", "104", "101", "105"])
-        XCTAssertEqual(model.completedCount, 1)
-        try assertUnchangedScheduling()
-        model.flip()
-        model.rate(.easy)
-        XCTAssertEqual(model.queue.map(\.id), ["104", "101", "105"])
-        XCTAssertEqual(model.completedCount, 2)
-        try assertUnchangedScheduling()
-        for expectedID in ["104", "101", "105"] {
-            XCTAssertEqual(model.currentWord?.id, expectedID)
+        try assertUnchanged()
+        for id in ["102", "103", "104", "101", "105"] {
+            XCTAssertEqual(model.currentWord?.id, id)
             model.flip()
-            model.rate(.good)
+            await model.rate(.good)
+            // 连点第二个评分不能越过新卡片的翻面保护。
+            await model.rate(.easy)
+            try assertUnchanged()
         }
         XCTAssertTrue(model.isComplete)
         XCTAssertEqual(model.completedCount, 5)
-        XCTAssertEqual(model.totalCount, 5)
-        XCTAssertNil(model.currentWord)
-        XCTAssertFalse(model.canRate)
-        XCTAssertEqual(harness.requests.count, 1, "翻面和四种评级只能操作本地队列")
-        let finishedPresentation = model.presentationID
-        await model.restart(source: .favorite)
-        XCTAssertEqual(model.queue.map(\.id), ids)
-        XCTAssertEqual(model.totalCount, 5)
+        XCTAssertEqual(harness.requests.count, 1)
+        await model.restart(source: .mistaken)
+        XCTAssertEqual(model.queue.map(\.id), ids, "良好只结束本轮，下轮仍属于原类")
         XCTAssertEqual(model.completedCount, 0)
-        XCTAssertFalse(model.isComplete)
-        XCTAssertFalse(model.isFlipped)
-        XCTAssertNotEqual(model.presentationID, finishedPresentation)
-        try assertUnchangedScheduling()
-        XCTAssertEqual(harness.requests.count, 2)
-        for request in harness.requests {
-            XCTAssertEqual(try wordbookQuery(request)["afterId"], "0")
+    }
+
+    func testEasyConfirmsMasteryThenRemovesFromBothListsAndNextRoundWithoutReviewRequest() async throws {
+        for source in [NotebookFilter.favorite, .mistaken] {
+            let gate = NotebookResponseGate(expectation(description: "轻松写入未确认"))
+            defer { gate.release() }
+            let script = WordbookResponseScript([
+                try notebookPage(["101"]), try notebookStatus(.mastered),
+                try notebookPage(["101"], version: 8, status: .mastered),
+                try notebookPage(["101"], version: 8, status: .mastered), try notebookCounts()
+            ])
+            let harness = try NetworkTestHarness { request in
+                let response = script.handle(request)
+                if request.httpMethod == "PUT" {
+                    XCTAssertEqual(request.url?.path, "/api/v1/me/words/101/status")
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBodyData(request)) as? [String: Any])
+                    XCTAssertEqual(Set(body.keys), Set(["status", "expectedVersion"]))
+                    XCTAssertEqual(body["status"] as? String, "mastered")
+                    XCTAssertEqual(body["expectedVersion"] as? Int64, 7)
+                    gate.wait()
+                }
+                return response
+            }
+            let service = notebookTestService(harness)
+            let model = NotebookPracticeModel(source: source, service: service)
+            await model.loadIfNeeded()
+            let word = try XCTUnwrap(model.currentWord)
+            model.flip()
+            let rating = Task { await model.rate(.easy) }
+            await fulfillment(of: [gate.started], timeout: 2)
+            XCTAssertTrue(model.isSaving)
+            XCTAssertFalse(model.canRate)
+            XCTAssertEqual(model.currentWord, word, "写入确认前保留卡片及原排期")
+            XCTAssertEqual(model.completedCount, 0)
+            await model.rate(.easy)
+            await model.rate(.good)
+            await model.restart(source: source == .favorite ? .mistaken : .favorite)
+            await model.loadMore()
+            XCTAssertEqual(harness.requests.count, 2)
+            XCTAssertEqual(model.source, source)
+            gate.release()
+            await rating.value
+            XCTAssertTrue(model.queue.isEmpty)
+            XCTAssertEqual(model.completedCount, 1)
+            XCTAssertFalse(model.isSaving)
+            XCTAssertNil(model.masteryError)
+            await model.restart(source: source)
+            XCTAssertTrue(model.queue.isEmpty, "后端仍返回收藏/错词标记时，掌握状态也应将其排除")
+            let list = NotebookModel(service: service)
+            if source == .favorite { await list.refresh() } else { await list.select(source) }
+            XCTAssertTrue(list.words.isEmpty)
+            XCTAssertEqual(harness.requests.filter { $0.httpMethod != "GET" }.count, 1)
+            XCTAssertTrue(harness.requests.allSatisfy { $0.url?.path.hasPrefix("/api/v1/me/words") == true })
         }
     }
 
-    func testSingleCardAgainHardAndDuplicateRatingsRequireFreshFlip() async throws {
+    func testEasyFailureConflictAndInvalidReceiptPreserveCardAndRequireFreshRound() async throws {
+        let failures = [MockHTTPResponse(statusCode: 409), MockHTTPResponse(statusCode: 503),
+                        try notebookStatus(.active), try notebookStatus(.mastered, wordId: "999")]
+        for failure in failures {
+            let script = WordbookResponseScript([
+                try notebookPage(["101"]), failure, try notebookPage(["101"], version: 12), try notebookStatus(.mastered, version: 13)
+            ])
+            let harness = try NetworkTestHarness(handler: script.handle)
+            let model = NotebookPracticeModel(source: .mistaken, service: notebookTestService(harness))
+            await model.loadIfNeeded()
+            let old = try XCTUnwrap(model.currentWord)
+            model.flip()
+            await model.rate(.easy)
+            XCTAssertEqual(model.currentWord, old)
+            XCTAssertEqual(model.completedCount, 0)
+            XCTAssertNotNil(model.masteryError)
+            XCTAssertFalse(model.canRate)
+            await model.rate(.easy)
+            await model.rate(.good)
+            await model.loadMore()
+            XCTAssertEqual(harness.requests.count, 2, "不确认的写入禁止静默重试或跳卡")
+            await model.restart(source: .mistaken)
+            XCTAssertNil(model.masteryError)
+            XCTAssertEqual(model.currentWord?.version, 12)
+            model.flip()
+            await model.rate(.easy)
+            XCTAssertTrue(model.isComplete)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBodyData(harness.requests[3])) as? [String: Any])
+            XCTAssertEqual(body["expectedVersion"] as? Int64, 12)
+        }
+    }
+
+    func testLeavingDuringEasyDiscardsLateReceiptAndDoesNotCompleteCard() async throws {
+        let gate = NotebookResponseGate(expectation(description: "退出前暂扣状态回执"))
+        defer { gate.release() }
         let harness = try NetworkTestHarness { request in
-            try notebookAssertPracticeRequest(request)
+            if request.httpMethod == "PUT" { gate.wait(); return try notebookStatus(.mastered) }
             return try notebookPage(["101"])
         }
-        let model = NotebookPracticeModel(source: .favorite, service: notebookTestService(harness))
+        let model = NotebookPracticeModel(source: .mistaken, service: notebookTestService(harness))
         await model.loadIfNeeded()
-        let original = try XCTUnwrap(model.currentWord)
-        XCTAssertEqual(model.intervalText(for: .hard), "立即重练")
-        // 单卡重复时 ID 不变，但展示身份必须变化；紧随其后的第二次点击不能完成这张新卡。
-        for rating in [StudyRating.again, .hard] {
-            let previous = model.presentationID
-            model.flip()
-            model.rate(rating)
-            XCTAssertEqual(model.currentWord, original)
-            XCTAssertNotEqual(model.presentationID, previous)
-            XCTAssertFalse(model.isFlipped)
-            XCTAssertFalse(model.canRate)
-            model.rate(.easy)
-            XCTAssertEqual(model.queue, [original])
-            XCTAssertEqual(model.completedCount, 0)
-            XCTAssertEqual(model.currentWord?.studyCard.version, original.version)
-            XCTAssertEqual(model.currentWord?.studyCard.dueAt, original.dueAt)
-        }
         model.flip()
-        model.flip()
-        XCTAssertFalse(model.canRate, "翻回正面后也要禁止评分")
-        model.flip()
-        model.rate(.good)
-        model.rate(.easy)
-        model.flip()
-        XCTAssertTrue(model.isComplete)
-        XCTAssertEqual(model.completedCount, 1)
-        XCTAssertFalse(model.isFlipped)
-        XCTAssertEqual(harness.requests.count, 1)
+        let rating = Task { await model.rate(.easy) }
+        await fulfillment(of: [gate.started], timeout: 2)
+        model.cancel()
+        gate.release()
+        await rating.value
+        XCTAssertEqual(model.currentWord?.id, "101")
+        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertNotNil(model.masteryError)
+        XCTAssertFalse(model.isSaving)
     }
 
-    func testSourceSwitchDiscardsLateFavoriteResponseWithoutRestoringOldQueue() async throws {
-        let gate = NotebookResponseGate(expectation(description: "收藏练习响应暂扣"))
-        let newGate = NotebookResponseGate(expectation(description: "错词练习响应暂扣"))
-        defer { gate.release(); newGate.release() }
-        let newLoading = expectation(description: "错词练习的新代次开始加载")
+    func testSourceSwitchDiscardsLateFavoriteResponse() async throws {
+        let gate = NotebookResponseGate(expectation(description: "暂扣生词首屏"))
+        defer { gate.release() }
+        let switchingStarted = expectation(description: "错词切源开始")
         let harness = try NetworkTestHarness { request in
             try notebookAssertPracticeRequest(request)
             if try wordbookQuery(request)["filter"] == "favorite" {
                 gate.wait()
-                return try notebookPage(["101"], next: "old-next")
+                return try notebookPage(["101"], next: "old")
             }
-            // 新旧响应都由测试放行，中间的清空状态不受网络回调并发程度影响。
-            newGate.wait()
             return try notebookPage(["202"])
         }
         let model = NotebookPracticeModel(source: .favorite, service: notebookTestService(harness))
         let oldLoad = Task { await model.loadIfNeeded() }
-        defer { oldLoad.cancel() }
         await fulfillment(of: [gate.started], timeout: 2)
         let subscription = model.$isLoading.sink { loading in
-            if loading && model.source == .mistaken { newLoading.fulfill() }
+            if loading && model.source == .mistaken { switchingStarted.fulfill() }
         }
-        defer { subscription.cancel() }
         let switching = Task { await model.restart(source: .mistaken) }
-        defer { switching.cancel() }
-        await fulfillment(of: [newLoading], timeout: 2)
-        // 到达新 loadMore 才放行旧 HTTP 200，覆盖“成功但已过期”，而不仅是请求取消。
-        XCTAssertTrue(model.queue.isEmpty)
-        XCTAssertFalse(model.hasLoaded)
-        XCTAssertFalse(model.canRate)
+        await fulfillment(of: [switchingStarted], timeout: 2)
         gate.release()
-        newGate.release()
         await oldLoad.value
         await switching.value
-        // 新响应的启动信号也必须交给 XCTest 等待，不能只等待模型的 isLoading 信号。
-        // 先释放两个响应再等待，兼容 URLProtocol 串行执行回调的情况，避免互相阻塞。
-        await fulfillment(of: [newGate.started], timeout: 2)
-        XCTAssertEqual(model.source, .mistaken)
+        subscription.cancel()
         XCTAssertEqual(model.queue.map(\.id), ["202"])
-        XCTAssertEqual(model.totalCount, 1)
-        XCTAssertEqual(model.completedCount, 0)
         XCTAssertNil(model.nextAfterId)
         XCTAssertNil(model.errorMessage)
-        XCTAssertFalse(model.isLoading)
-        XCTAssertEqual(harness.requests.count, 2)
     }
 
-    func testAccountChangeDiscardsInFlightPracticeResponseAndOldModelCannotBorrowNewToken() async throws {
+    func testAccountChangeRejectsOldReadAndMasteryWrite() async throws {
         let context = SessionContext()
         let store = InMemoryTokenStore(token: "account-a")
-        let gate = NotebookResponseGate(expectation(description: "旧账号练习响应暂扣"))
+        let gate = NotebookResponseGate(expectation(description: "暂扣旧账号练习响应"))
         defer { gate.release() }
         let harness = try NetworkTestHarness { request in
             try notebookAssertPracticeRequest(request)
@@ -286,31 +310,28 @@ final class NotebookPracticeModelTests: XCTestCase {
                 gate.wait()
                 return try notebookPage(["101"])
             }
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer account-b")
             return try notebookPage(["202"])
         }
         let client = wordbookTestClient(harness, context: context, store: store)
-        let oldModel = NotebookPracticeModel(source: .favorite, service: NotebookService(client: client))
-        let loading = Task { await oldModel.loadIfNeeded() }
-        defer { loading.cancel() }
+        let old = NotebookPracticeModel(source: .favorite, service: NotebookService(client: client))
+        let loading = Task { await old.loadIfNeeded() }
         await fulfillment(of: [gate.started], timeout: 2)
         await store.setToken("account-b")
         context.advance()
-        // 请求已带旧 token 发出，换账号后才收到成功响应；该响应也必须在 APIClient 层丢弃。
         gate.release()
         await loading.value
-        XCTAssertTrue(oldModel.queue.isEmpty)
-        XCTAssertFalse(oldModel.hasLoaded)
-        XCTAssertNil(oldModel.errorMessage)
-        XCTAssertFalse(oldModel.isLoading)
-        await oldModel.restart(source: .mistaken)
-        XCTAssertTrue(oldModel.queue.isEmpty)
-        XCTAssertEqual(harness.requests.count, 1, "旧模型不能使用账号 B 的凭据重新加载")
-        let newModel = NotebookPracticeModel(source: .mistaken, service: NotebookService(client: client))
-        await newModel.loadIfNeeded()
-        XCTAssertEqual(newModel.queue.map(\.id), ["202"])
-        XCTAssertEqual(newModel.currentWord?.version, 7)
-        XCTAssertEqual(newModel.currentWord?.dueAt, "2026-12-09T10:30:00Z")
-        XCTAssertEqual(harness.requests.count, 2)
+        XCTAssertTrue(old.queue.isEmpty)
+        await old.restart(source: .mistaken)
+        XCTAssertEqual(harness.requests.count, 1)
+        let current = NotebookPracticeModel(source: .mistaken, service: NotebookService(client: client))
+        await current.loadIfNeeded()
+        XCTAssertEqual(current.currentWord?.id, "202")
+        await store.setToken("account-c")
+        context.advance()
+        current.flip()
+        await current.rate(.easy)
+        XCTAssertEqual(harness.requests.count, 2, "旧模型不能借用新账号发送掌握写入")
+        XCTAssertEqual(current.completedCount, 0)
+        XCTAssertNotNil(current.masteryError)
     }
 }

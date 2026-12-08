@@ -17,8 +17,9 @@ final class NotebookServiceTests: XCTestCase {
         }
         let service = notebookTestService(harness)
         // 显式列出业务值，避免生产枚举漏掉某一筛选时，测试也跟着少跑而仍然通过。
-        let filters: [NotebookFilter] = [.favorite, .mistaken, .paused, .mastered]
-        XCTAssertEqual(Set(NotebookFilter.allCases.map(\.rawValue)), Set(["favorite", "mistaken", "paused", "mastered"]))
+        let filters: [NotebookQueryFilter] = [.favorite, .mistaken, .paused, .mastered]
+        // 页面页签可以减少，但网络协议仍完整保留四种查询。
+        XCTAssertEqual(Set(NotebookQueryFilter.allCases.map(\.rawValue)), Set(["favorite", "mistaken", "paused", "mastered"]))
         for filter in filters {
             let first = try await service.words(filter: filter)
             let next = try XCTUnwrap(first.nextAfterId)
@@ -128,16 +129,16 @@ final class NotebookServiceTests: XCTestCase {
         XCTAssertEqual(page.items.last?.summary, "definition\nsecond line")
     }
 
-    func testFlagPatchContainsExactlyOneFalseFieldAndAcceptsEmpty204() async throws {
-        // 比较键集合而非只看某个值，才能抓住误发另一标记、status 或 expectedVersion 的回归。
-        for (action, key) in [(NotebookAction.unfavorite, "favorite"), (.clearMistaken, "mistaken")] {
+    func testBookmarkPatchContainsOnlyFavoriteAndAcceptsEmpty204() async throws {
+        // 实心、空心书签分别发送 false、true；正文不能混入错词标记、状态或排期字段。
+        for (action, value) in [(NotebookAction.unfavorite, false), (.favorite, true)] {
             let harness = try NetworkTestHarness { request in
                 XCTAssertEqual(request.httpMethod, "PATCH")
                 XCTAssertEqual(request.url?.path, "/api/v1/me/words/9223372036854775806")
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBodyData(request)) as? [String: Any])
-                XCTAssertEqual(Set(body.keys), Set([key]))
-                XCTAssertEqual(body[key] as? Bool, false)
+                XCTAssertEqual(Set(body.keys), Set(["favorite"]))
+                XCTAssertEqual(body["favorite"] as? Bool, value)
                 return MockHTTPResponse(statusCode: 204)
             }
             try await notebookTestService(harness).updateFlag(wordId: "9223372036854775806", action: action)
@@ -188,7 +189,7 @@ final class NotebookServiceTests: XCTestCase {
             { _ = try await oldService.counts() },
             { _ = try await oldService.updateStatus(word: word, status: .paused) },
             { try await oldService.updateFlag(wordId: word.id, action: .unfavorite) },
-            { try await oldService.updateFlag(wordId: word.id, action: .clearMistaken) }
+            { try await oldService.updateFlag(wordId: word.id, action: .favorite) }
         ]
         for request in requests {
             do {

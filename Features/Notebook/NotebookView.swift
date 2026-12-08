@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 学习 Tab 内的笔记本入口页；四类筛选共享一个列表模型和一个发音播放器。
+/// 生词本的三个页签共享列表模型与发音播放器；列表、详情修改的是同一份单词状态。
 @MainActor
 struct NotebookView: View {
     let service: NotebookService
@@ -8,7 +8,7 @@ struct NotebookView: View {
     @StateObject private var pronunciation: DictionaryPronunciationModel
     @EnvironmentObject private var session: AuthSession
     @Environment(\.scenePhase) private var scenePhase
-    @State private var speakingWordID: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(service: NotebookService) {
         self.service = service
@@ -22,45 +22,29 @@ struct NotebookView: View {
         List {
             Section {
                 filters
-                if let message = model.countsError {
-                    Text(message).font(.footnote).foregroundStyle(Tokens.Colors.error)
-                    Button("重试计数") { Task { await model.refreshCounts() } }
-                        .disabled(model.isLoadingCounts || model.isMutating)
+                // 练习按当前整类单词自行取数，不传入列表已加载的几页，避免遗漏尚未翻到的词。
+                // “已掌握”没有练习入口，也不偷偷切换成“生词”来生成闪卡。
+                if model.filter.supportsPractice {
+                    NavigationLink {
+                        NotebookPracticeView(source: model.filter, service: service)
+                    } label: {
+                        Label("生成闪卡学习", systemImage: "rectangle.on.rectangle")
+                            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                    }
+                    .disabled(model.isMutating)
+                    .accessibilityHint("使用当前页签的单词开始闪卡学习")
+                    .accessibilityIdentifier("notebook.practice")
                 }
             }
+            .listRowBackground(Tokens.Colors.card)
+
             Section {
-                NavigationLink {
-                    NotebookPracticeView(source: model.filter.supportsPractice ? model.filter : .favorite, service: service)
-                } label: {
-                    Label("生词闪卡练习", systemImage: "rectangle.on.rectangle")
-                }
-                .accessibilityIdentifier("notebook.practice")
-                Text("按收藏或错词练习，不改变学习排期。")
-                    .font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
-            }
-            Section {
-                if let notice = model.notice {
-                    Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.primary)
-                }
-                if let message = model.mutationError {
-                    Text(message).font(.footnote).foregroundStyle(Tokens.Colors.error)
-                }
-                if model.requiresRefresh && !model.isLoading {
-                    Button("刷新最新状态") { Task { await model.refresh() } }
-                        .disabled(model.isMutating)
-                }
+                NotebookMutationFeedback(model: model)
                 if let notice = pronunciation.notice {
                     Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
                 }
-                if pronunciation.isBusy {
-                    Button {
-                        pronunciation.stop()
-                    } label: {
-                        Label(pronunciation.isPlaying ? "停止发音" : "取消加载发音", systemImage: "stop.fill")
-                    }
-                }
                 ForEach(model.words) { word in row(word) }
-                if model.hasLoaded && model.words.isEmpty && !model.isLoading && model.errorMessage == nil {
+                if model.hasLoaded && model.words.isEmpty && model.nextAfterId == nil && !model.isLoading && model.errorMessage == nil {
                     Text("「\(model.filter.title)」暂无单词。")
                         .foregroundStyle(Tokens.Colors.textTertiary)
                         .accessibilityIdentifier("notebook.empty")
@@ -72,7 +56,7 @@ struct NotebookView: View {
                     Button("重试加载") { Task { await model.retry() } }
                         .disabled(model.isMutating)
                 } else if model.nextAfterId != nil {
-                    // 显式加载更多也能处理“空页但仍有游标”，不会依赖最后一行是否出现在屏幕上。
+                    // 显式加载更多也能处理“空页但仍有游标”，不依赖最后一行是否出现在屏幕上。
                     Button("加载更多") { Task { await model.loadMore() } }
                         .disabled(model.isMutating || model.requiresRefresh)
                         .accessibilityIdentifier("notebook.loadMore")
@@ -80,18 +64,27 @@ struct NotebookView: View {
             } header: {
                 Text(model.filter.title)
             } footer: {
-                Text("点按词行朗读；通过右侧菜单管理单词。")
+                Text("点按单词查看详情，左滑可取消收藏或标记掌握。")
             }
+            .listRowBackground(Tokens.Colors.card)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
-        .navigationTitle("笔记本")
+        .navigationTitle("生词本")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.loadIfNeeded() }
+        // 每次从练习页返回都重新读取列表，带回练习期间改变的收藏与掌握状态。
+        .task { await model.refresh() }
         .refreshable { await model.refresh() }
+        .sheet(item: $model.selectedWord, onDismiss: { pronunciation.stop() }) { _ in
+            // sheet 的参数只是打开时的快照。详情持续观察 model.selectedWord，
+            // 在当前分类内同步操作结果，模型将 selectedWord 置空时则自动收起。
+            NotebookWordDetailView(model: model, pronunciation: pronunciation)
+                .presentationDetents([.fraction(0.7), .large])
+                .presentationDragIndicator(.visible)
+        }
         .onDisappear { pronunciation.stop() }
         .onChange(of: scenePhase) { phase in
             if phase != .active { pronunciation.stop() }
@@ -100,79 +93,101 @@ struct NotebookView: View {
     }
 
     private var filters: some View {
-        // 两列可完整展示中文标题和大计数，避免四段 Picker 在小屏幕截断“生词收藏”。
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Tokens.Spacing.sm) {
+        // 三个等宽页签只显示标题；这里不展示计数，因为旧计数不能代表合并后的生词范围。
+        HStack(spacing: Tokens.Spacing.xs) {
             ForEach(NotebookFilter.allCases) { filter in
                 Button {
                     pronunciation.stop()
                     Task { await model.select(filter) }
                 } label: {
-                    HStack {
-                        Text(filter.title)
-                        Spacer(minLength: Tokens.Spacing.xxs)
-                        Text(model.counts.map { String($0[filter]) } ?? "—")
-                            .monospacedDigit()
-                            .padding(.horizontal, Tokens.Spacing.xs)
-                            .background(Tokens.Colors.background.opacity(0.18), in: Capsule())
-                    }
-                    .font(.subheadline)
-                    .padding(Tokens.Spacing.sm)
-                    .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-                    .foregroundStyle(model.filter == filter ? Tokens.Colors.onPrimary : Tokens.Colors.primary)
-                    .background(model.filter == filter ? Tokens.Colors.primary : Tokens.Colors.surfaceBlue,
-                                in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                    Text(filter.title)
+                        .font(.subheadline)
+                        .padding(.vertical, Tokens.Spacing.sm)
+                        .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                        .foregroundStyle(model.filter == filter ? Tokens.Colors.onPrimary : Tokens.Colors.primary)
+                        .background(model.filter == filter ? Tokens.Colors.primary : Tokens.Colors.surfaceBlue,
+                                    in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
                 }
                 .buttonStyle(.plain)
                 .disabled(model.isMutating)
+                .accessibilityLabel(filter.title)
+                .accessibilityHint("显示\(filter.title)单词")
                 .accessibilityAddTraits(model.filter == filter ? .isSelected : [])
                 .accessibilityIdentifier("notebook.filter.\(filter.rawValue)")
             }
         }
-        .listRowBackground(Tokens.Colors.card)
     }
 
     private func row(_ word: NotebookWord) -> some View {
-        HStack(spacing: Tokens.Spacing.sm) {
-            Button {
-                speakingWordID = word.id
-                pronunciation.play(word: word.dictionaryWord, accent: session.readingPreferences.pronunciationAccent)
-            } label: {
+        // 辅助功能的大字号把操作移到下一排，给单词和释义留出完整宽度；普通字号保持紧凑横排。
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                    HStack {
-                        Text(word.word).font(.headline)
-                        if speakingWordID == word.id && pronunciation.isBusy {
-                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(Tokens.Colors.primary)
-                        }
-                    }
-                    Text(StudyText.readable(word.phonetic) ?? "暂无音标")
-                        .font(.subheadline).foregroundStyle(Tokens.Colors.textTertiary)
-                    Text(word.summary).font(.body)
+                    wordContent(word)
+                    wordControls(word)
                 }
-                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("朗读 \(word.word)")
-            .accessibilityIdentifier("notebook.word.\(word.id)")
-            Menu {
-                ForEach(NotebookAction.allCases, id: \.self) { action in
-                    if action.isAvailable(for: word) {
-                        Button(action.title) {
-                            Task { await model.perform(action, word: word) }
-                        }
-                    }
-                }
-            } label: {
-                if model.mutatingWordId == word.id {
-                    ProgressView()
-                } else {
-                    Image(systemName: "ellipsis.circle")
-                        .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+            } else {
+                HStack(spacing: Tokens.Spacing.xs) {
+                    wordContent(word)
+                    wordControls(word)
                 }
             }
-            .disabled(!model.canMutate)
-            .accessibilityLabel("管理 \(word.word)")
         }
-        .listRowBackground(Tokens.Colors.card)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            // 取消收藏只对已收藏单词出现；完整滑动不直接执行，减少浏览时误操作。
+            if word.favorite {
+                Button {
+                    Task { await model.perform(.unfavorite, word: word) }
+                } label: {
+                    Label("取消收藏", systemImage: "bookmark.slash")
+                }
+                .tint(Tokens.Colors.textSecondary)
+                .disabled(!model.canMutate)
+                .accessibilityLabel("取消收藏 \(word.word)")
+                .accessibilityHint("取消这个单词的收藏")
+                .accessibilityIdentifier("notebook.swipe.unfavorite.\(word.id)")
+            }
+            Button {
+                Task { await model.perform(.master, word: word) }
+            } label: {
+                Label("标记掌握", systemImage: "checkmark")
+            }
+            .tint(Tokens.Colors.primary)
+            .disabled(!model.canMutate || word.status == .mastered)
+            .accessibilityLabel(word.status == .mastered ? "\(word.word) 已掌握" : "标记掌握 \(word.word)")
+            .accessibilityHint("将这个单词移至已掌握")
+            .accessibilityIdentifier("notebook.swipe.master.\(word.id)")
+        }
+    }
+
+    private func wordContent(_ word: NotebookWord) -> some View {
+        Button {
+            pronunciation.stop()
+            model.selectedWord = word
+        } label: {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                Text(word.word).font(.headline)
+                Text(StudyText.readable(word.phonetic) ?? "暂无音标")
+                    .font(.subheadline).foregroundStyle(Tokens.Colors.textTertiary)
+                Text(word.summary).font(.body).lineLimit(2)
+                if model.mutatingWordId == word.id {
+                    ProgressView().accessibilityLabel("正在保存 \(word.word)")
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(word.word)，\(word.summary)")
+        .accessibilityHint("打开单词详情，查看音标、释义与词形变化")
+        .accessibilityIdentifier("notebook.word.\(word.id)")
+    }
+
+    private func wordControls(_ word: NotebookWord) -> some View {
+        HStack(spacing: 0) {
+            NotebookPronunciationButton(word: word, pronunciation: pronunciation,
+                                        preferences: session.readingPreferences, identifierPrefix: "notebook")
+            NotebookWordActions(word: word, model: model, identifierPrefix: "notebook")
+        }
     }
 }

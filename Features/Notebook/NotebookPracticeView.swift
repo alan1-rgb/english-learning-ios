@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 自由练习复用 Study 卡片与四档按钮，页面只把自评交给本地模型，不持有正式学习模型。
+/// 整类闪卡复用 Study 卡片与四档按钮；轻松交给生词本状态接口，其余档仅推进本轮。
 @MainActor
 struct NotebookPracticeView: View {
     @StateObject private var model: NotebookPracticeModel
@@ -23,12 +23,13 @@ struct NotebookPracticeView: View {
                         pronunciation.stop()
                         Task { await model.restart(source: source) }
                     })) {
-                        Text("生词收藏").tag(NotebookFilter.favorite)
+                        Text("生词").tag(NotebookFilter.favorite)
                         Text("错词").tag(NotebookFilter.mistaken)
                     }
                     .pickerStyle(.segmented)
+                    .disabled(model.isSaving)
                     .accessibilityIdentifier("notebook.practice.source")
-                    Text("自由练习 · 不改变学习排期")
+                    Text("练习本类全部单词，选择轻松后移入已掌握。")
                         .font(.subheadline).foregroundStyle(Tokens.Colors.textTertiary)
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                         Text("已完成 \(model.completedCount) / 已加载 \(model.totalCount) 词")
@@ -58,6 +59,15 @@ struct NotebookPracticeView: View {
                         }
                         .accessibilityIdentifier("notebook.practice.complete")
                     }
+                    // 写入失败与分页失败使用不同重试入口：前者必须重新取权威状态，不能盲目重放评分。
+                    if model.isSaving {
+                        ProgressView("正在标记掌握…")
+                    }
+                    if let message = model.masteryError {
+                        Text(message).foregroundStyle(Tokens.Colors.error)
+                        Button("刷新本类闪卡") { Task { await model.restart(source: model.source) } }
+                            .accessibilityIdentifier("notebook.practice.refreshMastery")
+                    }
                     if let message = model.errorMessage {
                         Text(message).foregroundStyle(Tokens.Colors.error)
                         Button("重试加载练习词条") { Task { await model.loadMore() } }
@@ -86,18 +96,19 @@ struct NotebookPracticeView: View {
                         identifierPrefix: "notebook.practice"
                     ) { rating in
                         pronunciation.stop()
-                        model.rate(rating)
+                        Task { await model.rate(rating) }
                     }
                 }
                 .padding(Tokens.Spacing.md)
                 .background(Tokens.Colors.background)
             }
         }
-        .navigationTitle("生词闪卡练习")
+        .navigationTitle("闪卡学习")
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.loadIfNeeded() }
-        .task(id: model.presentationID) {
-            // 最后一张完成后才取下一页，避免一次性拉取整个笔记本而阻塞进入练习。
+        .task(id: [model.presentationID, model.pageID]) {
+            // 最后一张完成后取下一页；空页也会改变 pageID，从而继续到真正的末尾。
+            // 错误时停止自动请求，只由明确的重试按钮恢复，避免网络失败循环。
             if model.queue.isEmpty && model.hasLoaded && model.errorMessage == nil { await model.loadMore() }
         }
         .onDisappear {
