@@ -56,8 +56,9 @@ struct FeedbackComponentsPreview_Previews: PreviewProvider {
             FeedbackComponentsPreview()
                 .preferredColorScheme(.dark)
                 .environment(\.dynamicTypeSize, .accessibility3)
-                .environment(\.accessibilityReduceMotion, true)
-                .previewDisplayName("深色 · 大字体 · 减弱动态效果")
+                // accessibilityReduceMotion 是系统提供的只读环境值，不能通过 environment 写入。
+                // 请在 Simulator 的辅助功能设置开启“减弱动态效果”后复测；强行赋值会阻断 Debug/XCTest 编译。
+                .previewDisplayName("深色 · 大字体 · 减弱动态效果随系统")
         }
     }
 }

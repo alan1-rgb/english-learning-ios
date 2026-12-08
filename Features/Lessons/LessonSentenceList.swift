@@ -39,7 +39,9 @@ struct LessonSentenceList: View {
                 }
             }
         }
-        .onAppear { revealState.reset(activeIndex: model.highlightedSentenceIndex) }
+        // onAppear 在切 Tab 返回时也会调用；这里只补充揭示当前句，不能清空本次阅读记录。
+        // 否则已展开的跟读面板仍有原文，正文却重新隐藏，形成同一句前后不一致的显示。
+        .onAppear { revealState.reveal(model.highlightedSentenceIndex) }
         .onChange(of: model.highlightedSentenceIndex) { index in
             // 原音频定位和 TTS 已经共用这个高亮索引；直接观察它，不改播放器回调或进度保存。
             revealState.reveal(index)

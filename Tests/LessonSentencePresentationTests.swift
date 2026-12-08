@@ -50,7 +50,8 @@ final class LessonSentencePresentationTests: XCTestCase {
         state.reveal(0)
         state.reveal(1)
         state.reveal(1)
-        // 音频进入句间空隙会给出 nil；既不能揭示其他句，也不能重新遮住听过的句子。
+        // 音频进入句间空隙或播放结束后切 Tab 返回都可能给出 nil；
+        // onAppear 与播放回调一样只追加揭示，不能重新遮住听过的句子或已展开的跟读原文。
         state.reveal(nil)
         state.reveal(-1)
         XCTAssertEqual(state.revealedIndices, Set([0, 1]))

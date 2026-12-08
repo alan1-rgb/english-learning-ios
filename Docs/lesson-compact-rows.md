@@ -36,7 +36,9 @@
 已完成：
 
 - `validate_scaffold`：工程配置、资源、颜色令牌和图标校验全部通过。
-- 本次 6 个 Swift 文件经 tree-sitter Swift 语法解析通过；这不等同于 Swift 类型检查。
+- 本次 7 个 Swift 文件经 tree-sitter Swift 语法解析通过；这不等同于 Swift 类型检查。
+- 独立复核后修复切 Tab 返回时重置揭示记录的问题：临时重新出现只追加当前句，保留本次已揭示内容，避免正文重新隐藏而跟读面板仍有原文。
+- 首次 CI `48014556162` 在基线已有的 `FeedbackComponentsPreview.swift:49` 编译失败（`Generic parameter 'R' could not be inferred`），XCTest 总计 0。局部修复预览对只读 `accessibilityReduceMotion` 环境值的写入；减弱动态效果改由 Simulator 系统设置控制，不改变运行时组件。后续 CI 结果见 PR。
 - `git diff --check` 通过。
 - 与 `ab5c354` 比对：`audioArea` 至 `LessonView.swift` 文件结尾完全一致；播放器模型、`Tokens.swift`、`SettingsModel`、`project.yml`、workflow 均未修改。
 - 新增 8 个 XCTest：5 个展示／揭示状态测试，3 个账号偏好回归测试。现有 XcodeGen 源目录和 scheme 自动收录。
