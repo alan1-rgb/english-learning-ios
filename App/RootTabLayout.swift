@@ -21,6 +21,9 @@ struct RootTabLayout<Content: View, Bar: View>: View {
             // 页面仍遵守系统键盘安全区，所以聊天输入栏直接贴住键盘，不需要手算键盘高度。
             if !keyboardVisible {
                 bar
+                    // 立即移除栏本身，避免默认淡出期间仍能看到它随键盘向上移动。
+                    // 下方的键盘动画只负责页面可用高度变化，Tab 选中胶囊仍使用原来的滑动动画。
+                    .transition(.identity)
             }
         }
         // 只有背景延伸至 Home 指示条；按钮和页面内容仍留在容器安全区内。
