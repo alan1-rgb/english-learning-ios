@@ -110,7 +110,9 @@ final class LessonModel: ObservableObject {
         // 录音、录音回放、原音频和 TTS 共用系统音频会话，开始前必须停止其他声音来源。
         speakingObservation = speaking.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         self.reading.onSentenceChange = { [weak self] index in
-            guard let self = self, self.isActive, !self.audio.isPlaying else { return }
+            // 半屏期间正文位置冻结；打开半屏时 stop() 发出的 nil 也不能清掉原高亮。
+            guard let self = self, self.isActive, !self.audio.isPlaying,
+                  self.speaking.target == nil else { return }
             self.highlightedSentenceIndex = index
             if let index = index {
                 self.currentSentenceIndex = index
@@ -288,18 +290,18 @@ final class LessonModel: ObservableObject {
                      lookAhead: lookAhead)
     }
 
-    /// 打开跟读面板只选择句子并保存阅读位置，不触发此句的原音频或 TTS。
+    /// 跟读半屏只选择练习目标，不改正文索引、高亮或滚动锚点。
+    /// 先暂停原声音，随后独立的半屏播放器负责听原句；关闭后正文仍停在打开前的位置。
     func openSpeaking(_ index: Int) {
         guard isActive, let lesson = lesson, lesson.sentences.indices.contains(index) else { return }
-        playWhenAudioReady = false
-        reading.stop()
-        examples.reading.stop()
-        audio.pause()
-        currentSentenceIndex = index
-        highlightedSentenceIndex = index
+        // 先建立半屏目标，再停止正文音频。pause/stop 会同步回调位置，
+        // 此时目标已经存在，下面的位置回调就能识别“冻结正文”的状态并忽略它。
         speaking.select(SpeakingTarget(contentVersion: lesson.version, sentenceIndex: index,
                                        text: lesson.sentences[index].text))
-        scheduleProgress()
+        playWhenAudioReady = false
+        audio.pause()
+        reading.stop()
+        examples.reading.stop()
     }
 
     /// 播放键也遵守自动下一句，避免仅点句时生效、底部播放键却继续播完整段。
@@ -343,8 +345,8 @@ final class LessonModel: ObservableObject {
         guard isActive, let lesson = lesson else { return }
         // 暂停的 AVPlayer 仍可能送来最后一次 tick；不能覆盖正在朗读的句子。
         guard !reading.isReading || audio.isPlaying else { return }
-        // 原音频暂停时送来的最后一次位置不能把跟读目标挪回之前播放的句子。
-        guard speaking.target == nil || audio.isPlaying else { return }
+        // 半屏使用独立原句播放器；正文的暂停采样或迟到 tick 都不能改动阅读位置。
+        guard speaking.target == nil else { return }
         positionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
         // 时间轴是半开区间；单句恰好停在相邻句起点时，仍保留刚读完的句子，不能误跳到下一句。
         let highlightPosition = audioSentenceEndMs.map { min(positionMs, max(0, $0 - 1)) } ?? positionMs

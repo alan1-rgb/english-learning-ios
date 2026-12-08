@@ -6,6 +6,186 @@ import XCTest
 /// 测试只用几字节的真实文件验证保存/删除；不会访问麦克风，也不会解码这些字节。
 @MainActor
 final class LessonSpeakingModelTests: XCTestCase {
+    func testSheetShowsOneStepAndAutomaticallySubmitsAfterManualStop() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        await fixture.ready()
+        let model = fixture.model
+        XCTAssertEqual(model.step, .listen)
+        model.prepareRecording()
+        XCTAssertEqual(model.step, .record)
+        XCTAssertEqual(fixture.device.permissionCalls, 0, "进入第二步不应自动申请麦克风")
+        XCTAssertTrue(fixture.service.uploads.isEmpty)
+        await model.startRecording()
+        fixture.device.onUpdate?(1.5, 0.5)
+        let upload = SpeakingModelGate<LessonRecording>("自动上传已进入")
+        let transcription = SpeakingModelGate<LessonRecording>("自动转写已进入")
+        fixture.service.uploadHandler = { _ in try await upload.wait() }
+        fixture.service.transcribeHandler = { _ in try await transcription.wait() }
+        // 测试调用与大录音键相同的入口，不再手动调用 submit，证明停录会自动接上网络流程。
+        let operation = Task { await model.finishRecording() }
+        await fulfillment(of: [upload.entered], timeout: 2)
+        XCTAssertEqual(model.phase, .uploading)
+        XCTAssertEqual(model.step, .record)
+        XCTAssertEqual(fixture.device.stopCalls, 1)
+        XCTAssertNil(model.nextTarget(in: [fixture.first, fixture.second]))
+        upload.resolve(.success(modelRecording()))
+        await fulfillment(of: [transcription.entered], timeout: 2)
+        XCTAssertEqual(model.phase, .transcribing)
+        XCTAssertEqual(model.step, .record)
+        transcription.resolve(.success(modelRecording(status: "COMPLETED", transcript: "Hello, word.")))
+        await operation.value
+        XCTAssertEqual(model.step, .compare)
+        XCTAssertEqual(model.phase, .done)
+        XCTAssertEqual(model.result?.transcript, "Hello, word.")
+        XCTAssertEqual(fixture.service.uploads.count, 1)
+    }
+
+    func testNextSentenceStartsAtListenAndCompletedResultsSurviveSwitchAndClose() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        await fixture.ready()
+        let model = fixture.model
+        let targets = [fixture.first, fixture.second]
+        model.selectNext(in: targets)
+        XCTAssertEqual(model.target, fixture.first, "尚未完成对比不能越过当前步骤")
+        await model.startRecording()
+        fixture.device.onUpdate?(1.5, 0.5)
+        await model.finishRecording()
+        let firstFile = try XCTUnwrap(model.fileURL)
+        model.togglePlayback()
+        model.selectNext(in: targets)
+        XCTAssertEqual(model.target, fixture.second)
+        XCTAssertEqual(model.step, .listen)
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertNil(model.fileURL, "新句子不能显示上一句的文件或结果")
+        XCTAssertNil(model.result)
+        XCTAssertEqual(model.history.first?.status, "COMPLETED")
+        // 第二句用自己的服务返回值；否则模型应拒绝把第一句结果误放到第二句。
+        fixture.service.uploadHandler = { _ in modelRecording(id: "100", index: 2) }
+        fixture.service.transcribeHandler = { _ in
+            modelRecording(id: "100", index: 2, status: "COMPLETED", transcript: "Another sentence.")
+        }
+        await model.startRecording()
+        fixture.device.onUpdate?(1, 0.5)
+        await model.finishRecording()
+        XCTAssertEqual(model.step, .compare)
+        XCTAssertNil(model.nextTarget(in: targets), "最后一句必须结束，不回绕到第一句")
+        model.selectNext(in: targets)
+        XCTAssertEqual(model.target, fixture.second)
+        model.close()
+        model.select(fixture.first)
+        XCTAssertEqual(model.step, .compare)
+        XCTAssertEqual(model.fileURL, firstFile)
+        XCTAssertEqual(model.result?.transcript, "Hello, world.")
+        XCTAssertEqual(Set(model.history.map(\.id)), ["99", "100"])
+    }
+
+    func testClosingDuringRecordingKeepsDraftAtRecordStepWithoutAutomaticUpload() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        await fixture.ready()
+        await fixture.model.startRecording()
+        fixture.device.onUpdate?(1, 0.5)
+        let file = try XCTUnwrap(fixture.model.fileURL)
+        // sheet 的下滑绑定和关闭按钮都调用 close；它必须先停设备，再清掉可见目标。
+        fixture.model.close()
+        XCTAssertNil(fixture.model.target)
+        XCTAssertEqual(fixture.device.stopCalls, 1)
+        XCTAssertTrue(fixture.service.uploads.isEmpty)
+        fixture.model.select(fixture.first)
+        XCTAssertEqual(fixture.model.step, .record)
+        XCTAssertEqual(fixture.model.fileURL, file)
+        XCTAssertTrue(fixture.model.canSubmit)
+        await fixture.model.submit()
+        XCTAssertEqual(fixture.model.step, .compare)
+    }
+
+    func testAutomaticUploadFailureRemainsAtRecordStepAndRetryReusesDraft() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        await fixture.ready()
+        await fixture.model.startRecording()
+        fixture.device.onUpdate?(1, 0.5)
+        fixture.service.uploadHandler = { _ in throw SpeakingModelError.simulated }
+        await fixture.model.finishRecording()
+        XCTAssertEqual(fixture.model.step, .record)
+        XCTAssertEqual(fixture.model.phase, .failed)
+        let firstKey = try XCTUnwrap(fixture.service.uploads.first?.idempotencyKey)
+        fixture.model.close()
+        fixture.model.select(fixture.first)
+        fixture.service.uploadHandler = nil
+        await fixture.model.submit()
+        XCTAssertEqual(fixture.model.step, .compare)
+        XCTAssertEqual(fixture.service.uploads.map(\.idempotencyKey), [firstKey, firstKey])
+        // 重新练习只切回录音页，旧结果与文件会一直保留到新录音真正启动成功。
+        fixture.model.prepareRecording()
+        XCTAssertEqual(fixture.model.step, .record)
+        XCTAssertNotNil(fixture.model.result)
+        XCTAssertNotNil(fixture.model.fileURL)
+    }
+
+    func testCancelledRetakeCanReturnToComparisonAndReopeningRestoresCompletedStep() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        await fixture.ready()
+        await fixture.recordDraft()
+        await fixture.model.submit()
+        let originalFile = try XCTUnwrap(fixture.model.fileURL)
+        fixture.model.prepareRecording()
+        XCTAssertEqual(fixture.model.step, .record)
+        XCTAssertTrue(fixture.model.canReviewResult)
+        fixture.model.reviewResult()
+        XCTAssertEqual(fixture.model.step, .compare)
+        XCTAssertEqual(fixture.model.nextTarget(in: [fixture.first, fixture.second]), fixture.second)
+        fixture.model.prepareRecording()
+        fixture.model.close()
+        fixture.model.select(fixture.first)
+        XCTAssertEqual(fixture.model.step, .compare, "未启动重录就关闭，应直接恢复完成结果")
+        XCTAssertEqual(fixture.model.fileURL, originalFile)
+        fixture.model.togglePlayback()
+        XCTAssertEqual(fixture.device.playedURLs, [originalFile])
+        // 权限失败也没有替换旧文件；仍允许返回已有对比，不必重录才能继续下一句。
+        fixture.device.permission = false
+        await fixture.model.startRecording()
+        XCTAssertEqual(fixture.model.step, .record)
+        XCTAssertTrue(fixture.model.canReviewResult)
+        fixture.model.reviewResult()
+        XCTAssertEqual(fixture.model.phase, .done)
+        XCTAssertEqual(fixture.model.step, .compare)
+        XCTAssertEqual(fixture.model.fileURL, originalFile)
+        XCTAssertEqual(fixture.service.uploads.count, 1)
+    }
+
+    func testDurationLimitAutomaticallySubmitsButImmediateCloseCancelsThatIntent() async throws {
+        for closesImmediately in [false, true] {
+            let fixture = try SpeakingModelFixture()
+            defer { fixture.cleanup() }
+            fixture.service.capabilityValue = modelCapabilities(duration: 1_000)
+            await fixture.ready()
+            await fixture.model.startRecording()
+            let transcribed = expectation(description: "达到上限后自动转写")
+            transcribed.isInverted = closesImmediately
+            fixture.service.transcribeHandler = { _ in
+                transcribed.fulfill()
+                return modelRecording(status: "COMPLETED", transcript: "Hello.")
+            }
+            fixture.device.onUpdate?(1, 0.5)
+            if closesImmediately { fixture.model.close() }
+            await fulfillment(of: [transcribed], timeout: closesImmediately ? 0.1 : 2)
+            if closesImmediately {
+                fixture.model.select(fixture.first)
+                XCTAssertEqual(fixture.model.step, .record)
+                XCTAssertTrue(fixture.model.canSubmit)
+                XCTAssertTrue(fixture.service.uploads.isEmpty)
+            } else {
+                XCTAssertEqual(fixture.model.step, .compare)
+                XCTAssertEqual(fixture.service.uploads.count, 1)
+            }
+            XCTAssertEqual(fixture.device.stopCalls, 1)
+        }
+    }
+
     func testStoreReusesSameLessonButIsolatesLessonsAndStoreInstances() {
         // === 比较对象身份，区别于两个对象的字段值恰好相同。
         // Store 按登录服务实例隔离；这里只取模型，不申请权限或调用真实录音设备。
@@ -80,6 +260,31 @@ final class LessonSpeakingModelTests: XCTestCase {
         XCTAssertEqual(model.fileURL, fileURL)
         XCTAssertEqual(try Data(contentsOf: fileURL), SpeakingModelDevice.audioBytes)
         XCTAssertEqual(fixture.service.events, ["capabilities", "upload", "transcribe"])
+    }
+
+    func testLeavingSpeakingTabStopsRecordingAndRetainsDraft() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        var actions = LessonSentenceActionState()
+        actions.toggleSentence(fixture.first.sentenceIndex, closeContent: { fixture.model.close() })
+        actions.select(.speaking, closeContent: { fixture.model.close() })
+        await fixture.ready()
+        await fixture.model.startRecording()
+        fixture.device.onUpdate?(1.5, 0.4)
+        XCTAssertEqual(fixture.model.phase, .recording)
+
+        // 使用 Tab 的真实切换入口调用既有 close：先停止设备，再从可见内容中移除目标。
+        actions.select(.dictation, closeContent: { fixture.model.close() })
+        XCTAssertNil(fixture.model.target)
+        XCTAssertEqual(actions.selectedTab, .dictation)
+        actions.select(.speaking, closeContent: { fixture.model.close() })
+        fixture.model.select(fixture.first)
+        XCTAssertNotEqual(fixture.model.phase, .recording)
+        XCTAssertEqual(fixture.model.durationMs, 1_500)
+        let file = try XCTUnwrap(fixture.model.fileURL)
+        XCTAssertEqual(try Data(contentsOf: file), SpeakingModelDevice.audioBytes,
+                       "离开 Tab 不能丢掉尚未上传的跟读草稿")
+        XCTAssertTrue(fixture.model.canSubmit)
     }
 
     func testDeniedPermissionFailsWithoutStartingDevice() async throws {
