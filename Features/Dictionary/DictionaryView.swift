@@ -1,15 +1,15 @@
 import SwiftUI
 
-/// Tab 只提供导航容器；DictionaryLookupView 也能作为课文/闪卡未来的 sheet 内容。
+/// 首页推入的完整词典页，复用首页 NavigationStack，系统自动显示返回按钮并支持侧滑返回。
+/// 不嵌套导航栈，否则词典会成为新栈的根页面，无法沿原路径返回首页。
 @MainActor
 struct DictionaryView: View {
     let service: DictionaryService
 
     var body: some View {
-        NavigationStack {
-            // 仅词典 Tab 展示共享词库入口；课文选词弹层继续保持聚焦当前单词的原有流程。
-            DictionaryLookupView(service: service, showsTagBrowsing: true)
-        }
+        // 只有完整词典展示标签浏览；课文 sheet 直接使用下方 LookupView，流程保持不变。
+        DictionaryLookupView(service: service, showsTagBrowsing: true)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
