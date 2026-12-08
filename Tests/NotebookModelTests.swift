@@ -119,6 +119,9 @@ final class NotebookModelTests: XCTestCase {
             newGate.release()
             await oldPage.value
             await switching.value
+            // XCTest 要求显式等待每个已登记的 expectation，即使请求已经完成也不能省略。
+            // 放在释放旧响应之后等待，避免串行 URLProtocol 被旧请求挡住而无法启动新请求。
+            await fulfillment(of: [newGate.started], timeout: 2)
             XCTAssertEqual(model.filter, .mistaken)
             XCTAssertEqual(model.words.map(\.id), ["202"])
             XCTAssertEqual(model.nextAfterId, "new-next")

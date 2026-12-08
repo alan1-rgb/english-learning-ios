@@ -86,7 +86,9 @@ final class LessonExplanationModelTests: XCTestCase {
         stream.send("reset", "{}")
         stream.send("result", #"{"status":"ready","message":"已就绪","explanation":{"structure":"主谓结构。","grammarPoints":["注意时态。"],"pitfalls":["不要漏掉主语。"]},"cached":true}"#)
         await fulfillment(of: [completed], timeout: 2)
-        withExtendedLifetime(observation) {}
+        // 已经观察到本次生成完成，立即取消订阅；后面的 close() 也会发布 false，
+        // 若仍监听就会重复 fulfill 同一个 expectation，导致 XCTest 断言失败甚至崩溃。
+        observation.cancel()
         XCTAssertEqual(model.content?.explanation?.structure, "主谓结构。")
         XCTAssertEqual(model.content?.cached, true)
         XCTAssertNil(model.errorMessage)

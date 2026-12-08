@@ -35,6 +35,11 @@ final class StudyModel: ObservableObject {
     @Published private(set) var completedCount = 0
     @Published private(set) var totalCount = 0
     @Published private(set) var isFlipped = false
+    // 浏览位置与完成数分开：切词不代表评分，也不能删除尚未提交的卡片。
+    @Published private(set) var currentIndex = 0
+    // 沉浸偏好属于本次学习页面，重置单张卡片时保留，不写入账号或磁盘。
+    @Published private(set) var isImmersive = false
+    @Published private(set) var navigationDirection: StudySwipeDirection = .next
     @Published private(set) var isLoading = false
     @Published private(set) var isPreparingCard = false
     @Published private(set) var isSubmitting = false
@@ -47,6 +52,8 @@ final class StudyModel: ObservableObject {
     @Published private(set) var lastCompletedCard: StudyCompletedCard?
 
     private let service: StudyService
+    // 发音复用词典的真人音频及 TTS 回退服务，继续使用学习页的登录客户端。
+    let dictionaryService: DictionaryService
     // 生词本复用本次登录的客户端；由学习模型提供入口依赖，不必修改 RootTabView 或 Core。
     let wordbookService: WordbookService
     // 语法与闪卡共享同一登录客户端，但答题状态由语法页面独立管理，不改变闪卡队列。
@@ -66,6 +73,7 @@ final class StudyModel: ObservableObject {
 
     init(service: StudyService, sessionContext: SessionContext = .shared) {
         self.service = service
+        dictionaryService = DictionaryService(client: service.client)
         wordbookService = WordbookService(client: service.client)
         grammarService = GrammarService(client: service.client)
         speakingTasksService = SpeakingTasksService(client: service.client)
@@ -76,14 +84,20 @@ final class StudyModel: ObservableObject {
         sessionIdentifier = sessionContext.identifier
     }
 
-    var currentCard: StudyCard? { cards.first }
+    var currentCard: StudyCard? { cards.indices.contains(currentIndex) ? cards[currentIndex] : nil }
+    // 详情读取、评分及待确认提交期间禁止浏览，避免下一张接收到上一张的回执。
+    var canNavigate: Bool { mode == .flashcard && canReload && isCurrentSession }
+    var canGoPrevious: Bool { canNavigate && (currentIndex > 0 || lastCompletedCard != nil) }
+    var canGoNext: Bool { canNavigate && currentIndex + 1 < cards.count }
+    var showsRatings: Bool { mode == .flashcard && (isFlipped || isImmersive) }
     var isComplete: Bool { hasLoaded && cards.isEmpty && !isLoading && !needsMoreQueue }
     /// 队列、详情和预览全部齐备才允许评分；三个网络阶段共用互斥条件，挡住连点与交错提交。
     private var isReady: Bool {
         isCurrentSession && currentCard != nil && word != nil && preview != nil && schedulingEnabled
             && !isSubmitting && !isLoading && !isPreparingCard && !isCheckingSpelling && pending == nil
     }
-    var canRate: Bool { mode == .flashcard && isFlipped && isReady }
+    // 沉浸自测允许直接自评；普通模式仍须翻面后才能提交四档评级。
+    var canRate: Bool { showsRatings && isReady }
     var canReload: Bool {
         !isLoading && !isSubmitting && !isPreparingCard && !isCheckingSpelling
             && pending == nil && firstAnswer == nil
@@ -143,6 +157,7 @@ final class StudyModel: ObservableObject {
         guard canReload, isCurrentSession, self.scope != scope || isComplete else { return }
         self.scope = scope
         cards = []
+        currentIndex = 0
         completedCount = 0
         totalCount = 0
         lastCompletedCard = nil
@@ -185,6 +200,8 @@ final class StudyModel: ObservableObject {
                 completedCount = 0
                 lastCompletedCard = nil
             }
+            // 同范围刷新以词条 ID 恢复浏览位置；索引可能因服务器移除旧卡而改变。
+            currentIndex = preserveProgress ? (cards.firstIndex { $0.id == previousID } ?? 0) : 0
             self.scope = scope
             totalCount = completedCount + cards.count
             schedulingEnabled = queue.schedulingEnabled
@@ -200,8 +217,26 @@ final class StudyModel: ObservableObject {
         }
     }
 
+    func setImmersive(_ enabled: Bool) {
+        guard mode == .flashcard else { return }
+        isImmersive = enabled
+        // 开关两方向都回到单词面，退出自测也不会立即把答案亮出来。
+        isFlipped = false
+    }
+
+    func navigate(_ direction: StudySwipeDirection) async {
+        guard canNavigate else { return }
+        let target = currentIndex + (direction == .next ? 1 : -1)
+        guard cards.indices.contains(target) else { return }
+        navigationDirection = direction
+        currentIndex = target
+        resetCard()
+        // 只读取词条和间隔，不提交 review；用户返回时仍可为跳过的词评分。
+        await prepareCard()
+    }
+
     func flip() {
-        guard mode == .flashcard, currentCard != nil else { return }
+        guard mode == .flashcard, currentCard != nil, !isImmersive else { return }
         // 请求期间仍可翻看内容；评分锁只控制 canRate，不控制卡片本身。
         isFlipped.toggle()
     }
@@ -309,6 +344,7 @@ final class StudyModel: ObservableObject {
             try Task.checkCancellation()
             guard isCurrentSession else { return }
             cards = queue.items
+            currentIndex = 0
             totalCount += cards.count
             schedulingEnabled = queue.schedulingEnabled
             needsMoreQueue = false
@@ -404,7 +440,10 @@ final class StudyModel: ObservableObject {
             pending = nil
             hasPendingReview = false
             completedCount += 1
-            cards.removeFirst()
+            // 用户可能跳到队列中间再评分，因此必须移除当前词，不能固定移除首项。
+            cards.remove(at: currentIndex)
+            currentIndex = min(currentIndex, max(0, cards.count - 1))
+            navigationDirection = .next
             resetCard()
             isSubmitting = false
             // 只有服务器确认成功才移走卡片；最后一张后重读队列，覆盖超过 100 张的到期任务。
