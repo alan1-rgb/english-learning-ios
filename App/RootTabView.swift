@@ -41,6 +41,9 @@ struct RootTabView: View {
                         .toolbar(.hidden, for: .tabBar)
                 }
             }
+            // 根容器也明确隐藏系统栏，避免导航栈首次挂载或键盘改变安全区时恢复系统栏占位。
+            // 子页面上的声明继续保留，确保切换 Tab 后同样生效。
+            .toolbar(.hidden, for: .tabBar)
         } bar: {
             // 底栏由根 VStack 实际分配高度，不再依赖 TabView 向导航栈传递底部 inset。
             CapsuleTabBar(selection: $selection)

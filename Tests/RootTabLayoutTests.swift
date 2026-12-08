@@ -145,7 +145,14 @@ private struct LayoutFixture: View {
                 }
                 .tabItem { Label("测试", systemImage: "house") }
                 .toolbar(.hidden, for: .tabBar)
+                // 与生产结构一样保留五个 Tab，让系统按真实多入口导航方式创建底栏容器。
+                ForEach(1..<5) { index in
+                    NavigationStack { Text("其他页面 \(index)") }
+                        .tabItem { Label("入口 \(index)", systemImage: "book") }
+                        .toolbar(.hidden, for: .tabBar)
+                }
             }
+            .toolbar(.hidden, for: .tabBar)
         } bar: {
             LayoutProbe(identifier: "layout.bar").frame(height: 62)
         }
