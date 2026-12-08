@@ -132,8 +132,9 @@ struct DictionaryWordContent: View {
     }
 }
 
+/// 词典详情与笔记本闪卡共用发音控件，口音偏好和真人失败后的提示保持一致。
 @MainActor
-private struct DictionaryPronunciationControls: View {
+struct DictionaryPronunciationControls: View {
     let word: DictionaryWord
     @ObservedObject var model: DictionaryPronunciationModel
     @ObservedObject var preferences: TTSReadingPreferences
