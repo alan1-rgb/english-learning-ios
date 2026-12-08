@@ -69,8 +69,12 @@ final class LessonModel: ObservableObject {
             return
         }
         audioSentenceEndMs = audio.loopMode == .sentence || !autoNext ? selectedSentence?.endMs : nil
-        // 无时间轴且关闭自动下一句时仅切偏好，不定位到上次音频位置去覆盖阅读选句。
-        guard autoNext || selectedSentence?.hasTiming == true else { return }
+        // 无时间轴且已经暂停时仅切偏好，即使 autoNext=true 也不定位到上次音频位置覆盖阅读选句。
+        // 正在连续播放且碰到时间轴间隙时仍可切换整篇模式，原有播放意图继续有效。
+        let hasPlayableSentence = selectedSentence.flatMap {
+            LessonAudioRange(sentence: $0)?.clamped(to: audio.durationMs)
+        } != nil
+        guard hasPlayableSentence || (autoNext && shouldPlay) else { return }
         audio.seek(to: positionMs, play: shouldPlay, endMs: audioSentenceEndMs)
     }
 

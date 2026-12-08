@@ -184,12 +184,17 @@ final class LessonPlayerIntegrationTests: XCTestCase {
         XCTAssertTrue(model.sentenceLoopUnavailable)
         XCTAssertFalse(model.audio.wantsPlayback)
         XCTAssertFalse(model.audio.isPlaying)
-        model.cycleLoopMode(autoNext: false)
+        let changedSelection = expectation(description: "暂停切模式后的异步回调也不得覆盖无时间轴选句")
+        changedSelection.isInverted = true
+        let observation = model.$currentSentenceIndex.filter { $0 != 2 }.sink { _ in changedSelection.fulfill() }
+        defer { observation.cancel() }
+        model.cycleLoopMode(autoNext: true)
         XCTAssertEqual(model.currentSentenceIndex, 2)
         XCTAssertEqual(model.audio.loopMode, .lesson)
         model.cycleLoopMode(autoNext: false)
         XCTAssertEqual(model.currentSentenceIndex, 2)
         XCTAssertFalse(model.audio.isPlaying)
+        await fulfillment(of: [changedSelection], timeout: 0.2)
     }
 
     func testModeChangeDuringPendingSeekKeepsPlayIntent() async throws {
