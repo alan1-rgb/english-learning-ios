@@ -10,15 +10,30 @@ struct ChatView: View {
     // 非空时表示从详情页切场景；创建成功后替换当前导航目的地，旧会话仍留在列表。
     @State private var switchingScenarioID: String?
     private let service: ChatService
+    // 口语任务和聊天属于同一次登录；把服务保存在页面属性中，避免每次计算 body 都重新创建。
+    private let speakingTasksService: SpeakingTasksService
 
     init(service: ChatService) {
         self.service = service
+        speakingTasksService = SpeakingTasksService(client: service.client)
         _model = StateObject(wrappedValue: ChatListModel(service: service))
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                // 固定放在首行，不受聊天列表为空、加载失败或 AI 未配置影响。
+                // 复用当前 NavigationStack 打开已有任务页，返回后仍是原来的聊天列表。
+                NavigationLink {
+                    SpeakingTasksView(service: speakingTasksService)
+                } label: {
+                    Label("口语任务", systemImage: "mic.fill")
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .padding(.vertical, Tokens.Spacing.xs)
+                }
+                .listRowBackground(Tokens.Colors.card)
+                .accessibilityIdentifier("chat.speakingTasks")
+
                 if let message = model.capabilityMessage {
                     ChatCapabilityNotice(message: message, isChecking: model.isCheckingCapabilities) {
                         Task { await model.refreshCapabilities() }

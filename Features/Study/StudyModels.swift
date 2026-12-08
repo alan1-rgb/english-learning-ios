@@ -42,6 +42,16 @@ enum StudyRating: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// 学习页使用简短中文，网络仍发送 rawValue；因此改按钮文字不会改变后端评分契约。
+    var compactTitle: String {
+        switch self {
+        case .again: return "忘记"
+        case .hard: return "困难"
+        case .good: return "良好"
+        case .easy: return "轻松"
+        }
+    }
+
     // Preview 的键来自 scheduling.Rating，使用全大写；POST 的 Rating 则使用上面的首字母大写。
     var previewKey: String { rawValue.uppercased() }
 }

@@ -108,6 +108,30 @@ final class StudyNavigationTests: XCTestCase {
         XCTAssertFalse(harness.requests.contains { $0.httpMethod == "POST" })
     }
 
+    func testSwipeReleaseNavigatesBothDirectionsWithoutSubmittingOrFlipping() async throws {
+        let server = try StudyMockServer(ids: ["101", "102", "103"])
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        // 将生产手势规则的松手结果交给生产模型，覆盖左滑下一词、右滑上一词的完整业务链。
+        // UIKit 真正派发触摸仍在 PR 的真机步骤中确认，不能把这个测试称为真机滑动验证。
+        for (translation, expected) in [(-120.0, "102"), (120.0, "101")] {
+            var gesture = StudyCardGesture()
+            gesture.update(x: translation, y: 5, canGoPrevious: model.canGoPrevious,
+                           canGoNext: model.canGoNext, canNavigate: model.canNavigate)
+            let direction = try XCTUnwrap(gesture.destination(
+                x: translation, y: 5, width: 343,
+                canGoPrevious: model.canGoPrevious, canGoNext: model.canGoNext
+            ))
+            await model.navigate(direction)
+            XCTAssertEqual(model.currentCard?.id, expected)
+            XCTAssertFalse(model.isFlipped)
+            XCTAssertEqual(model.cards.count, 3)
+            XCTAssertEqual(model.completedCount, 0)
+        }
+        XCTAssertFalse(harness.requests.contains { $0.httpMethod == "POST" })
+    }
+
     func testRatingBrowsedCardRemovesThatWordAndKeepsSkippedWords() async throws {
         let server = try StudyMockServer(ids: ["101", "102", "103"])
         let harness = try NetworkTestHarness(handler: server.handle)
@@ -223,21 +247,26 @@ final class StudyNavigationTests: XCTestCase {
         XCTAssertEqual(model.currentCard?.wordId, "101")
     }
 
-    func testImmersionHidesAnswerBlocksFlipAndPersistsAcrossNavigationAndRating() async throws {
+    func testImmersionShowsAnswerBlocksFlipAndPersistsAcrossNavigationAndRating() async throws {
         let server = try StudyMockServer(ids: ["101", "102", "103"])
         let harness = try NetworkTestHarness(handler: server.handle)
         let model = StudyModel(service: studyTestService(harness))
         await model.loadIfNeeded()
         model.flip()
         XCTAssertTrue(model.isFlipped)
+        model.setImmersive(false)
+        XCTAssertTrue(model.isFlipped, "重复点选学习胶囊不能重置已翻开的卡片")
         model.setImmersive(true)
         XCTAssertTrue(model.isImmersive)
         XCTAssertFalse(model.isFlipped)
         model.flip()
-        XCTAssertFalse(model.isFlipped, "沉浸期间点卡或辅助功能翻面都不能揭晓答案")
-        XCTAssertTrue(model.canRate, "隐藏答案时仍可自评，不能迫使用户先退出沉浸")
+        // 新口径用 showsAnswer 决定可见内容，isFlipped 只表示学习模式的手动翻面。
+        XCTAssertFalse(model.isFlipped, "沉浸不切换到隐藏答案的正面")
+        XCTAssertTrue(model.showsAnswer, "进入沉浸立即展示释义，与 Web 一致")
+        XCTAssertTrue(model.canRate, "沉浸可直接自评")
         await model.navigate(.next)
         XCTAssertTrue(model.isImmersive)
+        XCTAssertTrue(model.showsAnswer, "新卡也直接展示释义")
         XCTAssertFalse(model.isFlipped)
         await model.rate(.good)
         XCTAssertTrue(model.isImmersive)
@@ -245,6 +274,8 @@ final class StudyNavigationTests: XCTestCase {
         XCTAssertEqual(model.currentCard?.wordId, "103")
         model.setImmersive(false)
         XCTAssertFalse(model.isFlipped, "退出沉浸后仍从单词面开始")
+        XCTAssertFalse(model.showsAnswer)
+        XCTAssertTrue(model.showsRatings, "翻面前仍保留四档位置，只禁用提交，防止布局跳动")
         XCTAssertFalse(model.canRate)
         model.flip()
         XCTAssertTrue(model.isFlipped)
@@ -262,6 +293,7 @@ final class StudyNavigationTests: XCTestCase {
         XCTAssertTrue(model.isImmersive)
         model.changeMode(.spelling)
         XCTAssertFalse(model.showsRatings)
+        XCTAssertFalse(model.showsAnswer, "拼写不能因闪卡沉浸偏好而提前显示答案")
         XCTAssertFalse(model.canRate)
         model.setImmersive(false)
         XCTAssertTrue(model.isImmersive, "拼写流程不能改写闪卡的沉浸偏好")
