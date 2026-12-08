@@ -71,6 +71,35 @@ final class LessonCatalogPaginationTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    func testHomePreviewStopsAfterThreeCourses() async {
+        var calls = 0
+        let model = CursorListModel<LessonCourse>(failureMessage: "失败") { _ in
+            calls += 1
+            return ContentPage(items: [LessonCourse(id: String(calls), title: "课程", description: "")],
+                               nextAfterId: String(calls + 1))
+        }
+        await model.loadIfNeeded()
+        await model.loadRemainingPages(untilCount: 3)
+        XCTAssertEqual(model.items.count, 3)
+        XCTAssertEqual(calls, 3, "首页不应为了前三门课程读取整个目录")
+        XCTAssertEqual(model.nextAfterId, "4")
+    }
+
+    func testHomePreviewStopsWhenOldSessionCancelsWithoutAdvancingCursor() async {
+        var calls = 0
+        let model = CursorListModel<LessonCourse>(failureMessage: "失败") { cursor in
+            calls += 1
+            if cursor != nil { throw CancellationError() }
+            return ContentPage(items: [LessonCourse(id: "1", title: "课程", description: "")], nextAfterId: "2")
+        }
+        await model.loadIfNeeded()
+        // 独立 Task 未被取消，但旧账号服务拒绝继续请求；首页补页必须在这里结束。
+        await model.loadRemainingPages(untilCount: 3)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(model.nextAfterId, "2")
+        XCTAssertEqual(model.items.count, 1)
+    }
+
     private func lesson(_ id: String, title: String) -> LessonSummary {
         LessonSummary(id: id, courseId: "7", title: title, currentVersion: 1, updatedAt: "2026-12-08T00:00:00Z")
     }

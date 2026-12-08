@@ -6,6 +6,7 @@ struct LessonsService {
     private let client: APIClient
     private let progressStore: LessonProgressStore
     private let speakingStore: LessonSpeakingStore
+    private let readerSession: LessonReaderSession
 
     private let history: LessonHistoryStore?
     private let historyGeneration: UUID?
@@ -17,6 +18,13 @@ struct LessonsService {
         self.client = client.scopedToCurrentSession()
         progressStore = LessonProgressStore()
         speakingStore = LessonSpeakingStore()
+        readerSession = LessonReaderSession()
+    }
+
+    /// 多个导航入口可以保留页面，但同一时刻只允许一个阅读模型播放和提交进度。
+    @MainActor
+    func activateReader(_ model: LessonModel) {
+        readerSession.activate(model)
     }
 
     /// 同一登录里的页面实例共享每篇课文的保存队列，防止退出页的慢请求覆盖重新进入后的新进度。

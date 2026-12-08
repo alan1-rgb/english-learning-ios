@@ -44,9 +44,11 @@ final class CursorListModel<Item: Decodable & Identifiable>: ObservableObject {
     }
 
     /// 搜索覆盖整个目录；任一页失败立即停止，已有结果保留，用户重试后可继续。
-    func loadRemainingPages() async {
+    func loadRemainingPages(untilCount: Int? = nil) async {
         let requestGeneration = generation
+        // 首页只需前三门课程；与全目录搜索共用同一个停止规则，取消或游标不前进都不会空转。
         while generation == requestGeneration, hasLoaded, !isLoading,
+              untilCount.map({ items.count < $0 }) ?? true,
               errorMessage == nil, let cursor = nextAfterId, !Task.isCancelled {
             await loadMore()
             // 服务主动抛出 CancellationError 时任务本身未必已取消；游标不前进就结束本轮。

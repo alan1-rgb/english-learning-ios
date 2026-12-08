@@ -170,10 +170,7 @@ struct HomeView: View {
 
     private func loadCoursePreview() async {
         await courses.loadIfNeeded()
-        // 通常第一页已足够；若服务器返回短页，继续按游标取到三门或目录末尾。
-        while courses.items.count < 3, courses.nextAfterId != nil,
-              courses.errorMessage == nil, !courses.isLoading, !Task.isCancelled {
-            await courses.loadMore()
-        }
+        // 短页补齐复用分页模型的取消和游标前进检查，退出账号后不会反复请求旧会话。
+        await courses.loadRemainingPages(untilCount: 3)
     }
 }

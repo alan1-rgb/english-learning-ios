@@ -292,6 +292,32 @@ final class TTSReadingModelTests: XCTestCase {
         XCTAssertNil(reading.currentSentenceIndex)
     }
 
+    func testSpeakingAudioCallbackFollowsActiveEntranceInsteadOfLastConstructedPage() async throws {
+        let harness = try lessonHarness()
+        let service = lessonsTestService(harness)
+        let factory = ReadingTestFactory()
+        let reading = factory.makeModel()
+        let tab = LessonModel(lessonId: "10", service: service, reading: reading)
+        await tab.activate()
+        // 新建另一入口会复用跟读草稿，但不能抢占当前页的音频互斥回调。
+        let home = LessonModel(lessonId: "10", service: service)
+        XCTAssertTrue(tab.speaking === home.speaking)
+        await reading.refreshCapability()
+        tab.readAll(lookAhead: false)
+        XCTAssertTrue(reading.isReading)
+        home.speaking.onWillUseAudio?()
+        XCTAssertFalse(reading.isReading)
+        await home.activate()
+        await tab.activate()
+        await reading.refreshCapability()
+        tab.readAll(lookAhead: false)
+        XCTAssertTrue(reading.isReading)
+        tab.speaking.onWillUseAudio?()
+        XCTAssertFalse(reading.isReading, "返回旧页面后，跟读必须停止当前页面的朗读")
+        tab.deactivate()
+        await service.progressSaver(lessonId: "10").flush()
+    }
+
     func testLessonSuspendStopsReadingAndAllowsExplicitRestartBeforeDeactivate() async throws {
         let harness = try lessonHarness()
         let service = lessonsTestService(harness)
