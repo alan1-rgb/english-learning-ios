@@ -71,7 +71,14 @@ final class LessonHeaderTabsTests: XCTestCase {
             if request.url?.path.hasSuffix("/media") == true { return MockHTTPResponse(statusCode: 204) }
             return MockHTTPResponse(chunks: [Data(#"{"id":"10","courseId":"7","title":"课文","version":1,"sentences":[{"text":"Hello.","translation":"你好。"}],"progress":null}"#.utf8)])
         }
-        let model = LessonModel(lessonId: "10", service: lessonsTestService(harness))
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service)
+        // 退出会异步补存进度；测试结束前等待原队列完成，不能提前销毁其 URLSession。
+        addTeardownBlock { @MainActor in
+            model.deactivate()
+            await service.progressSaver(lessonId: "10").flush()
+            withExtendedLifetime(harness) {}
+        }
         await model.activate()
         let lesson = try XCTUnwrap(model.lesson)
         let header = LessonHeaderView(model: model, preferences: try makePreferences(), lesson: lesson,

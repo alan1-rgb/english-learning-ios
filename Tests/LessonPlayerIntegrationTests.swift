@@ -8,9 +8,33 @@ import XCTest
 /// 这些测试验证用户入口的真实联动，不访问后端、不申请麦克风，也不等同于真机验收。
 @MainActor
 final class LessonPlayerIntegrationTests: XCTestCase {
+    func testDownloadedAudioFixtureIsCompleteAndPlayable() async throws {
+        let data = try silentAudioData()
+        let harness = try NetworkTestHarness { _ in
+            MockHTTPResponse(headers: ["Content-Type": "audio/x-caf"], chunks: [data])
+        }
+        defer { withExtendedLifetime(harness) {} }
+        let file = try await lessonsTestService(harness).downloadMedia(id: "99")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // 单独检查输入夹具，避免播放器准备时的统一错误提示掩盖不完整音频或下载损坏。
+        // 不打印请求头；错误只附带测试音频的长度与扩展名，便于区分下载和解码阶段。
+        XCTAssertEqual(try Data(contentsOf: file), data)
+        XCTAssertGreaterThan(data.count, 88_200 * MemoryLayout<Float>.size,
+                             "两秒 PCM 采样之外还应有 CAF 文件头")
+        let asset = AVURLAsset(url: file)
+        do {
+            let duration = try await asset.load(.duration)
+            let playable = try await asset.load(.isPlayable)
+            XCTAssertEqual(CMTimeGetSeconds(duration), 2, accuracy: 0.01)
+            XCTAssertTrue(playable, "下载后的测试音频必须可解码")
+        } catch {
+            XCTFail("音频夹具解码失败：bytes=\(data.count), extension=\(file.pathExtension), error=\(error as NSError)")
+        }
+    }
+
     func testCyclingWhilePausedPreservesPauseAndRestoresAutoNextBoundary() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         var playIntents = 0
         model.audio.onWillPlay = { playIntents += 1 }
         for expected in [LessonLoopMode.sentence, .lesson, .off] {
@@ -29,8 +53,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
 
     func testSentenceLoopOverridesBothAutoNextValuesAndSwitchingSentenceUsesNewRange() async throws {
         for autoNext in [false, true] {
-            let (model, harness) = try await preparedModel()
-            defer { model.deactivate(); withExtendedLifetime(harness) {} }
+            let model = try await preparedModel()
+            defer { model.deactivate() }
             model.cycleLoopMode(autoNext: autoNext)
             let repeated = expectation(description: "autoNext=\(autoNext) 仍在首句回跳")
             var reachedEnd = false
@@ -90,8 +114,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testUntimedSentenceClearsOldLoopAndPlaybackStaysPausedUntilValidSelection() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         model.cycleLoopMode(autoNext: true)
         model.selectSentence(0, autoNext: true)
         await waitUntilPlaying(model.audio)
@@ -110,8 +134,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testScrubbingSelectsNewLoopAndGapPausesWithoutRepeatingOldRange() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         model.cycleLoopMode(autoNext: true)
         model.selectSentence(0, autoNext: true)
         await waitUntilPlaying(model.audio)
@@ -152,8 +176,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
             }
             return MockHTTPResponse(statusCode: 204)
         }
-        let model = LessonModel(lessonId: "10", service: lessonsTestService(harness))
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = makeModel(harness: harness)
+        defer { model.deactivate() }
         // 模拟同页重入保留的单句偏好，首次下载失败会清掉运行时范围。
         model.audio.cycleLoopMode()
         await model.activate()
@@ -173,8 +197,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testCyclingAfterSelectingUntimedSentencePreservesReadingSelection() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         model.selectSentence(0, autoNext: true)
         await waitUntilPlaying(model.audio)
         model.selectSentence(2, autoNext: true)
@@ -198,8 +222,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testModeChangeDuringPendingSeekKeepsPlayIntent() async throws {
-        let (model, harness) = try await preparedModel()
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel()
+        defer { model.deactivate() }
         model.selectSentence(1, autoNext: true)
         // 不让出 MainActor，确保模式切换发生在 seek 完成回调之前，稳定覆盖这个竞态窗口。
         XCTAssertFalse(model.audio.isPlaying)
@@ -213,8 +237,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     func testOverlappingTimelineKeepsExplicitLoopSentenceAcrossPauseAndResume() async throws {
-        let (model, harness) = try await preparedModel(overlapping: true)
-        defer { model.deactivate(); withExtendedLifetime(harness) {} }
+        let model = try await preparedModel(overlapping: true)
+        defer { model.deactivate() }
         model.cycleLoopMode(autoNext: true)
         model.selectSentence(1, autoNext: true)
         await waitUntilPlaying(model.audio)
@@ -251,7 +275,7 @@ final class LessonPlayerIntegrationTests: XCTestCase {
         await fulfillment(of: [restart], timeout: 0.2)
     }
 
-    private func preparedModel(overlapping: Bool = false) async throws -> (LessonModel, NetworkTestHarness) {
+    private func preparedModel(overlapping: Bool = false) async throws -> LessonModel {
         let data = try silentAudioData()
         // 在 MainActor 上先取出固定正文，再交给后台 URLProtocol 回调，避免跨 actor 读取类型属性。
         // 重叠夹具只延长首句，保留第二句 500...900 的实际循环边界。
@@ -272,7 +296,7 @@ final class LessonPlayerIntegrationTests: XCTestCase {
                 return MockHTTPResponse(statusCode: 404)
             }
         }
-        let model = LessonModel(lessonId: "10", service: lessonsTestService(harness))
+        let model = makeModel(harness: harness)
         await model.activate()
         let ready = expectation(description: "媒体下载并准备就绪")
         let observation = model.audio.$isReady.filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
@@ -280,7 +304,20 @@ final class LessonPlayerIntegrationTests: XCTestCase {
         await fulfillment(of: [ready], timeout: 5)
         XCTAssertNil(model.audioErrorMessage)
         XCTAssertTrue(model.audio.isReady)
-        return (model, harness)
+        return model
+    }
+
+    private func makeModel(harness: NetworkTestHarness) -> LessonModel {
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service)
+        // deactivate 会另起任务保存进度，普通 defer 结束不代表保存已经完成。
+        // 异步收尾先等待同一个 service 的队列清空，再释放网络夹具，防止下一测试访问已失效的 session。
+        addTeardownBlock { @MainActor in
+            model.deactivate()
+            await service.progressSaver(lessonId: "10").flush()
+            withExtendedLifetime(harness) {}
+        }
+        return model
     }
 
     private func silentAudioData() throws -> Data {
