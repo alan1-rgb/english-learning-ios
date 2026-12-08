@@ -218,7 +218,8 @@ final class StudyModel: ObservableObject {
     }
 
     func setImmersive(_ enabled: Bool) {
-        guard mode == .flashcard else { return }
+        // 胶囊是可重复点按的按钮；点击已选项不应把已经翻开的卡片重新遮住。
+        guard mode == .flashcard, isImmersive != enabled else { return }
         isImmersive = enabled
         // 离开沉浸后回到学习正面，让用户重新回忆；沉浸是否显示答案由 showsAnswer 决定。
         isFlipped = false

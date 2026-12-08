@@ -23,6 +23,11 @@ struct SpellingCardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("study.spelling.prompt")
+            } else {
+                // 键盘弹出后保留一行题面，用户输入时仍能对照释义；收起键盘可再次展开全文。
+                Text(model.spellingPrompt ?? "正在读取释义…")
+                    .font(.caption).lineLimit(1)
+                    .accessibilityIdentifier("study.spelling.prompt")
             }
             if let check = model.spellingCheck {
                 result(correct: check.correct)

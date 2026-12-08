@@ -133,7 +133,8 @@ struct StudyFlashcardView: View {
     private func enterCard() {
         pronunciation.stop()
         // 队列已有词头，所以无需等待释义/评分请求；同卡详情刷新不会重复触发自动播放。
-        guard model.mode == .flashcard, model.isImmersive,
+        // 队列响应可能在后台才回来；此时新卡的 onAppear 不能绕过后台停止规则。
+        guard model.mode == .flashcard, model.isImmersive, scenePhase != .background,
               !isShowingPreviousCard, !showingDefinition else { return }
         pronunciation.play(word: pronunciationWord, accent: session.readingPreferences.pronunciationAccent)
     }

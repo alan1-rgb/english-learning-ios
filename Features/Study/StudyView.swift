@@ -22,7 +22,7 @@ struct StudyView: View {
                     cardContent(size: geometry.size)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                 }
-                if model.mode == .flashcard {
+                if model.showsRatings {
                     if model.currentCard != nil {
                         StudyRatingButtons(
                             canRate: model.canRate,

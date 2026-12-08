@@ -254,6 +254,8 @@ final class StudyNavigationTests: XCTestCase {
         await model.loadIfNeeded()
         model.flip()
         XCTAssertTrue(model.isFlipped)
+        model.setImmersive(false)
+        XCTAssertTrue(model.isFlipped, "重复点选学习胶囊不能重置已翻开的卡片")
         model.setImmersive(true)
         XCTAssertTrue(model.isImmersive)
         XCTAssertFalse(model.isFlipped)

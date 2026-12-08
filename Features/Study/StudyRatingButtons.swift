@@ -12,7 +12,7 @@ struct StudyRatingButtons: View {
 
     var body: some View {
         // 四列时每档占相同宽度，评分区高度稳定；小字号间隔仍使用服务端预览值。
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Tokens.Spacing.xxs),
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: compact ? Tokens.Spacing.xxs : nil),
                                  count: compact ? 4 : 2), spacing: Tokens.Spacing.sm) {
             ForEach(StudyRating.allCases) { rating in
                 Button {
@@ -28,8 +28,8 @@ struct StudyRatingButtons: View {
                         Text(intervalText(rating))
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
                     }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .lineLimit(compact ? 1 : nil)
+                    .minimumScaleFactor(compact ? 0.7 : 1)
                     .padding(compact ? Tokens.Spacing.xxs : Tokens.Spacing.sm)
                     .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
                     .foregroundStyle(Tokens.Colors.onPrimary)

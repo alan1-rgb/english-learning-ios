@@ -26,6 +26,9 @@ final class StudyPageLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(pronunciation.height, 44)
         XCTAssertNil(element("study.answer", in: window), "学习正面不能向辅助功能泄露答案")
         XCTAssertNotNil(element("study.recall", in: window))
+        // 入口迁移后，学习页不能继续残留占据卡片空间的口语任务或统计大按钮。
+        XCTAssertNil(element("study.speakingTasks", in: window))
+        XCTAssertNil(element("study.statistics", in: window))
 
         model.flip()
         try await waitUntil(window) { self.element("study.answer", in: window) != nil }
