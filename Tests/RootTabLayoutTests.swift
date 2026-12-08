@@ -80,7 +80,11 @@ final class RootTabLayoutTests: XCTestCase {
 
     private func host(usesPageInset: Bool) -> (UIWindow, UIHostingController<LayoutFixture>) {
         let controller = UIHostingController(rootView: LayoutFixture(usesPageInset: usesPageInset))
-        let window = UIWindow(frame: UIScreen.main.bounds)
+        // App 使用 Scene 生命周期；测试窗口也绑定同一个 scene，才能让 UIKit 正确传播
+        // 系统栏可见性和键盘安全区。脱离 scene 的窗口不能代表真实导航容器的布局环境。
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
         window.rootViewController = controller
         window.makeKeyAndVisible()
         return (window, controller)
@@ -116,7 +120,18 @@ final class RootTabLayoutTests: XCTestCase {
             if matches() { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
+        // 超时只输出布局尺寸，不包含账号或网络数据，便于区分系统栏留白和根底栏占位。
+        print("布局诊断 window=\(window.bounds) safe=\(window.safeAreaInsets) footer=\(String(describing: try? frame("layout.footer", in: window))) bar=\(String(describing: try? frame("layout.bar", in: window)))")
+        if let root = window.rootViewController { logLayout(root) }
         XCTFail("SwiftUI 布局未在时限内达到预期的边界关系")
+    }
+
+    private func logLayout(_ controller: UIViewController) {
+        print("容器 \(type(of: controller)) frame=\(controller.view.frame) safe=\(controller.view.safeAreaInsets) additional=\(controller.additionalSafeAreaInsets)")
+        if let tabs = controller as? UITabBarController {
+            print("系统底栏 hidden=\(tabs.tabBar.isHidden) frame=\(tabs.tabBar.frame)")
+        }
+        for child in controller.children { logLayout(child) }
     }
 }
 
