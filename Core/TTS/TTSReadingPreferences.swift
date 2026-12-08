@@ -2,8 +2,8 @@ import Combine
 import CryptoKit
 import Foundation
 
-/// 三档课文语言使用稳定的存储值；界面文案变化不会导致已保存的选择失效。
-/// 这里只决定英文和译文的显示范围，Phase 2.3 的盲听模式不属于语言偏好。
+/// 与 Phase 2.2 共用同一组稳定存储值；语言选择界面由 2.2 维护，本节只提供布尔绑定映射。
+/// 合入时保留这一份枚举和 lessonLanguage 字段，不能同时持久化另一份 showTranslation。
 enum LessonReadingLanguage: String, CaseIterable, Identifiable {
     case bilingual
     case english
@@ -27,21 +27,37 @@ final class TTSReadingPreferences: ObservableObject {
     @Published var lookAhead = false { didSet { persist() } }
     // 查词页与设置页观察同一个账号偏好；默认美音，切换账号时与朗读开关一起恢复。
     @Published var pronunciationAccent: DictionaryAccent = .us { didSet { persist() } }
-    // 课文页直接观察这一份账号偏好，不在 SettingsModel 或页面内再保存第二份语言选择。
+    // 课文页和设置页共同观察这些属性；didSet 立即保存，因此离页、重启或重新登录都能恢复。
+    // lessonLanguage 与 Phase 2.2 完全同名同值；showTranslation 只是计算属性，不单独保存。
+    @Published var largeText = false { didSet { persist() } }
     @Published var lessonLanguage: LessonReadingLanguage = .bilingual { didSet { persist() } }
+    var showTranslation: Bool {
+        get { lessonLanguage == .bilingual || lessonLanguage == .translation }
+        set {
+            // 未改变布尔值时保留三档选择；主动开关则切换双语/仅英文，不留互相矛盾的两份值。
+            guard newValue != showTranslation else { return }
+            lessonLanguage = newValue ? .bilingual : .english
+        }
+    }
+    @Published var autoNext = true { didSet { persist() } }
+    @Published var blindMode = false { didSet { persist() } }
+
     private struct Preference: Codable {
         let lookAhead: Bool
-        // 使用可选字符串兼容旧版只有 lookAhead 的 JSON；未知口音回退默认值，不丢失原开关。
+        // 新字段使用可选值，让已有账号的旧 JSON 仍能解码；缺少字段时在 select 中采用默认值。
         let pronunciationAccent: String?
-        // 可选字段兼容旧 JSON；未知档位单独回退双语，不影响朗读前瞻和口音。
+        let largeText: Bool?
         let lessonLanguage: String?
+        let autoNext: Bool?
+        let blindMode: Bool?
     }
 
     private func persist() {
         guard !restoring, let accountKey = accountKey else { return }
         // 用 Codable 读写真正的 Bool，损坏数据或字符串 "false" 不会被转换为 true。
         let value = Preference(lookAhead: lookAhead, pronunciationAccent: pronunciationAccent.rawValue,
-                               lessonLanguage: lessonLanguage.rawValue)
+                               largeText: largeText, lessonLanguage: lessonLanguage.rawValue,
+                               autoNext: autoNext, blindMode: blindMode)
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: accountKey) }
     }
     private struct Identity: Codable { let tokenDigest: String; let accountKey: String }
@@ -90,10 +106,13 @@ final class TTSReadingPreferences: ObservableObject {
             .flatMap { try? JSONDecoder().decode(Preference.self, from: $0) }
         lookAhead = value?.lookAhead ?? false
         pronunciationAccent = value?.pronunciationAccent.flatMap(DictionaryAccent.init(rawValue:)) ?? .us
-        // 兼容本分支早期保存的 hidden：按三档语义，“隐藏译文”就是仅英文。
-        // 枚举和菜单不再保留第四档；下一次保存任一本机偏好时写回规范的 english 值。
+        // 译文和连续播放默认开启，保持首次阅读的完整体验；盲听不会改写 showTranslation。
+        largeText = value?.largeText ?? false
+        // 兼容早期保存的 hidden：按三档语义，“隐藏译文”就是仅英文，下次保存写回 english。
         lessonLanguage = value?.lessonLanguage == "hidden" ? .english
             : value?.lessonLanguage.flatMap(LessonReadingLanguage.init(rawValue:)) ?? .bilingual
+        autoNext = value?.autoNext ?? true
+        blindMode = value?.blindMode ?? false
     }
 
     private static func digest(_ value: String) -> String {

@@ -8,12 +8,14 @@ struct LessonTransportControls: View {
     @ObservedObject var navigation: LessonNavigationModel
     @ObservedObject private var audio: LessonAudioPlayer
     let lookAhead: Bool
+    let autoNext: Bool
 
-    init(model: LessonModel, navigation: LessonNavigationModel, lookAhead: Bool) {
+    init(model: LessonModel, navigation: LessonNavigationModel, lookAhead: Bool, autoNext: Bool) {
         self.model = model
         self.navigation = navigation
         self.audio = model.audio
         self.lookAhead = lookAhead
+        self.autoNext = autoNext
     }
 
     var body: some View {
@@ -83,7 +85,7 @@ struct LessonTransportControls: View {
             // 这样上一句/下一句仍能改变阅读位置，不会被旧句播放 tick 立即拉回。
             model.suspend()
         }
-        model.selectSentence(index, lookAhead: lookAhead)
+        model.selectSentence(index, lookAhead: lookAhead, autoNext: autoNext)
     }
 
     private func changeLesson(_ id: String) {

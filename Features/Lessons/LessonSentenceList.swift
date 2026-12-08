@@ -48,7 +48,7 @@ struct LessonSentenceList: View {
         return HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xxs) {
             Button {
                 // 点选只走原来的播放与阅读定位逻辑，不改变语言偏好或显示范围。
-                model.selectSentence(index, lookAhead: preferences.lookAhead)
+                model.selectSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
             } label: {
                 LessonSentenceText(presentation: presentation, index: index)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,7 +61,7 @@ struct LessonSentenceList: View {
             .contextMenu {
                 if model.media == nil {
                     Button {
-                        model.readSentence(index, lookAhead: preferences.lookAhead)
+                        model.readSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
                     } label: {
                         Label("朗读此句", systemImage: "speaker.wave.2")
                     }
@@ -97,7 +97,7 @@ struct LessonSentenceList: View {
             )
             .accessibilityIdentifier("lesson.examples.open.\(index)")
             Button {
-                model.selectSentence(index, lookAhead: preferences.lookAhead)
+                model.selectSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
             } label: {
                 Label("听原句", systemImage: "speaker.wave.2")
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)

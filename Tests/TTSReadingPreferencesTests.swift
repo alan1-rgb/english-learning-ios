@@ -235,6 +235,94 @@ final class TTSReadingPreferencesTests: XCTestCase {
         XCTAssertEqual(other.pronunciationAccent, .us)
     }
 
+    func testLessonPreferencesPersistAcrossRestartLogoutAndAccountSwitch() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://reading.example.invalid"
+        let first = TTSReadingPreferences(defaults: defaults, origin: origin)
+        first.activate(username: "alice", token: "first-token")
+        first.largeText = true
+        first.showTranslation = false
+        first.autoNext = false
+        first.blindMode = true
+        // 同时修改原有字段，确保保存新偏好不会丢掉前瞻与口音。
+        first.lookAhead = true
+        first.pronunciationAccent = .uk
+        let restarted = TTSReadingPreferences(defaults: defaults, origin: origin)
+        restarted.restore(token: "first-token")
+        XCTAssertTrue(restarted.largeText)
+        XCTAssertFalse(restarted.showTranslation)
+        XCTAssertFalse(restarted.autoNext)
+        XCTAssertTrue(restarted.blindMode)
+        XCTAssertTrue(restarted.lookAhead)
+        XCTAssertEqual(restarted.pronunciationAccent, .uk)
+        restarted.reset()
+        XCTAssertFalse(restarted.largeText)
+        XCTAssertTrue(restarted.showTranslation)
+        XCTAssertTrue(restarted.autoNext)
+        XCTAssertFalse(restarted.blindMode)
+        restarted.activate(username: "bob", token: "bob-token")
+        XCTAssertFalse(restarted.largeText)
+        XCTAssertTrue(restarted.showTranslation)
+        XCTAssertTrue(restarted.autoNext)
+        XCTAssertFalse(restarted.blindMode)
+        restarted.activate(username: "alice", token: "new-token")
+        XCTAssertTrue(restarted.largeText)
+        XCTAssertFalse(restarted.showTranslation)
+        XCTAssertFalse(restarted.autoNext)
+        XCTAssertTrue(restarted.blindMode)
+        // 关闭盲听只恢复图文可见性，不能悄悄打开用户原本关闭的译文。
+        restarted.blindMode = false
+        XCTAssertFalse(restarted.showTranslation)
+        let other = TTSReadingPreferences(defaults: defaults, origin: "https://other.example.invalid")
+        other.activate(username: "alice", token: "new-token")
+        XCTAssertFalse(other.largeText)
+        XCTAssertTrue(other.showTranslation)
+        XCTAssertTrue(other.autoNext)
+        XCTAssertFalse(other.blindMode)
+    }
+
+    func testOldAccountJSONMigratesReadingDefaultsWithoutLosingExistingFields() throws {
+        let defaults = try isolatedDefaults()
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: "https://reading.example.invalid")
+        preferences.activate(username: "alice", token: "token")
+        preferences.lookAhead = true
+        let key = try storedKey(prefix: "english-learning:reading-preferences:", defaults: defaults)
+        defaults.set(Data(#"{"lookAhead":true,"pronunciationAccent":"uk"}"#.utf8), forKey: key)
+        preferences.restore(token: "token")
+        XCTAssertTrue(preferences.lookAhead)
+        XCTAssertEqual(preferences.pronunciationAccent, .uk)
+        XCTAssertFalse(preferences.largeText)
+        XCTAssertTrue(preferences.showTranslation)
+        XCTAssertTrue(preferences.autoNext)
+        XCTAssertFalse(preferences.blindMode)
+        preferences.showTranslation = false
+        // 检查落盘字段，防止语言切换意外保存到另一份独立的偏好记录。
+        let data = try XCTUnwrap(defaults.data(forKey: key))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["lessonLanguage"] as? String, "english")
+        XCTAssertNil(json["showTranslation"], "不能与 Phase 2.2 的 lessonLanguage 保存为两套开关")
+        XCTAssertEqual(json["lookAhead"] as? Bool, true)
+        XCTAssertEqual(json["pronunciationAccent"] as? String, "uk")
+    }
+
+    func testTranslationToggleUsesPhase22LanguageKeyWithoutOverwritingItsOtherModes() throws {
+        let defaults = try isolatedDefaults()
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: "https://reading.example.invalid")
+        preferences.activate(username: "alice", token: "token")
+        for language in LessonReadingLanguage.allCases {
+            preferences.lessonLanguage = language
+            let expected = language == .bilingual || language == .translation
+            XCTAssertEqual(preferences.showTranslation, expected)
+            preferences.showTranslation = expected
+            XCTAssertEqual(preferences.lessonLanguage, language, "相同值不能破坏仅译文模式")
+            preferences.largeText = true
+            preferences.restore(token: "token")
+            XCTAssertEqual(preferences.lessonLanguage, language, "修改其他偏好仍保留 2.2 的三档选择")
+            preferences.showTranslation.toggle()
+            XCTAssertEqual(preferences.lessonLanguage, expected ? .english : .bilingual)
+        }
+    }
+
     func testEveryLessonLanguagePersistsAlongsideExistingPreferences() throws {
         let defaults = try isolatedDefaults()
         let origin = "https://lessons.example.invalid"
