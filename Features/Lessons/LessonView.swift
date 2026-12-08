@@ -119,16 +119,13 @@ private struct LessonReaderContent: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                     if let lesson = model.lesson {
-                        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                            Text(courseTitle).foregroundStyle(Tokens.Colors.textSecondary)
-                            Text(lesson.title)
-                                .designFont(Tokens.Typography.titleSize, relativeTo: .title, weight: .bold)
-                            Text("版本 \(lesson.version)")
-                                .foregroundStyle(Tokens.Colors.textSecondary)
+                        // 标题与完成胶囊共用一行，语言、听写及四个偏好共用横向工具行。
+                        // 听写沿用本页已有模型，返回正文后仍能恢复待确认提交。
+                        LessonHeaderView(model: model, preferences: preferences, lesson: lesson,
+                                         courseTitle: courseTitle) {
+                            openDictation(lesson: lesson)
                         }
-                        .padding(.bottom, Tokens.Spacing.xs)
-                        completionControls
-                        LessonReadingPreferenceControls(preferences: preferences)
+                        completionError
                         if preferences.blindMode {
                             // 从视图树移除图文及会泄露原句的跟读/例句入口，VoiceOver 也不会读出隐藏内容。
                             Label("盲听中，课文图文已隐藏", systemImage: "ear")
@@ -168,9 +165,7 @@ private struct LessonReaderContent: View {
         // 关联列表独立请求，不参与正文或音频的加载；无关联时不构建标题和详情入口。
         // 放在非盲听内容中，避免通过语法标题提前提示本课的语言知识点。
         LessonGrammarPointsView(lessonId: lesson.id, service: service)
-        // 使用已加载的正文和版本进入听写；版本改变时重建状态，不能沿用旧版题目。
-        DictationEntryView(lesson: lesson, service: service)
-            .id("\(lesson.id)-\(lesson.version)")
+        // 听写入口已移到头部工具行；统计继续在现有听写页展示，正文不再重复占一块空间。
         if lesson.sentences.isEmpty {
             Text("暂无课文内容。")
         }
@@ -186,27 +181,16 @@ private struct LessonReaderContent: View {
         // 大字号只提高 Dynamic Type 下限，紧凑行内的 ScaledMetric 随环境缩放。
         // 查词 sheet 与内嵌讲解都沿用本页服务，不重新创建或读取下一账号的客户端。
         LessonSentenceList(model: model, preferences: preferences, lesson: lesson, service: service) { index in
-            openSentenceDictation(lesson: lesson, index: index)
+            openDictation(lesson: lesson, index: index)
         }
         .modifier(LessonReadingTextSize(largeText: preferences.largeText))
     }
 
-    private var completionControls: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Button {
-                // 明确操作立即提交，不等待播放 tick 的节流窗口；重复点按由模型与禁用态共同防护。
-                Task { await model.markCompleted() }
-            } label: {
-                Label(model.isSavingCompletion ? "正在保存…" :
-                        (model.completionErrorMessage != nil ? "重试保存完成状态" :
-                            (model.completed ? "本课已完成" : "标记本课完成")),
-                      systemImage: model.completed ? "checkmark.circle.fill" : "checkmark.circle")
-            }
-            .buttonStyle(AppButtonStyle(variant: .secondary))
-            .disabled(model.isLoading || model.isSavingCompletion || model.lesson?.sentences.isEmpty != false ||
-                      (model.completed && model.completionErrorMessage == nil))
-            .accessibilityIdentifier("lesson.markCompleted")
-            if let message = model.completionErrorMessage {
+    @ViewBuilder
+    private var completionError: some View {
+        // 正常状态不构建额外容器；保存失败时保留原来的错误说明和刷新课文入口。
+        if let message = model.completionErrorMessage {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                 Text(message).foregroundStyle(Tokens.Colors.textSecondary)
                     .accessibilityIdentifier("lesson.completionError")
                 Button("刷新课文") { Task { await model.retry() } }
@@ -215,13 +199,14 @@ private struct LessonReaderContent: View {
         }
     }
 
-    private func openSentenceDictation(lesson: LessonDetail, index: Int) {
+    private func openDictation(lesson: LessonDetail, index: Int? = nil) {
         // 同一版本复用模型；若有待确认提交，selectSentence 会遵守 canSelect，
         // 先回到那道待重试的题目，不为另一句生成新的提交编号。
         if sentenceDictation?.lesson.version != lesson.version {
             sentenceDictation = DictationModel(lesson: lesson, service: service.dictationService)
         }
-        sentenceDictation?.selectSentence(index)
+        // 头部入口不重新选题，保留原有答案草稿和结果；句级入口才明确切到指定索引。
+        if let index = index { sentenceDictation?.selectSentence(index) }
         model.suspend()
         showsSentenceDictation = true
     }
