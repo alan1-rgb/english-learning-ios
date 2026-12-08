@@ -11,10 +11,11 @@ final class LessonAudioPlayer: ObservableObject {
     @Published private(set) var positionMs = 0
     @Published private(set) var durationMs = 0
     @Published private(set) var errorMessage: String?
-    // 倍速和整篇循环是当前播放器实例的偏好；暂停、定位与重试文件时继续保留。
-    // 默认值仍是原来的正常速度、播放一次，因此听写复用此类时不会自动循环。
+    // 倍速和三态循环是当前播放器实例的偏好；暂停、定位与重试文件时继续保留。
+    // 听写使用独立实例，默认不循环；句子范围仅由课文模型显式提供。
     @Published private(set) var rate: Float = 1
-    @Published private(set) var isLooping = false
+    @Published private(set) var loopMode: LessonLoopMode = .off
+    private(set) var sentenceLoopRange: LessonAudioRange?
     static let supportedRates: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
     var onPositionChange: ((Int) -> Void)?
     // 开播意图优先通知页面取消 TTS，保证两条声音通道不会同时发声。
@@ -29,6 +30,9 @@ final class LessonAudioPlayer: ObservableObject {
     private var seekGeneration = UUID()
     private var isSeeking = false
     private var playAfterSeek = false
+    // isPlaying 只描述眼前是否在播放；定位尚未完成时，也可能已经收到了用户的开播请求。
+    // 切循环模式应保留这份意图，不能把等待定位误认为用户主动暂停。
+    var wantsPlayback: Bool { playAfterSeek }
     private var preparationGeneration = UUID()
     private var requestedPositionMs = 0
     // 听写只播放一句。把结束点交给 AVPlayerItem，避免等待 250ms 进度回调时多播下一句。
@@ -40,19 +44,23 @@ final class LessonAudioPlayer: ObservableObject {
         // 每四分之一秒更新一次高亮即可；保存另有节流，不会每个播放 tick 都请求服务器。
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 4), queue: .main
-        ) { [weak self] time in
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isReady, !self.isSeeking,
                       self.isPlaying || self.player.timeControlStatus != .paused else { return }
                 // 暂停已同步采样当前位置，停止后迟到的 tick 不应覆盖手动选择的阅读句子。
-                self.updatePosition(time)
+                // Task 可能排在一次 seek 完成之后执行，现场采样才能避开旧 tick 携带的过期时间。
+                self.updatePosition(self.player.currentTime())
                 self.isPlaying = self.player.timeControlStatus != .paused
             }
         }
     }
 
     func prepare(fileURL: URL, positionMs: Int, playWhenReady: Bool = false, endMs: Int? = nil) async throws {
+        // prepare 内部会 reset 清理旧媒体，但下载期间刚选择的循环句必须交给新文件。
+        let pendingRange = sentenceLoopRange
         reset()
+        sentenceLoopRange = pendingRange
         // 下载期间用户可能已经点选单句；安装新媒体时恢复这次播放的句末，避免 reset 丢掉边界。
         playbackEndMs = endMs
         let generation = preparationGeneration
@@ -90,17 +98,26 @@ final class LessonAudioPlayer: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, self.player.currentItem === item else { return }
-                // 先记住结束前是否仍有播放意图，再保存结尾位置；后台暂停后的迟到通知不能重播。
-                // 听写设置过单句终点时始终停止，不让整篇循环越过听写题目的边界。
-                let shouldRepeat = self.isLooping && self.playbackEndMs == nil
-                    && self.playAfterSeek && !self.isSeeking
-                if shouldRepeat {
-                    // 自动循环保留音频会话，避免每轮都通知其他音乐 App 恢复再立刻打断。
-                    self.updatePosition(self.player.currentTime())
-                    self.seek(to: 0, play: true)
+                // 定位期间的旧结束通知直接忽略；暂停/后台会清除播放意图，不得再次开播。
+                guard !self.isSeeking, self.playAfterSeek else { return }
+                let time = self.player.currentTime()
+                guard time.seconds.isFinite, time.seconds >= 0,
+                      time.seconds < Double(Int.max / 1_000) else { return }
+                // 系统时间使用分数表示，四舍五入到毫秒避免 99.999ms 被截成 99ms 而漏掉句末。
+                let endedAt = Int((time.seconds * 1_000).rounded())
+                let target = self.loopMode.repeatTarget(
+                    at: endedAt, durationMs: self.durationMs,
+                    sentenceRange: self.sentenceLoopRange, playbackEndMs: self.playbackEndMs
+                )
+                // 模式切换或切句后，迟到通知可能属于上一段；未到新终点时不暂停新播放。
+                let end = self.effectiveEndMs ?? self.durationMs
+                guard endedAt >= end else { return }
+                self.updatePosition(time)
+                if let target = target {
+                    // 自动循环保留音频会话，也沿用句末边界，防止第一轮后漏播到下一句。
+                    self.seek(to: target, play: true, endMs: self.playbackEndMs)
                 } else {
                     self.pause()
-                    self.updatePosition(self.player.currentTime())
                 }
             }
         }
@@ -123,7 +140,18 @@ final class LessonAudioPlayer: ObservableObject {
         if isPlaying, !isSeeking { player.rate = value }
     }
 
-    func toggleLooping() { isLooping.toggle() }
+    func cycleLoopMode() { loopMode = loopMode.next }
+
+    /// 选句与循环偏好分开保存；无时间轴传 nil，清除旧句，不能继续循环之前的内容。
+    /// 调用方随后 seek 安装新边界；暂停状态下设置范围本身不会发声。
+    func setLoopSentence(_ sentence: LessonSentence?) {
+        sentenceLoopRange = sentence.flatMap { LessonAudioRange(sentence: $0) }
+    }
+
+    private var effectiveEndMs: Int? {
+        if loopMode == .sentence { return sentenceLoopRange?.clamped(to: durationMs)?.endMs }
+        return playbackEndMs.map { min(max(0, $0), durationMs) }
+    }
 
     func togglePlayback() {
         guard isReady, !isSeeking else { return }
@@ -138,9 +166,11 @@ final class LessonAudioPlayer: ObservableObject {
 
     func pause() {
         // 允许定位完成，但清除自动播放意图；系统暂时失活时不会丢失尚未恢复的位置。
+        // 已经暂停后，用户可能手动选了无时间轴的句子；再次 pause 不能用旧音频位置覆盖它。
+        let shouldSample = playAfterSeek || isPlaying || player.timeControlStatus != .paused
         playAfterSeek = false
         player.pause()
-        if isReady, !isSeeking { updatePosition(player.currentTime()) }
+        if shouldSample, isReady, !isSeeking { updatePosition(player.currentTime()) }
         isPlaying = false
         releaseAudioSession()
     }
@@ -152,10 +182,16 @@ final class LessonAudioPlayer: ObservableObject {
         requestedPositionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
         playAfterSeek = play
         guard isReady || preparing || isSeeking else { return }
-        let target = min(requestedPositionMs, durationMs)
-        // AVFoundation 在这个时间停止解码播放；字幕终点超出文件长度时以文件结尾为准。
-        player.currentItem?.forwardPlaybackEndTime = playbackEndMs.map {
-            CMTime(value: Int64(min(max(target, $0), durationMs)), timescale: 1_000)
+        var target = min(requestedPositionMs, durationMs)
+        let range = sentenceLoopRange?.clamped(to: durationMs)
+        if loopMode == .sentence, let range = range,
+           target < range.startMs || target >= range.endMs {
+            // 在句末恢复播放时回到本句开头；单句循环不能从相邻句的起点开始播放。
+            target = range.startMs
+        }
+        // 使用媒体自身的终点停止解码，不依赖 250ms 的 UI tick，倍速下也不多播下一句。
+        player.currentItem?.forwardPlaybackEndTime = effectiveEndMs.map {
+            CMTime(value: Int64(max(target, $0)), timescale: 1_000)
         } ?? .invalid
         seekGeneration = UUID()
         let generation = seekGeneration
@@ -197,11 +233,18 @@ final class LessonAudioPlayer: ObservableObject {
         isReady = false
         errorMessage = nil
         playbackEndMs = nil
+        sentenceLoopRange = nil
         positionMs = 0
         durationMs = 0
     }
 
     private func play() {
+        // 无可靠时间轴时单句模式降级为暂停，不能暗中按整篇播放，更不能反复定位到 0。
+        guard loopMode != .sentence || sentenceLoopRange?.clamped(to: durationMs) != nil else {
+            playAfterSeek = false
+            isPlaying = false
+            return
+        }
         onWillPlay?()
         do {
             // 使用系统播放会话，即使静音开关开启也能听课；本阶段不声明后台播放能力。

@@ -34,7 +34,9 @@ final class LessonAudioPlayerTests: XCTestCase {
             playIntents += 1
             if playIntents == 3 { repeated.fulfill() }
         }
-        audio.toggleLooping()
+        // 三态顺序为不循环 → 单句 → 整篇，此处验证原有的整篇循环行为。
+        audio.cycleLoopMode()
+        audio.cycleLoopMode()
         audio.togglePlayback()
         await fulfillment(of: [repeated], timeout: 5)
         XCTAssertEqual(audio.rate, 1.5, "循环后仍保留选择的倍速")
@@ -55,11 +57,61 @@ final class LessonAudioPlayerTests: XCTestCase {
         let observation = audio.$isPlaying.drop(while: { !$0 }).filter { !$0 }.prefix(1)
             .sink { _ in stopped.fulfill() }
         defer { observation.cancel() }
-        audio.toggleLooping()
+        // 三态顺序为不循环 → 单句 → 整篇，此处验证原有的整篇循环行为。
+        audio.cycleLoopMode()
+        audio.cycleLoopMode()
         audio.seek(to: 0, play: true, endMs: 100)
         await fulfillment(of: [stopped], timeout: 5)
         XCTAssertFalse(audio.isPlaying)
         XCTAssertLessThan(audio.positionMs, audio.durationMs, "听写必须在句尾停止，不能播完整段或循环")
+    }
+
+    func testSentenceLoopRewindsToNonzeroStartAndPauseCancelsIt() async throws {
+        let audio = LessonAudioPlayer()
+        defer { audio.reset() }
+        try await prepareSilentAudio(audio)
+        audio.cycleLoopMode()
+        audio.setLoopSentence(LessonSentence(text: "One", translation: "一", startMs: 100, endMs: 300))
+        audio.setRate(2)
+        let repeated = expectation(description: "实际 AVPlayer 到句末后回到非零句首")
+        var sawEnd = false
+        var rewinds = 0
+        audio.onPositionChange = { position in
+            // 必须在句末附近回跳；若错误地播到 500ms 文件末尾，再回到句首也不能算通过。
+            XCTAssertLessThanOrEqual(position, 301)
+            if position >= 299 { sawEnd = true }
+            if sawEnd, position >= 99, position <= 101 {
+                sawEnd = false
+                rewinds += 1
+                if rewinds == 2 { repeated.fulfill() }
+            }
+        }
+        audio.seek(to: 100, play: true, endMs: 300)
+        await fulfillment(of: [repeated], timeout: 5)
+        XCTAssertEqual(audio.rate, 2)
+        audio.pause()
+        let unexpectedRestart = expectation(description: "单句循环主动暂停后不得重新开播")
+        unexpectedRestart.isInverted = true
+        audio.onWillPlay = { unexpectedRestart.fulfill() }
+        await fulfillment(of: [unexpectedRestart], timeout: 0.6)
+        XCTAssertFalse(audio.isPlaying)
+    }
+
+    func testSentenceLoopWithMissingTimelineNeverStartsWholeAudio() async throws {
+        let audio = LessonAudioPlayer()
+        defer { audio.reset() }
+        try await prepareSilentAudio(audio)
+        audio.cycleLoopMode()
+        audio.setLoopSentence(LessonSentence(text: "Untimed", translation: "无时间轴", startMs: nil, endMs: nil))
+        let unexpectedPlayback = expectation(description: "无时间轴不能退回整篇播放")
+        unexpectedPlayback.isInverted = true
+        let observation = audio.$isPlaying.filter { $0 }.sink { _ in unexpectedPlayback.fulfill() }
+        defer { observation.cancel() }
+        audio.seek(to: 0, play: true)
+        await fulfillment(of: [unexpectedPlayback], timeout: 0.6)
+        XCTAssertEqual(audio.loopMode, .sentence, "保留用户偏好，选择有效句后可以继续")
+        XCTAssertNil(audio.sentenceLoopRange)
+        XCTAssertFalse(audio.isPlaying)
     }
 
     private func prepareSilentAudio(_ audio: LessonAudioPlayer) async throws {
@@ -91,15 +143,18 @@ final class LessonAudioPlayerTests: XCTestCase {
         // reset 同样用于 prepare 和重试：偏好应留在当前页面，不能污染听写的新播放器。
         let lessonAudio = LessonAudioPlayer()
         lessonAudio.setRate(0.75)
-        lessonAudio.toggleLooping()
+        lessonAudio.cycleLoopMode()
         lessonAudio.reset()
         XCTAssertEqual(lessonAudio.rate, 0.75)
-        XCTAssertTrue(lessonAudio.isLooping)
+        XCTAssertEqual(lessonAudio.loopMode, .sentence)
+        XCTAssertNil(lessonAudio.sentenceLoopRange, "reset 保留模式但不能保留旧媒体的句子区间")
         XCTAssertFalse(lessonAudio.isPlaying)
         let dictationAudio = LessonAudioPlayer()
         XCTAssertEqual(dictationAudio.rate, 1)
-        XCTAssertFalse(dictationAudio.isLooping)
-        lessonAudio.toggleLooping()
-        XCTAssertFalse(lessonAudio.isLooping)
+        XCTAssertEqual(dictationAudio.loopMode, .off)
+        lessonAudio.cycleLoopMode()
+        XCTAssertEqual(lessonAudio.loopMode, .lesson)
+        lessonAudio.cycleLoopMode()
+        XCTAssertEqual(lessonAudio.loopMode, .off)
     }
 }
