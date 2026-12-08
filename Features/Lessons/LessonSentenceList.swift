@@ -7,6 +7,8 @@ struct LessonSentenceList: View {
     @ObservedObject var model: LessonModel
     @ObservedObject var preferences: TTSReadingPreferences
     let lesson: LessonDetail
+    // 听写模型由 LessonView 持有（返回正文保留待确认提交），这里只回调句索引。
+    let openDictation: (Int) -> Void
     @State private var expandedIndex: Int?
 
     var body: some View {
@@ -94,6 +96,21 @@ struct LessonSentenceList: View {
                 onWillOpen: { model.suspend() }, onWillRead: { model.suspend() }
             )
             .accessibilityIdentifier("lesson.examples.open.\(index)")
+            Button {
+                model.selectSentence(index, lookAhead: preferences.lookAhead)
+            } label: {
+                Label("听原句", systemImage: "speaker.wave.2")
+                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            }
+            .accessibilityLabel("听第 \(index + 1) 句原句")
+            .accessibilityIdentifier("lesson.listen.\(index)")
+            Button { openDictation(index) } label: {
+                Label("听写", systemImage: "headphones")
+                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            }
+            .disabled(index >= 200 || !(1...100).contains(lesson.version))
+            .accessibilityLabel("听写第 \(index + 1) 句")
+            .accessibilityIdentifier("lesson.dictation.open.\(index)")
             Button { model.openSpeaking(index) } label: {
                 Label("跟读", systemImage: "mic")
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
