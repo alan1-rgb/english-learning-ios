@@ -3,8 +3,6 @@ import SwiftUI
 /// 上一词以只读详情展示，不回退队列索引，避免回看时意外重复提交或改变当前卡的首次成绩。
 struct StudyPreviousCardView: View {
     let card: StudyCompletedCard
-    // 回看沿用调用页的沉浸状态；不创建答案文字，辅助功能也不能绕过隐藏。
-    var hidesAnswer = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -15,11 +13,8 @@ struct StudyPreviousCardView: View {
                         .foregroundStyle(Tokens.Colors.textSecondary)
                     Text(card.word.word)
                         .designFont(Tokens.Typography.titleSize, relativeTo: .largeTitle, weight: .bold)
-                    if hidesAnswer {
-                        Text("沉浸自测中，释义已隐藏")
-                    } else {
-                        Text(StudyText.readable(card.word.translation) ?? StudyText.readable(card.word.definition) ?? "暂无释义")
-                    }
+                    // 这里是已经确认保存的历史结果，学习和沉浸都能直接回看释义。
+                    Text(StudyText.readable(card.word.translation) ?? StudyText.readable(card.word.definition) ?? "暂无释义")
                     if let correct = card.result.firstCorrect {
                         Label(correct ? "首次拼写正确" : "首次拼写错误，已按 Again 保存",
                               systemImage: correct ? "checkmark.circle.fill" : "xmark.circle.fill")

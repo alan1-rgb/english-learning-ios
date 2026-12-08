@@ -3,7 +3,9 @@ import Foundation
 /// 列表、历史和流式回合共用本次登录的 Bearer 客户端；发送失败不在网络层自动重试。
 struct ChatService {
     private static let path = "api/v1/ai/conversations"
-    private let client: APIClient
+    // 模块内的口语任务入口需要复用聊天的客户端，才能沿用同一个服务器、登录凭据和会话代次。
+    // 保留为不可重新赋值的 let；创建其他服务时不要另建客户端，否则可能丢失当前登录状态。
+    let client: APIClient
 
     init(client: APIClient) {
         // 固定登录代次；即使旧页面的任务晚到，也不能用下一账号的 token 请求上一账号的数据。

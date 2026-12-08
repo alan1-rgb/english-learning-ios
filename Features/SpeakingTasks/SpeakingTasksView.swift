@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 使用学习页已有的 NavigationStack；此处不创建新的 Tab 或第二层导航栈。
+/// 复用聊天页或聚合入口已有的 NavigationStack；任务和历史服务保持原样，不新增 Tab。
 @MainActor
 struct SpeakingTasksView: View {
     @StateObject private var model: SpeakingTasksModel

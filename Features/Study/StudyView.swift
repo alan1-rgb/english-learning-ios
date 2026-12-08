@@ -1,187 +1,225 @@
 import SwiftUI
 
-/// 今日入口与学习 Tab 观察同一个模型；网络评分在异步任务中进行，界面保持可滚动和可翻面。
+/// 根布局已扣除底栏高度；本页只分配剩余安全区，卡片伸缩，评分和导航始终留在屏内。
 @MainActor
 struct StudyView: View {
     @ObservedObject var model: StudyModel
     @State private var showingPreviousCard = false
+    @State private var showingHelp = false
+    @State private var showingError = false
+    @State private var isSpellingEditing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
-            GeometryReader { geometry in
-                ScrollView {
-                    VStack(spacing: Tokens.Spacing.xl) {
-                        // 从学习内容区进入口语任务，复用当前导航栈；不挤占已有工具栏或新增 Tab。
-                        NavigationLink {
-                            SpeakingTasksView(service: model.speakingTasksService)
-                        } label: {
-                            Label("口语任务", systemImage: "bubble.left.and.bubble.right")
-                                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-                        }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("study.speakingTasks")
-                        // 配对使用学习页现有的导航栈，不增加 Tab，也不清除当前闪卡或待确认的评分。
-                        NavigationLink {
-                            MatchingView(service: model.matchingService)
-                        } label: {
-                            Label("配对练习", systemImage: "square.grid.2x2")
-                                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(Tokens.Colors.primary)
-                        .accessibilityIdentifier("study.matching")
-                        // 统计沿用学习页导航栈，查看概览和预报不会清空卡片或提交尚未确认的评级。
-                        NavigationLink {
-                            StatisticsView(service: model.statisticsService)
-                        } label: {
-                            Label("学习统计", systemImage: "chart.bar.xaxis")
-                                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(Tokens.Colors.primary)
-                        .accessibilityIdentifier("study.statistics")
-                        // 笔记本是学习 Tab 内的新页面；进入它不会清空当前正式学习卡片或增加 Tab。
-                        NavigationLink {
-                            NotebookView(service: model.notebookService)
-                        } label: {
-                            Label("笔记本", systemImage: "book.closed")
-                                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(Tokens.Colors.primary)
-                        .accessibilityIdentifier("study.notebook")
-                        modePicker
-                        scopePicker
-                        progress
-                        if !model.schedulingEnabled {
-                            Text("自动调度尚未开启，当前不能提交评级。")
-                                .foregroundStyle(Tokens.Colors.textSecondary)
-                        }
-                        if let message = model.errorMessage {
-                            errorNotice(message)
-                        }
-                        ZStack {
-                            if let card = model.currentCard {
-                                Group {
-                                    if model.mode == .spelling {
-                                        SpellingCardView(model: model)
-                                    } else {
-                                        // 正式学习使用带手势和朗读的入口；笔记本继续使用不持有 StudyModel 的 FlashcardView。
-                                        StudyFlashcardView(
-                                            card: card, word: model.word, model: model,
-                                            width: max(1, geometry.size.width - Tokens.Spacing.xl * 2),
-                                            isShowingPreviousCard: showingPreviousCard, navigate: navigate
-                                        )
-                                    }
-                                }
-                                .id(card.id)
-                                .transition(cardTransition(width: geometry.size.width))
-                            }
-                        }
-                        // 只有 ID 改变才播放滑卡动画；预览和网络状态更新不触发整卡闪烁。
-                        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.currentCard?.id)
-
-                        if model.currentCard != nil {
-                            // 沉浸自测时保持答案隐藏，也可按自己的回忆程度选择四档评级。
-                            if model.showsRatings { ratings }
-                            if model.isPreparingCard {
-                                Text("正在读取词条与评分间隔…")
-                                    .foregroundStyle(Tokens.Colors.textSecondary)
-                            }
-                        } else if model.isLoading {
-                            ProgressView("正在读取学习队列…")
-                        } else if model.isComplete {
-                            completion
-                        } else if model.hasLoaded {
-                            Button("读取后续队列") { Task { await model.loadMore() } }
-                                .buttonStyle(.borderedProminent)
-                        }
-                        if model.mode == .flashcard {
-                            cardNavigation
-                        } else if model.lastCompletedCard != nil {
-                            // 拼写模式保留只读回看，避免浏览入口绕过首次答案的提交保护。
-                            previousButton
-                        }
-                        if !model.hasPendingReview {
-                            Button("刷新卡片与间隔") { Task { await model.load(scope: model.scope) } }
-                                .disabled(!model.canReload)
+            VStack(spacing: Tokens.Spacing.xs) {
+                // 键盘编辑期间暂收起模式行，为小屏输入和纠错留空间；收键盘即恢复双胶囊。
+                if !isSpellingEditing { modePickers }
+                progress
+                status
+                // GeometryReader 只获取中间剩余空间，不按屏宽推算卡高，也不引入滚动手势。
+                GeometryReader { geometry in
+                    cardContent(size: geometry.size)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+                if model.mode == .flashcard {
+                    if model.currentCard != nil {
+                        StudyRatingButtons(
+                            canRate: model.canRate,
+                            intervalText: { model.preview?.intervalText(for: $0) ?? "读取中…" },
+                            identifierPrefix: "study", compact: true
+                        ) { rating in
+                            Task { await model.rate(rating) }
                         }
                     }
-                    .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-                    .padding(Tokens.Spacing.xl)
-                    .frame(maxWidth: .infinity)
+                    cardNavigation
                 }
             }
+            .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.vertical, Tokens.Spacing.xs)
             .background(Tokens.Colors.background)
+            .overlay(alignment: .topTrailing) {
+                // 自绘小气泡在 iOS 16 的窄屏也不会被系统自动升级为整屏 sheet。
+                if showingHelp { helpBubble.padding(Tokens.Spacing.md) }
+            }
             .navigationTitle("学习")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    // 在学习页内推入语法模块，沿用当前导航栈；返回后仍保留原来的卡片状态。
-                    NavigationLink {
-                        GrammarView(service: model.grammarService)
-                    } label: {
-                        Label("语法", systemImage: "text.book.closed")
-                    }
-                    .accessibilityIdentifier("study.grammar")
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    // 从学习页推入生词本，返回时保留当前卡片与尚未确认的评分。
-                    NavigationLink {
-                        WordbookView(service: model.wordbookService)
-                    } label: {
-                        Label("生词本", systemImage: "books.vertical")
-                    }
-                    .accessibilityIdentifier("study.wordbook")
-                }
-            }
+            .toolbar { toolbar }
             .task(id: model.scope) { await model.loadIfNeeded() }
             .sheet(isPresented: $showingPreviousCard) {
                 if let card = model.lastCompletedCard {
-                    // 沉浸自测也覆盖已完成词的回看，不能从辅助入口泄露释义。
-                    StudyPreviousCardView(card: card, hidesAnswer: model.mode == .flashcard && model.isImmersive)
+                    // 已提交的结果可以直接回看；沉浸模式不再隐藏释义。
+                    StudyPreviousCardView(card: card)
                 }
             }
+            .alert("学习提示", isPresented: $showingError) {
+                Button("知道了", role: .cancel) { }
+            } message: {
+                Text(model.errorMessage ?? "")
+            }
+        }
+    }
+
+    private var modePickers: some View {
+        HStack(spacing: Tokens.Spacing.xs) {
+            // 两组胶囊并排：练习类型与展示方式分开选择，写入仍经过模型的提交锁校验。
+            capsule {
+                ForEach(StudyModel.Mode.allCases, id: \.self) { mode in
+                    segment(mode.rawValue, selected: model.mode == mode) { model.changeMode(mode) }
+                }
+            }
+            .disabled(!model.canChangeMode)
+            .accessibilityIdentifier("study.mode")
+            capsule {
+                segment("学习", selected: !model.isImmersive) { model.setImmersive(false) }
+                segment("沉浸", selected: model.isImmersive) { model.setImmersive(true) }
+            }
+            // 拼写始终先答后揭晓，不允许“沉浸”绕过首次答案保护；闪卡偏好会保留。
+            .disabled(model.mode == .spelling)
+            .accessibilityIdentifier("study.presentation")
+        }
+    }
+
+    private func capsule<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 0, content: content)
+            .padding(3)
+            .background(Tokens.Colors.card, in: Capsule())
+    }
+
+    private func segment(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .fontWeight(selected ? .semibold : .regular)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                .background(selected ? Tokens.Colors.primary : .clear, in: Capsule())
+                .foregroundStyle(selected ? Tokens.Colors.onPrimary : Tokens.Colors.textPrimary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var progress: some View {
+        VStack(spacing: Tokens.Spacing.xxs) {
+            HStack {
+                Text("本轮 \(model.completedCount)/\(model.totalCount)")
+                    .monospacedDigit()
+                    .accessibilityLabel("本轮已完成 \(model.completedCount)，共 \(model.totalCount) 张")
+                Spacer()
+                Menu {
+                    Picker("学习范围", selection: Binding(get: { model.scope }, set: { scope in
+                        Task { await model.load(scope: scope) }
+                    })) {
+                        ForEach(StudyModel.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .disabled(!model.canReload)
+                    Button {
+                        Task { await model.load(scope: model.scope) }
+                    } label: {
+                        Label("刷新卡片与间隔", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(!model.canReload)
+                    if model.lastCompletedCard != nil {
+                        // 拼写的“下一词”必须保存首次成绩；历史回看单独放菜单，避免变成跳题入口。
+                        Button("回看上一词") { showingPreviousCard = true }
+                    }
+                    Divider()
+                    // Wordbook 管理的是词书来源，与 Notebook 生词收藏分开命名，避免两个“生词本”。
+                    NavigationLink { WordbookView(service: model.wordbookService) } label: {
+                        Label("词书管理", systemImage: "books.vertical")
+                    }
+                    .accessibilityIdentifier("study.wordbook")
+                } label: {
+                    Label(model.scope.rawValue, systemImage: "chevron.down")
+                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                }
+                .accessibilityIdentifier("study.scope")
+            }
+            ProgressView(value: Double(model.completedCount), total: Double(max(1, model.totalCount)))
+                .tint(Tokens.Colors.primary)
+        }
+        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+        .accessibilityIdentifier("study.progress")
+    }
+
+    @ViewBuilder private var status: some View {
+        if let message = model.errorMessage {
+            HStack {
+                // 长错误详情按需打开，避免网络错误把评分区挤到底栏下方。
+                Button { showingError = true } label: {
+                    Label(message, systemImage: "exclamationmark.circle").lineLimit(1)
+                }
+                .accessibilityIdentifier("study.error")
+                Spacer(minLength: 0)
+                Button(model.hasPendingReview ? "重试原提交" : "重试") {
+                    Task {
+                        if model.hasPendingReview { await model.retryReview() }
+                        else if model.currentCard != nil { await model.retryCard() }
+                        else { await model.load(scope: model.scope) }
+                    }
+                }
+                .disabled(model.isSubmitting || model.isLoading || model.isPreparingCard)
+            }
+            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+        } else if !model.schedulingEnabled {
+            Text("自动调度未开启，当前仅可浏览。")
+                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+        }
+    }
+
+    @ViewBuilder private func cardContent(size: CGSize) -> some View {
+        if let card = model.currentCard {
+            Group {
+                if model.mode == .spelling {
+                    SpellingCardView(model: model) { isSpellingEditing = $0 }
+                } else {
+                    StudyFlashcardView(
+                        card: card, word: model.word, model: model, width: size.width,
+                        isShowingPreviousCard: showingPreviousCard, navigate: navigate
+                    )
+                }
+            }
+            .id(card.id)
+            .transition(reduceMotion ? .identity : .opacity)
+            .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: card.id)
+        } else if model.isLoading {
+            ProgressView("正在读取学习队列…")
+        } else if model.isComplete {
+            VStack(spacing: Tokens.Spacing.sm) {
+                Image(systemName: "checkmark.circle").font(.largeTitle)
+                Text(model.scope == .due ? "当前没有到期卡片" : "当前队列已完成")
+                Text("休息一下，稍后回来巩固记忆。")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+            }
+            .foregroundStyle(Tokens.Colors.primary)
+            .accessibilityIdentifier("study.complete")
+        } else if model.hasLoaded {
+            Button("读取后续队列") { Task { await model.loadMore() } }
+                .buttonStyle(.borderedProminent)
         }
     }
 
     private var cardNavigation: some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            HStack(spacing: Tokens.Spacing.sm) {
-                previousButton
-                    .disabled(!model.canGoPrevious)
-                Button { navigate(.next) } label: {
-                    Label("下一词", systemImage: "arrow.right")
-                        .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Tokens.Colors.primary)
-                .foregroundStyle(Tokens.Colors.onPrimary)
-                .disabled(!model.canGoNext)
-                .accessibilityHint("浏览下一张待学卡，不提交评分；当前词仍保留在队列")
-                .accessibilityIdentifier("study.next")
+        HStack(spacing: Tokens.Spacing.xs) {
+            Button { navigate(.previous) } label: {
+                Label("上一词", systemImage: "arrow.left")
+                    .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
             }
-            if model.currentCard != nil {
-                Text("待学卡 \(model.currentIndex + 1) / \(model.cards.count) · 左右滑动或点按钮浏览，不计分")
-                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+            .disabled(!model.canGoPrevious)
+            .accessibilityIdentifier("study.previous")
+            Button { navigate(.next) } label: {
+                Label("下一词", systemImage: "arrow.right")
+                    .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
             }
+            .disabled(!model.canGoNext)
+            .accessibilityIdentifier("study.next")
         }
-    }
-
-    private var previousButton: some View {
-        Button {
-            if model.mode == .spelling { showingPreviousCard = true }
-            else { navigate(.previous) }
-        } label: {
-            Label("上一词", systemImage: "arrow.left")
-                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-        }
-        .buttonStyle(.bordered)
-        .tint(Tokens.Colors.primary)
-        .accessibilityHint(model.mode == .flashcard && model.currentIndex > 0
-                           ? "返回前一张待学卡，不提交评分" : "回看上一词已保存的结果，不会重复计分")
-        .accessibilityIdentifier("study.previous")
+        .buttonStyle(.plain)
+        .foregroundStyle(Tokens.Colors.primary)
+        .accessibilityHint("浏览待学卡，不提交评分；队列开头可回看最近已完成的词")
     }
 
     private func navigate(_ direction: StudySwipeDirection) {
@@ -193,118 +231,46 @@ struct StudyView: View {
         }
     }
 
-    private var modePicker: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            // Binding 的写入经模型校验；不能让分段控件绕过首次答案及待确认提交的保护。
-            Picker("练习模式", selection: Binding(get: { model.mode }, set: model.changeMode)) {
-                ForEach(StudyModel.Mode.allCases, id: \.self) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarLeading) {
+            NavigationLink { GrammarView(service: model.grammarService) } label: {
+                Image(systemName: "text.book.closed").frame(minWidth: 44, minHeight: 44)
             }
-            .pickerStyle(.segmented)
-            .disabled(!model.canChangeMode)
-            .accessibilityIdentifier("study.mode")
-            Text(model.mode == .spelling
-                 ? "根据释义输入单词。首次错误记 Again；正确后选择回忆难度。"
-                 : (model.isImmersive ? "释义已隐藏，请回忆词义后直接选择记忆程度。"
-                    : "点朗读按钮听发音，点内容区翻面，再如实选择记忆程度。"))
-                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textSecondary)
+            .accessibilityLabel("语法")
+            .accessibilityIdentifier("study.grammar")
+        }
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            NavigationLink { MatchingView(service: model.matchingService) } label: {
+                Image(systemName: "square.grid.2x2").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("配对练习")
+            .accessibilityIdentifier("study.matching")
+            NavigationLink { NotebookView(service: model.notebookService) } label: {
+                Image(systemName: "bookmark").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("生词本")
+            .accessibilityIdentifier("study.notebook")
+            Button { showingHelp.toggle() } label: {
+                Image(systemName: "questionmark.circle").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel(showingHelp ? "关闭操作说明" : "操作说明")
+            .accessibilityIdentifier("study.help")
         }
     }
 
-    private var scopePicker: some View {
-        HStack(spacing: Tokens.Spacing.sm) {
-            ForEach(StudyModel.Scope.allCases, id: \.self) { scope in
-                Button {
-                    Task { await model.load(scope: scope) }
-                } label: {
-                    Text(scope.rawValue)
-                        .padding(Tokens.Spacing.sm)
-                        .frame(maxWidth: .infinity)
-                        .foregroundStyle(scope == model.scope ? Tokens.Colors.onPrimary : Tokens.Colors.primary)
-                        .background(scope == model.scope ? Tokens.Colors.primary : Tokens.Colors.card,
-                                    in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-                }
-                .disabled(!model.canReload)
-                .accessibilityAddTraits(scope == model.scope ? .isSelected : [])
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var progress: some View {
+    private var helpBubble: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            HStack {
-                Text("本轮进度")
-                Spacer()
-                Text("\(model.completedCount) / \(model.totalCount)")
-                    .monospacedDigit()
-            }
-            ProgressView(value: Double(model.completedCount), total: Double(max(1, model.totalCount)))
-                .accessibilityLabel("本轮学习进度")
-                .accessibilityValue("已完成 \(model.completedCount)，共 \(model.totalCount) 张")
+            Text("左右滑卡切词，点卡翻面。浏览不计分。")
+            Text("学习：先回忆再翻面。沉浸：直接看释义，进卡自动播放。")
+            Text("点音标播放或停止。拼写先检查答案，再保存成绩。")
+            Button("知道了") { showingHelp = false }
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
         }
-        .accessibilityIdentifier("study.progress")
-    }
-
-    private var ratings: some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            // 共享纯展示按钮；这里仍调用正式学习模型，笔记本则传入自己的本地推进闭包。
-            StudyRatingButtons(
-                canRate: model.canRate,
-                intervalText: { model.preview?.intervalText(for: $0) ?? "正在读取…" },
-                identifierPrefix: "study"
-            ) { rating in
-                Task { await model.rate(rating) }
-            }
-            if model.isSubmitting {
-                Text("正在保存评级…")
-                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textSecondary)
-            }
-        }
-    }
-
-    private func errorNotice(_ message: String) -> some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            Text(message).accessibilityIdentifier("study.error")
-            if model.hasPendingReview {
-                Button("重试原提交") { Task { await model.retryReview() } }
-                    .disabled(model.isSubmitting)
-            } else if model.currentCard != nil && model.preview == nil {
-                Button("重新读取词条与间隔") { Task { await model.retryCard() } }
-                    .disabled(!model.canReload)
-            }
-        }
+        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
         .padding(Tokens.Spacing.md)
-        .frame(maxWidth: .infinity)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-    }
-
-    private var completion: some View {
-        VStack(spacing: Tokens.Spacing.lg) {
-            Image(systemName: "checkmark.circle")
-                .font(.system(size: 48))
-                .foregroundStyle(Tokens.Colors.primary)
-            Text(model.scope == .due ? "当前没有到期卡片" : "当前队列已完成")
-                .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .semibold)
-            Text("休息一下，稍后回来巩固记忆。新词也可以从词书中开始。")
-                .foregroundStyle(Tokens.Colors.textSecondary)
-        }
-        .multilineTextAlignment(.center)
-        .padding(.vertical, Tokens.Spacing.xxl)
-        .accessibilityIdentifier("study.complete")
-    }
-
-    private func cardTransition(width: CGFloat) -> AnyTransition {
-        guard !reduceMotion else { return .identity }
-        let identity = StudyCardSlide(x: 0, y: 0, angle: 0)
-        let direction: CGFloat = model.navigationDirection == .next ? 1 : -1
-        // 转场方向与浏览方向一致；沿用令牌时长，水平平移是本次交互适配，不宣称为 Figma 实测。
-        return .asymmetric(
-            insertion: .modifier(active: StudyCardSlide(x: width * direction, y: 0, angle: 0), identity: identity),
-            removal: .modifier(active: StudyCardSlide(x: -width * direction, y: 0, angle: 0), identity: identity)
-        )
+        .frame(maxWidth: 280, alignment: .leading)
+        .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
+        .shadow(radius: 4)
+        .accessibilityIdentifier("study.help.bubble")
     }
 }

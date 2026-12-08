@@ -58,12 +58,10 @@ final class StudyModel: ObservableObject {
     let wordbookService: WordbookService
     // 语法与闪卡共享同一登录客户端，但答题状态由语法页面独立管理，不改变闪卡队列。
     let grammarService: GrammarService
-    // 口语任务沿用学习页的登录客户端，页面自己管理自评与历史，不影响闪卡进度。
-    let speakingTasksService: SpeakingTasksService
     // 配对只读取题目，不复用闪卡的评分流程；依赖从这里传入，不必改动根 Tab 或新建全局客户端。
     let matchingService: MatchingService
-    // 统计只读当前账号数据，复用学习客户端；不改根 Tab，也不重新创建全局网络依赖。
-    let statisticsService: StatisticsService
+    // 学习聚合页仍复用这个依赖；学习 Tab 的快捷入口已迁往聊天页，不影响既有聚合路由。
+    let speakingTasksService: SpeakingTasksService
     // 笔记本仅复用登录客户端；筛选、词条操作与自由练习均由独立模型管理。
     let notebookService: NotebookService
     private let sessionContext: SessionContext
@@ -76,9 +74,8 @@ final class StudyModel: ObservableObject {
         dictionaryService = DictionaryService(client: service.client)
         wordbookService = WordbookService(client: service.client)
         grammarService = GrammarService(client: service.client)
-        speakingTasksService = SpeakingTasksService(client: service.client)
         matchingService = MatchingService(client: service.client)
-        statisticsService = StatisticsService(client: service.client)
+        speakingTasksService = SpeakingTasksService(client: service.client)
         notebookService = NotebookService(client: service.client)
         self.sessionContext = sessionContext
         sessionIdentifier = sessionContext.identifier
@@ -89,15 +86,18 @@ final class StudyModel: ObservableObject {
     var canNavigate: Bool { mode == .flashcard && canReload && isCurrentSession }
     var canGoPrevious: Bool { canNavigate && (currentIndex > 0 || lastCompletedCard != nil) }
     var canGoNext: Bool { canNavigate && currentIndex + 1 < cards.count }
-    var showsRatings: Bool { mode == .flashcard && (isFlipped || isImmersive) }
+    // 评分始终占据固定位置，学习模式翻面前只禁用按钮，避免翻面时卡片突然缩短。
+    var showsRatings: Bool { mode == .flashcard }
+    // 沉浸与 Web 一致，直接显示答案；拼写题面不能因保留了沉浸偏好而提前泄露英文。
+    var showsAnswer: Bool { mode == .flashcard && (isFlipped || isImmersive) }
     var isComplete: Bool { hasLoaded && cards.isEmpty && !isLoading && !needsMoreQueue }
     /// 队列、详情和预览全部齐备才允许评分；三个网络阶段共用互斥条件，挡住连点与交错提交。
     private var isReady: Bool {
         isCurrentSession && currentCard != nil && word != nil && preview != nil && schedulingEnabled
             && !isSubmitting && !isLoading && !isPreparingCard && !isCheckingSpelling && pending == nil
     }
-    // 沉浸自测允许直接自评；普通模式仍须翻面后才能提交四档评级。
-    var canRate: Bool { showsRatings && isReady }
+    // 沉浸直接看词义后自评；学习模式先回忆、翻面，再允许提交四档评级。
+    var canRate: Bool { showsAnswer && isReady }
     var canReload: Bool {
         !isLoading && !isSubmitting && !isPreparingCard && !isCheckingSpelling
             && pending == nil && firstAnswer == nil
@@ -220,7 +220,7 @@ final class StudyModel: ObservableObject {
     func setImmersive(_ enabled: Bool) {
         guard mode == .flashcard else { return }
         isImmersive = enabled
-        // 开关两方向都回到单词面，退出自测也不会立即把答案亮出来。
+        // 离开沉浸后回到学习正面，让用户重新回忆；沉浸是否显示答案由 showsAnswer 决定。
         isFlipped = false
     }
 
