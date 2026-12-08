@@ -2,6 +2,26 @@ import Combine
 import CryptoKit
 import Foundation
 
+/// 四档课文显示方式使用稳定的存储值；界面文案变化不会导致已保存的选择失效。
+/// hidden 沿用 Web 的纯听力语义：英文、译文都先隐藏，选中或播放后才揭示该句。
+enum LessonReadingLanguage: String, CaseIterable, Identifiable {
+    case bilingual
+    case english
+    case translation
+    case hidden
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bilingual: return "双语"
+        case .english: return "仅英文"
+        case .translation: return "仅译文"
+        case .hidden: return "隐藏译文"
+        }
+    }
+}
+
 /// 偏好跟随成功登录的账号，不能跟随每次都会变化的会话 UUID 或随机 Bearer token。
 /// 现有 token-login 没有账号 ID，因此使用 API origin + 登录用户名作为本地账号命名空间。
 @MainActor
@@ -9,16 +29,21 @@ final class TTSReadingPreferences: ObservableObject {
     @Published var lookAhead = false { didSet { persist() } }
     // 查词页与设置页观察同一个账号偏好；默认美音，切换账号时与朗读开关一起恢复。
     @Published var pronunciationAccent: DictionaryAccent = .us { didSet { persist() } }
+    // 课文页直接观察这一份账号偏好，不在 SettingsModel 或页面内再保存第二份语言选择。
+    @Published var lessonLanguage: LessonReadingLanguage = .bilingual { didSet { persist() } }
     private struct Preference: Codable {
         let lookAhead: Bool
         // 使用可选字符串兼容旧版只有 lookAhead 的 JSON；未知口音回退默认值，不丢失原开关。
         let pronunciationAccent: String?
+        // 可选字段兼容旧 JSON；未知档位单独回退双语，不影响朗读前瞻和口音。
+        let lessonLanguage: String?
     }
 
     private func persist() {
         guard !restoring, let accountKey = accountKey else { return }
         // 用 Codable 读写真正的 Bool，损坏数据或字符串 "false" 不会被转换为 true。
-        let value = Preference(lookAhead: lookAhead, pronunciationAccent: pronunciationAccent.rawValue)
+        let value = Preference(lookAhead: lookAhead, pronunciationAccent: pronunciationAccent.rawValue,
+                               lessonLanguage: lessonLanguage.rawValue)
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: accountKey) }
     }
     private struct Identity: Codable { let tokenDigest: String; let accountKey: String }
@@ -67,6 +92,7 @@ final class TTSReadingPreferences: ObservableObject {
             .flatMap { try? JSONDecoder().decode(Preference.self, from: $0) }
         lookAhead = value?.lookAhead ?? false
         pronunciationAccent = value?.pronunciationAccent.flatMap(DictionaryAccent.init(rawValue:)) ?? .us
+        lessonLanguage = value?.lessonLanguage.flatMap(LessonReadingLanguage.init(rawValue:)) ?? .bilingual
     }
 
     private static func digest(_ value: String) -> String {

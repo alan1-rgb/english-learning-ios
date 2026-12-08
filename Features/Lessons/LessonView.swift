@@ -73,33 +73,8 @@ struct LessonView: View {
                         }
                         // 能力只在整页查询一次；不可用原因集中显示，每句的入口仍可见但置灰。
                         ExamplesCapabilityView(model: model.examples)
-                        ForEach(Array(lesson.sentences.enumerated()), id: \.offset) { index, sentence in
-                            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                                sentenceRow(sentence, index: index)
-                                // 使用服务端正文的版本和原始零基索引，不根据显示行号加一。
-                                ExamplesEntryView(
-                                    model: model.examples,
-                                    target: .sentence(lessonId: lesson.id, contentVersion: lesson.version, sentenceIndex: index),
-                                    onWillOpen: { model.suspend() }, onWillRead: { model.suspend() }
-                                )
-                                .accessibilityIdentifier("lesson.examples.open.\(index)")
-                                // 跟读按钮独立于正文播放按钮，避免嵌套 Button 导致录音时误播原音。
-                                Button {
-                                    model.openSpeaking(index)
-                                } label: {
-                                    Label("跟读", systemImage: "mic")
-                                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                                }
-                                .disabled(model.speaking.capabilities?.transcriptionAvailable != true)
-                                .accessibilityLabel("跟读第 \(index + 1) 句")
-                                .accessibilityIdentifier("lesson.speaking.open.\(index)")
-                                if let target = model.speaking.target,
-                                   target.sentenceIndex == index, target.contentVersion == lesson.version {
-                                    LessonSpeakingView(model: model.speaking, target: target)
-                                }
-                            }
-                            .id(index)
-                        }
+                        // 紧凑列表单独观察阅读偏好；句子仍使用原始零基索引，供播放和滚动定位复用。
+                        LessonSentenceList(model: model, preferences: session.readingPreferences, lesson: lesson)
                     }
                     if model.isLoading { ProgressView("正在读取课文…") }
                     if let message = model.errorMessage {
@@ -122,43 +97,6 @@ struct LessonView: View {
             }
             .onChange(of: model.isActive) { active in
                 if active { proxy.scrollTo(model.currentSentenceIndex, anchor: .center) }
-            }
-        }
-    }
-
-    private func sentenceRow(_ sentence: LessonSentence, index: Int) -> some View {
-        Button { model.selectSentence(index, lookAhead: session.readingPreferences.lookAhead) } label: {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                Text(sentence.text)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
-                if !sentence.translation.isEmpty {
-                    Text(sentence.translation)
-                        .foregroundStyle(Tokens.Colors.textSecondary)
-                }
-            }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Tokens.Spacing.md)
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-            .overlay {
-                RoundedRectangle(cornerRadius: Tokens.Radius.card)
-                    .stroke(model.highlightedSentenceIndex == index ? Tokens.Colors.primary : .clear, lineWidth: 2)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(model.highlightedSentenceIndex == index ? .isSelected : [])
-        .accessibilityHint(model.media != nil && sentence.hasTiming ? "跳转到此句播放" :
-            (model.media == nil && model.reading.configured && !model.isLoadingAudio && model.audioErrorMessage == nil ? "朗读此句并记录阅读位置" : "记录阅读位置"))
-        // 不禁用正文的阅读定位；真正的朗读入口在下方独立呈现并按 configured 禁用。
-        .contextMenu {
-            if model.media == nil {
-                Button {
-                    model.readSentence(index, lookAhead: session.readingPreferences.lookAhead)
-                } label: {
-                    Label("朗读此句", systemImage: "speaker.wave.2")
-                }
-                .disabled(!model.reading.configured || model.isLoadingAudio || model.audioErrorMessage != nil)
             }
         }
     }

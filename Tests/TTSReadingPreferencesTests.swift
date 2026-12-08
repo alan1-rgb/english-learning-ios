@@ -235,6 +235,84 @@ final class TTSReadingPreferencesTests: XCTestCase {
         XCTAssertEqual(other.pronunciationAccent, .us)
     }
 
+    func testEveryLessonLanguagePersistsAlongsideExistingPreferences() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://lessons.example.invalid"
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        XCTAssertEqual(preferences.lessonLanguage, .bilingual)
+        preferences.activate(username: "alice", token: "token")
+        preferences.lookAhead = true
+        preferences.pronunciationAccent = .uk
+        // 四档逐一写入并重建对象，防止某一枚举值没有编码或恢复后覆盖已有字段。
+        for language in LessonReadingLanguage.allCases {
+            preferences.lessonLanguage = language
+            let restarted = TTSReadingPreferences(defaults: defaults, origin: origin)
+            restarted.restore(token: "token")
+            XCTAssertEqual(restarted.lessonLanguage, language)
+            XCTAssertTrue(restarted.lookAhead)
+            XCTAssertEqual(restarted.pronunciationAccent, .uk)
+            restarted.lookAhead = false
+            restarted.pronunciationAccent = .us
+            let changed = TTSReadingPreferences(defaults: defaults, origin: origin)
+            changed.restore(token: "token")
+            XCTAssertEqual(changed.lessonLanguage, language, "修改旧偏好不能丢失课文语言")
+        }
+    }
+
+    func testLessonLanguageIsolatesAccountsOriginsAndUnboundTokens() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://lessons.example.invalid"
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        preferences.activate(username: "alice", token: "alice-token")
+        preferences.lessonLanguage = .hidden
+        preferences.activate(username: "bob", token: "bob-token")
+        XCTAssertEqual(preferences.lessonLanguage, .bilingual)
+        preferences.lessonLanguage = .translation
+        preferences.activate(username: "alice", token: "new-token")
+        XCTAssertEqual(preferences.lessonLanguage, .hidden)
+        preferences.reset()
+        XCTAssertEqual(preferences.lessonLanguage, .bilingual)
+        preferences.activate(username: "bob", token: "bob-token")
+        XCTAssertEqual(preferences.lessonLanguage, .translation)
+        preferences.restore(token: "mismatch")
+        XCTAssertEqual(preferences.lessonLanguage, .bilingual)
+        // 未绑定身份时的写入不能污染先前的账号记录。
+        preferences.lessonLanguage = .english
+        preferences.activate(username: "alice", token: "third-token")
+        XCTAssertEqual(preferences.lessonLanguage, .hidden)
+        let other = TTSReadingPreferences(defaults: defaults, origin: "https://other.example.invalid")
+        other.activate(username: "alice", token: "third-token")
+        XCTAssertEqual(other.lessonLanguage, .bilingual)
+    }
+
+    func testOldAndUnknownLessonLanguagePreserveLookAheadAndAccent() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://lessons.example.invalid"
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        preferences.activate(username: "alice", token: "token")
+        preferences.lessonLanguage = .hidden
+        let key = try storedKey(prefix: "english-learning:reading-preferences:", defaults: defaults)
+        // 缺失、null 和未来版本写入的新字符串都只回退语言，旧偏好值仍完整保留。
+        for json in [
+            #"{"lookAhead":true,"pronunciationAccent":"uk"}"#,
+            #"{"lookAhead":true,"pronunciationAccent":"uk","lessonLanguage":null}"#,
+            #"{"lookAhead":true,"pronunciationAccent":"uk","lessonLanguage":"future"}"#
+        ] {
+            defaults.set(Data(json.utf8), forKey: key)
+            let restored = TTSReadingPreferences(defaults: defaults, origin: origin)
+            restored.restore(token: "token")
+            XCTAssertEqual(restored.lessonLanguage, .bilingual)
+            XCTAssertTrue(restored.lookAhead)
+            XCTAssertEqual(restored.pronunciationAccent, .uk)
+            restored.lessonLanguage = .english
+            let again = TTSReadingPreferences(defaults: defaults, origin: origin)
+            again.restore(token: "token")
+            XCTAssertEqual(again.lessonLanguage, .english)
+            XCTAssertTrue(again.lookAhead)
+            XCTAssertEqual(again.pronunciationAccent, .uk)
+        }
+    }
+
     /// 每个测试只使用自己的随机 suite；结束后清除该 suite，不接触 standard 或真实账号配置。
     private func isolatedDefaults() throws -> UserDefaults {
         let name = "TTSReadingPreferencesTests.\(UUID().uuidString)"
