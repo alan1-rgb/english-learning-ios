@@ -8,7 +8,6 @@ enum LessonReadingLanguage: String, CaseIterable, Identifiable {
     case bilingual
     case english
     case translation
-    case hidden
 
     var id: String { rawValue }
 
@@ -17,7 +16,6 @@ enum LessonReadingLanguage: String, CaseIterable, Identifiable {
         case .bilingual: return "双语"
         case .english: return "仅英文"
         case .translation: return "仅译文"
-        case .hidden: return "隐藏译文"
         }
     }
 }
@@ -36,7 +34,7 @@ final class TTSReadingPreferences: ObservableObject {
     var showTranslation: Bool {
         get { lessonLanguage == .bilingual || lessonLanguage == .translation }
         set {
-            // 未改变布尔值时保留四档选择；主动开关则切换双语/仅英文，不留互相矛盾的两份值。
+            // 未改变布尔值时保留三档选择；主动开关则切换双语/仅英文，不留互相矛盾的两份值。
             guard newValue != showTranslation else { return }
             lessonLanguage = newValue ? .bilingual : .english
         }
@@ -110,7 +108,9 @@ final class TTSReadingPreferences: ObservableObject {
         pronunciationAccent = value?.pronunciationAccent.flatMap(DictionaryAccent.init(rawValue:)) ?? .us
         // 译文和连续播放默认开启，保持首次阅读的完整体验；盲听不会改写 showTranslation。
         largeText = value?.largeText ?? false
-        lessonLanguage = value?.lessonLanguage.flatMap(LessonReadingLanguage.init(rawValue:)) ?? .bilingual
+        // 兼容早期保存的 hidden：按三档语义，“隐藏译文”就是仅英文，下次保存写回 english。
+        lessonLanguage = value?.lessonLanguage == "hidden" ? .english
+            : value?.lessonLanguage.flatMap(LessonReadingLanguage.init(rawValue:)) ?? .bilingual
         autoNext = value?.autoNext ?? true
         blindMode = value?.blindMode ?? false
     }
