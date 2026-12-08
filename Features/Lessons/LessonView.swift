@@ -109,23 +109,9 @@ private struct LessonPage: View {
                         }
                         // 能力只在整页查询一次；不可用原因集中显示，每句的入口仍可见但置灰。
                         ExamplesCapabilityView(model: model.examples)
-                        ForEach(Array(lesson.sentences.enumerated()), id: \.offset) { index, sentence in
-                            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                                sentenceRow(sentence, index: index)
-                                // 使用服务端正文的版本和原始零基索引，不根据显示行号加一。
-                                ExamplesEntryView(
-                                    model: model.examples,
-                                    target: .sentence(lessonId: lesson.id, contentVersion: lesson.version, sentenceIndex: index),
-                                    onWillOpen: { model.suspend() }, onWillRead: { model.suspend() }
-                                )
-                                .accessibilityIdentifier("lesson.examples.open.\(index)")
-                                sentenceActions(lesson: lesson, index: index)
-                                if let target = model.speaking.target,
-                                   target.sentenceIndex == index, target.contentVersion == lesson.version {
-                                    LessonSpeakingView(model: model.speaking, target: target)
-                                }
-                            }
-                            .id(index)
+                        // 紧凑列表单独观察阅读偏好；句子仍使用原始零基索引，供播放和滚动定位复用。
+                        LessonSentenceList(model: model, preferences: session.readingPreferences, lesson: lesson) { index in
+                            openSentenceDictation(lesson: lesson, index: index)
                         }
                     }
                     if model.isLoading { ProgressView("正在读取课文…") }
@@ -153,80 +139,15 @@ private struct LessonPage: View {
         }
     }
 
-    private func sentenceRow(_ sentence: LessonSentence, index: Int) -> some View {
-        Button { model.selectSentence(index, lookAhead: session.readingPreferences.lookAhead) } label: {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                Text(sentence.text)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
-                if !sentence.translation.isEmpty {
-                    Text(sentence.translation)
-                        .foregroundStyle(Tokens.Colors.textSecondary)
-                }
-            }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Tokens.Spacing.md)
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-            .overlay {
-                RoundedRectangle(cornerRadius: Tokens.Radius.card)
-                    .stroke(model.highlightedSentenceIndex == index ? Tokens.Colors.primary : .clear, lineWidth: 2)
-            }
+    private func openSentenceDictation(lesson: LessonDetail, index: Int) {
+        // 同一版本复用模型；若有待确认提交，selectSentence 会遵守 canSelect，
+        // 先回到那道待重试的题目，不为另一句生成新的提交编号。
+        if sentenceDictation?.lesson.version != lesson.version {
+            sentenceDictation = DictationModel(lesson: lesson, service: service.dictationService)
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(model.highlightedSentenceIndex == index ? .isSelected : [])
-        .accessibilityHint(model.media != nil && sentence.hasTiming ? "跳转到此句播放" :
-            (model.media == nil && model.reading.configured && !model.isLoadingAudio && model.audioErrorMessage == nil ? "朗读此句并记录阅读位置" : "记录阅读位置"))
-        // 不禁用正文的阅读定位；真正的朗读入口在下方独立呈现并按 configured 禁用。
-        .contextMenu {
-            if model.media == nil {
-                Button {
-                    model.readSentence(index, lookAhead: session.readingPreferences.lookAhead)
-                } label: {
-                    Label("朗读此句", systemImage: "speaker.wave.2")
-                }
-                .disabled(!model.reading.configured || model.isLoadingAudio || model.audioErrorMessage != nil)
-            }
-        }
-    }
-
-    private func sentenceActions(lesson: LessonDetail, index: Int) -> some View {
-        // 操作独立于正文 Button；较窄屏幕或大字体可横向滚动，不压缩 44pt 触摸区域。
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Tokens.Spacing.md) {
-                Button {
-                    model.selectSentence(index, lookAhead: session.readingPreferences.lookAhead)
-                } label: {
-                    Label("听原句", systemImage: "speaker.wave.2")
-                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                }
-                .accessibilityLabel("听第 \(index + 1) 句原句")
-                .accessibilityIdentifier("lesson.listen.\(index)")
-                Button {
-                    // 同一版本复用模型；若有待确认提交，selectSentence 会遵守 canSelect，
-                    // 先回到那道待重试的题目，不为另一句生成新的提交编号。
-                    if sentenceDictation?.lesson.version != lesson.version {
-                        sentenceDictation = DictationModel(lesson: lesson, service: service.dictationService)
-                    }
-                    sentenceDictation?.selectSentence(index)
-                    model.suspend()
-                    showsSentenceDictation = true
-                } label: {
-                    Label("听写", systemImage: "headphones")
-                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                }
-                .disabled(index >= 200 || !(1...100).contains(lesson.version))
-                .accessibilityLabel("听写第 \(index + 1) 句")
-                .accessibilityIdentifier("lesson.dictation.open.\(index)")
-                Button { model.openSpeaking(index) } label: {
-                    Label("跟读", systemImage: "mic")
-                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                }
-                .disabled(model.speaking.capabilities?.transcriptionAvailable != true)
-                .accessibilityLabel("跟读第 \(index + 1) 句")
-                .accessibilityIdentifier("lesson.speaking.open.\(index)")
-            }
-        }
+        sentenceDictation?.selectSentence(index)
+        model.suspend()
+        showsSentenceDictation = true
     }
 
     private var audioArea: some View {
