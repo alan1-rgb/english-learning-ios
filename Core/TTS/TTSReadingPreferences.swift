@@ -2,13 +2,12 @@ import Combine
 import CryptoKit
 import Foundation
 
-/// 四档课文显示方式使用稳定的存储值；界面文案变化不会导致已保存的选择失效。
-/// hidden 沿用 Web 的纯听力语义：英文、译文都先隐藏，选中或播放后才揭示该句。
+/// 三档课文语言使用稳定的存储值；界面文案变化不会导致已保存的选择失效。
+/// 这里只决定英文和译文的显示范围，Phase 2.3 的盲听模式不属于语言偏好。
 enum LessonReadingLanguage: String, CaseIterable, Identifiable {
     case bilingual
     case english
     case translation
-    case hidden
 
     var id: String { rawValue }
 
@@ -17,7 +16,6 @@ enum LessonReadingLanguage: String, CaseIterable, Identifiable {
         case .bilingual: return "双语"
         case .english: return "仅英文"
         case .translation: return "仅译文"
-        case .hidden: return "隐藏译文"
         }
     }
 }
@@ -92,7 +90,10 @@ final class TTSReadingPreferences: ObservableObject {
             .flatMap { try? JSONDecoder().decode(Preference.self, from: $0) }
         lookAhead = value?.lookAhead ?? false
         pronunciationAccent = value?.pronunciationAccent.flatMap(DictionaryAccent.init(rawValue:)) ?? .us
-        lessonLanguage = value?.lessonLanguage.flatMap(LessonReadingLanguage.init(rawValue:)) ?? .bilingual
+        // 兼容本分支早期保存的 hidden：按三档语义，“隐藏译文”就是仅英文。
+        // 枚举和菜单不再保留第四档；下一次保存任一本机偏好时写回规范的 english 值。
+        lessonLanguage = value?.lessonLanguage == "hidden" ? .english
+            : value?.lessonLanguage.flatMap(LessonReadingLanguage.init(rawValue:)) ?? .bilingual
     }
 
     private static func digest(_ value: String) -> String {
