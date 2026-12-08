@@ -31,6 +31,42 @@ final class LessonHistoryIntegrationTests: XCTestCase {
         await service.progressSaver(lessonId: "10").flush()
     }
 
+    func testHistoryRowCanReopenLessonThroughSharedService() async throws {
+        let suite = "LessonHistoryIntegrationTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = LessonHistoryStore(defaults: defaults)
+        history.activate(username: "reader", token: "token")
+        let harness = try NetworkTestHarness { request in
+            if request.httpMethod == "PUT" || request.url?.path.hasSuffix("/media") == true {
+                return MockHTTPResponse(statusCode: 204)
+            }
+            return MockHTTPResponse(chunks: [Data(Self.lessonJSON.utf8)])
+        }
+        let service = makeService(harness, history: history)
+        let original = LessonModel(lessonId: "10", service: service)
+        await original.activate()
+        original.deactivate()
+        await service.progressSaver(lessonId: "10").flush()
+
+        // 读取页面实际使用的行，再把该行 ID 传给真实阅读模型，验证历史入口可重新加载正文。
+        let page = LearningHistoryPresentation(entries: history.entries)
+        let row = try XCTUnwrap(page.rows.first)
+        XCTAssertEqual(row.courseId, "7")
+        XCTAssertNil(page.emptyMessage)
+        let reopened = LessonModel(lessonId: row.id, service: service)
+        await reopened.activate()
+        XCTAssertEqual(reopened.lesson?.id, row.id)
+        XCTAssertEqual(reopened.lesson?.title, row.title)
+        XCTAssertNil(reopened.errorMessage)
+        XCTAssertEqual(history.entries.count, 1, "从历史重开应更新原记录，不生成重复项")
+        XCTAssertEqual(harness.requests.filter {
+            $0.httpMethod == "GET" && $0.url?.path == "/api/v1/lessons/10"
+        }.count, 2, "历史入口应重新读取正文，而不是展示存储中的旧快照")
+        reopened.deactivate()
+        await service.progressSaver(lessonId: row.id).flush()
+    }
+
     func testFailedOpeningCreatesNoHistoryAndOldServiceCannotWriteNewAccount() async throws {
         let suite = "LessonHistoryIntegrationTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
