@@ -36,14 +36,15 @@ struct MatchingView: View {
                 }
                 Button(action: startRound) {
                     Text(startTitle)
-                        .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                // 共用按钮已包含内容留白和最小高度，避免与旧触摸高度叠加使按钮过高。
+                .buttonStyle(.appPrimary)
                 .disabled(!model.canStart)
                 .accessibilityIdentifier("matching.start")
                 if let game = model.game, !game.isComplete {
                     Button("结束本局，更换来源或数量") { model.endRound() }
-                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                        .buttonStyle(.appSecondary)
                 }
                 Text("这是纯本地练习，不影响正式学习排期，不向服务器提交用时或错误数。重新抽词或离开页面后，本局成绩清除。")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)

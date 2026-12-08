@@ -27,13 +27,13 @@ struct WordbookView: View {
                         Label("暂无词书", systemImage: "books.vertical")
                             .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .semibold)
                         Text("新建一本词书，再搜索并添加想学的单词。")
+                        // 空状态的主要操作使用共用主按钮，弹窗和创建流程继续沿用原有实现。
                         Button("新建词书") { showingCreate = true }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.appPrimary)
                             .disabled(model.isBusy)
                     }
-                    .padding(Tokens.Spacing.lg)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                    .speakerCard()
                 }
                 ForEach(model.books) { book in bookCard(book) }
             }
@@ -119,8 +119,8 @@ struct WordbookView: View {
             .foregroundStyle(Tokens.Colors.textSecondary)
             .textSelection(.enabled)
         }
-        .padding(Tokens.Spacing.lg)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        // 词书卡的信息和开关保持原结构，外壳统一为 Speaker 表面与 Tokens 的 16pt 留白。
+        .speakerCard()
     }
 
     private func metadata(_ value: String?) -> String {

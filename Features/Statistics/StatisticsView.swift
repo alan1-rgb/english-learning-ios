@@ -143,9 +143,9 @@ struct StatisticsView: View {
                 .accessibilityAddTraits(.isHeader)
             content()
         }
-        .padding(Tokens.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        // 统计块沿用原有 16pt 留白，改由共用卡片容器集中管理外观。
+        .speakerCard()
     }
 
     private func errorNotice(_ message: String) -> some View {

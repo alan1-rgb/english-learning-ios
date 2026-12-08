@@ -30,20 +30,21 @@ struct HomeView: View {
                             Text("首次有效学习才计入进度，浏览与收藏不消耗额度。")
                                 .foregroundStyle(Tokens.Colors.textSecondary)
                         }
-                        .padding(Tokens.Spacing.lg)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                        // 摘要卡交由共用容器提供 16pt 留白和灰色表面，数据与进度计算保持原样。
+                        .speakerCard()
                         HStack {
                             Label("到期复习", systemImage: "clock")
                             Spacer()
                             Text(model.dueCountText).monospacedDigit().fontWeight(.semibold)
                         }
                         // 对齐 Web：关闭调度仍允许进入学习查看词条，评级由学习页单独限制。
+                        // 同一组入口分别使用实心主按钮与描边次按钮，点击仍进入原来的学习范围。
                         Button("开始闪卡学习 →") { startStudy(.all) }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.appPrimary)
                             .accessibilityIdentifier("home.startStudy")
                         Button("到期复习") { startStudy(.due) }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.appSecondary)
                         Text("到期学习 / 重学 → 到期复习 → 新词。最多展示当前 100 项，完成后重新读取后续队列。")
                             .foregroundStyle(Tokens.Colors.textSecondary)
                         if queue.items.isEmpty {
@@ -57,6 +58,7 @@ struct HomeView: View {
                         Text(message).accessibilityIdentifier("home.error")
                     }
                     Button("刷新队列") { Task { await model.refresh() } }
+                        .buttonStyle(.appSecondary)
                         .disabled(model.isLoading)
                 }
                 .designFont(Tokens.Typography.bodySize, relativeTo: .body)

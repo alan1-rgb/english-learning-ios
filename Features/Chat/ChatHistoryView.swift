@@ -41,9 +41,9 @@ struct ChatHistoryView: View {
                             Button("重试加载历史") { Task { await model.load() } }
                                 .disabled(model.isLoading)
                         }
-                        .padding(Tokens.Spacing.md)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                        // 提示卡与场景说明共用普通卡片容器；聊天消息气泡仍采用独立的 bubble 圆角。
+                        .speakerCard()
                     } else if model.conversation == nil || model.isLoading {
                         ProgressView("正在读取对话历史…")
                             .frame(maxWidth: .infinity)
@@ -158,13 +158,14 @@ struct ChatHistoryView: View {
                     TextField("输入英文消息", text: $model.draft, axis: .vertical)
                         .focused($inputFocused)
                         .lineLimit(1...5)
-                        .padding(Tokens.Spacing.sm)
-                        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
+                        // 多行输入保留原来的焦点与行数限制，只统一框外标签、12pt 圆角和留白。
+                        .speakerInputStyle(label: "消息")
                         .accessibilityIdentifier("chat.input")
                     Button { Task { await model.send() } } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
-                            .frame(minWidth: 44, minHeight: 44)
+                        Image(systemName: "arrow.up")
                     }
+                    // 实心背景由主按钮提供，避免再嵌套圆形实心图标；发送条件与动作保持不变。
+                    .buttonStyle(.appPrimary)
                     .disabled(!model.canSend || camera.isRequestingPermission)
                     .accessibilityLabel("发送消息")
                     .accessibilityIdentifier("chat.send")
@@ -200,9 +201,8 @@ struct ChatHistoryView: View {
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
         }
         .foregroundStyle(Tokens.Colors.textSecondary)
-        .padding(Tokens.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .speakerCard()
     }
 }
 
