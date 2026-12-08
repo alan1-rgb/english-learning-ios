@@ -70,7 +70,10 @@ struct LoginView: View {
                     }
                     Button(action: submit) {
                         HStack(spacing: Tokens.Spacing.xs) {
-                            if session.isSubmitting { ProgressView().tint(Tokens.Colors.onPrimary) }
+                            if session.isSubmitting {
+                                // 自绘加载样式显式接收前景色，保持主色按钮上的白色圆环可见。
+                                ProgressView().progressViewStyle(AppProgressViewStyle(tint: Tokens.Colors.onPrimary))
+                            }
                             Text(session.isSubmitting ? "正在登录…" : "登录")
                                 .designFont(Tokens.Typography.bodySize, relativeTo: .body, weight: .semibold)
                         }

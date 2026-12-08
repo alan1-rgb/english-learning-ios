@@ -26,8 +26,9 @@ struct ChatHistoryAudioButton: View {
             }
             .disabled(isLoading)
             if let message = errorMessage {
+                // 音频控件位于用户蓝色气泡内，错误说明也要用 Speaker 的白色前景。
                 Text(message).designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textSecondary)
+                    .foregroundStyle(Tokens.Colors.onPrimary)
             }
         }
     }

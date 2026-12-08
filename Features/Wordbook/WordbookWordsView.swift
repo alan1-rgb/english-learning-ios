@@ -133,8 +133,8 @@ struct WordbookWordsView: View {
                 .disabled(model.isMutating)
             if let message = model.tagError { Text(message) }
             if !model.tag.isEmpty {
-                Text("当前标签：\(model.tag)")
-                Button("清除筛选") {
+                // 当前筛选以可关闭 Chip 展示；清除仍走原来的模型方法，保持分页重载语义。
+                AppTag(title: model.tag) {
                     tagDraft = ""
                     Task { await model.applyTag("") }
                 }

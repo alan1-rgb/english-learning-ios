@@ -224,12 +224,11 @@ private struct ChatTurnView: View {
             }
             HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                    Text("AI").fontWeight(.semibold)
-                        .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                        .foregroundStyle(Tokens.Colors.textSecondary)
+                    // 紧凑身份标签使用共享 Badge 形态；正文和建议仍保留原来的展示顺序。
+                    AppTag(title: "AI", systemImage: "sparkles", appearance: .filled)
                     if turn.hidesUserMessage {
                         Text("历史中已有相同内容的新消息，原发送结果仍待确认。")
-                            .foregroundStyle(Tokens.Colors.textSecondary)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
                     }
                     if turn.status == .pending && model.isSending {
                         ChatWaitingView()
@@ -242,11 +241,11 @@ private struct ChatTurnView: View {
                         Text("暂无 AI 回复。")
                     }
                     if turn.status == .streaming {
-                        Text("正在生成…").foregroundStyle(Tokens.Colors.textSecondary)
+                        Text("正在生成…").foregroundStyle(Tokens.Colors.textPrimary)
                     }
                     if turn.status == .failed {
                         Text(turn.failureMessage ?? "此轮 AI 回复失败，原消息已保留。")
-                            .foregroundStyle(Tokens.Colors.textSecondary)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
                     }
                     if !model.isSending && (turn.status == .failed || turn.status == .pending) {
                         Button(turn.idempotencyKey != nil ? "确认原发送结果" : "检查并重试") {
@@ -272,7 +271,7 @@ private struct ChatTurnView: View {
                                 // 服务端未提供具体提供商字段，只声明建议的 AI 属性，不猜测回落路径。
                                 Text("AI 根据语音及对话生成的建议，仅供参考。")
                                     .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                    .foregroundStyle(Tokens.Colors.textTertiary)
+                                    .foregroundStyle(Tokens.Colors.textPrimary)
                             }
                         } label: {
                             Text("表达建议")
@@ -283,7 +282,10 @@ private struct ChatTurnView: View {
                     // DTO 只有轮次创建时间，没有独立回复时间；两侧使用同一个原始时间，不虚构完成时间。
                     ChatBubbleTimestamp(value: turn.createdAt)
                 }
-                .padding(Tokens.Spacing.sm)
+                // Speaker 灰色 Surface 对应 AI 内容，圆角继续使用既有 bubble=18。
+                // 辅助内容与正文均使用可读的 Speaker 主文字色，不沿用旧主题的三级文字色。
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .padding(Tokens.Spacing.md)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
                 Spacer(minLength: Tokens.Spacing.xxl)
@@ -323,15 +325,20 @@ private struct ChatUserBubble: View {
                     if message.audioId != nil {
                         Text("语音转写")
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                            .foregroundStyle(Tokens.Colors.textSecondary)
+                            .foregroundStyle(Tokens.Colors.onPrimary)
                     }
                     Text(message.text).textSelection(.enabled)
                 }
-                ChatBubbleTimestamp(value: message.createdAt)
+                ChatBubbleTimestamp(value: message.createdAt, color: Tokens.Colors.onPrimary)
             }
-            .padding(Tokens.Spacing.sm)
+            // Speaker Player 的蓝色消息面与白色前景映射到发送方；不再用透明度混出新底色。
+            // 图片/音频加载圈和操作按钮也切成 onPrimary，避免蓝色控件消失在蓝底上。
+            .foregroundStyle(Tokens.Colors.onPrimary)
+            .tint(Tokens.Colors.onPrimary)
+            .progressViewStyle(AppProgressViewStyle(tint: Tokens.Colors.onPrimary))
+            .padding(Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Tokens.Colors.primary.opacity(0.10),
+            .background(Tokens.Colors.primary,
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
         }
         .accessibilityElement(children: .contain)
@@ -342,11 +349,13 @@ private struct ChatUserBubble: View {
 /// 时间属于气泡内部的次要内容；不再单独占据两条消息之间的时间分隔行。
 private struct ChatBubbleTimestamp: View {
     let value: String
+    // 两侧背景不同，由发送方传入白色；AI 默认主文字色，避免旧三级文字色混入 Speaker 配色。
+    var color: Color = Tokens.Colors.textPrimary
 
     var body: some View {
         Text(ChatTimestamp.text(value))
             .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-            .foregroundStyle(Tokens.Colors.textTertiary)
+            .foregroundStyle(color)
             .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
@@ -376,7 +385,7 @@ private struct ChatSuggestionContent: View {
             }
         }
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-        .foregroundStyle(Tokens.Colors.textSecondary)
+        .foregroundStyle(Tokens.Colors.textPrimary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
     }

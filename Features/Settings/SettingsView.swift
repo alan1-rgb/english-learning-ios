@@ -174,6 +174,8 @@ private struct ReadingPreferenceControls: View {
     var body: some View {
         Section {
             Toggle("朗读前瞻一组", isOn: $preferences.lookAhead)
+                // 只替换开关外观；绑定仍写入原来的账号本机偏好，不触发账号 PATCH。
+                .toggleStyle(AppToggleStyle())
                 .accessibilityIdentifier("settings.ttsLookAhead")
             // 词典与这里共享账号偏好，不另建一个仅在当前查词页生效的口音开关。
             Picker("单词发音", selection: $preferences.pronunciationAccent) {

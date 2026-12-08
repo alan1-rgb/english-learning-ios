@@ -19,8 +19,10 @@ struct EnglishLearningApp: App {
     var body: some Scene {
         WindowGroup {
             AuthRootView(session: session, studyService: studyService)
-                // tint 同时应用到未来的原生控件，颜色随 Asset Catalog 的外观自动切换。
+                // 统一使用 Speaker 颜色和 English Tree 进度/加载形态，覆盖登录及各业务页面。
+                // 按钮内若使用主色背景，可在局部显式选择 onPrimary，避免加载圈与底色重合。
                 .tint(Tokens.Colors.primary)
+                .progressViewStyle(AppProgressViewStyle())
         }
     }
 }
