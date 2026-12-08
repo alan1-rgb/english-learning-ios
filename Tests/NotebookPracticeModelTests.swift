@@ -262,6 +262,9 @@ final class NotebookPracticeModelTests: XCTestCase {
         newGate.release()
         await oldLoad.value
         await switching.value
+        // 新响应的启动信号也必须交给 XCTest 等待，不能只等待模型的 isLoading 信号。
+        // 先释放两个响应再等待，兼容 URLProtocol 串行执行回调的情况，避免互相阻塞。
+        await fulfillment(of: [newGate.started], timeout: 2)
         XCTAssertEqual(model.source, .mistaken)
         XCTAssertEqual(model.queue.map(\.id), ["202"])
         XCTAssertEqual(model.totalCount, 1)
