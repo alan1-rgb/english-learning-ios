@@ -31,6 +31,24 @@ struct DictionaryService {
                                          queryItems: [URLQueryItem(name: "accent", value: accent.rawValue)])
     }
 
+    /// 与 Web 阅读查词使用同一个 PUT：服务端在事务内加入生词收藏，并记录课文句子来源。
+    /// 不提交原文或翻译，避免客户端内容覆盖服务端保存的材料；重复 PUT 可以安全重试。
+    func collect(wordID: String, source: DictionaryLessonSource) async throws {
+        try validate(id: wordID)
+        try validate(id: source.lessonId)
+        guard (1...100).contains(source.contentVersion), (0...199).contains(source.sentenceIndex) else {
+            throw APIError.invalidRequest("课文版本或句子索引无效，请刷新课文。")
+        }
+        struct Body: Encodable {
+            let contentVersion: Int
+            let sentenceIndex: Int
+        }
+        try await client.sendIgnoringResponse(
+            path: "api/v1/lessons/\(source.lessonId)/words/\(wordID)", method: .put,
+            body: Body(contentVersion: source.contentVersion, sentenceIndex: source.sentenceIndex)
+        )
+    }
+
     private func validate(id: String) throws {
         guard !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber }),
               let number = Int64(id), number > 0 else {

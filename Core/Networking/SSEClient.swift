@@ -66,7 +66,9 @@ struct SSEClient {
     /// 长期订阅使用可显式取消的连接；原有仅消费事件的调用仍可使用 stream。
     func connection(
         path: String, method: HTTPMethod = .get, queryItems: [URLQueryItem] = [], lastSeq: String? = nil,
-        body: Data? = nil, idempotencyKey: UUID? = nil, conversationClientID: UUID? = nil
+        body: Data? = nil, idempotencyKey: UUID? = nil, conversationClientID: UUID? = nil,
+        // AI 详解首段可能等待约 30 秒；调用方可放宽等待，其他 SSE 仍保持原来的默认值。
+        timeout: TimeInterval = 30
     ) -> SSEConnection {
         // 在调用时固定本次流的归属，避免后台任务尚未执行就发生换账号；已绑定客户端优先使用旧代次。
         let sessionIdentifier = expectedSessionIdentifier ?? sessionContext.identifier
@@ -88,6 +90,7 @@ struct SSEClient {
                         path: path, method: method, queryItems: items, body: body,
                         accept: "text/event-stream", idempotencyKey: idempotencyKey
                     )
+                    request.timeoutInterval = timeout
                     if let conversationClientID = conversationClientID {
                         request.setValue(conversationClientID.uuidString, forHTTPHeaderField: "X-Conversation-Client-Id")
                     }
