@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// 用枚举统一管理五个固定入口；显示标题和 SF Symbols 名称都从这里读取。
-/// Settings 只是独立的占位视图，本阶段不增加第六个 Tab 或设置跳转。
+/// 用枚举统一管理五个固定入口；声明顺序同时决定页面顺序与底部胶囊栏顺序。
+/// 聊天固定在第三格，“我的”固定在最右；词典改从首页进入，不再占用 Tab。
 enum AppTab: String, CaseIterable, Identifiable {
     case home
     case study
-    case lessons
     case chat
-    case dictionary
+    case lessons
+    case me
 
     var id: String { rawValue }
 
@@ -16,8 +16,8 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .home: return "首页"
         case .study: return "学习"
         case .lessons: return "课文"
-        case .chat: return "对话"
-        case .dictionary: return "词典"
+        case .chat: return "聊天"
+        case .me: return "我的"
         }
     }
 
@@ -28,7 +28,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .study: return "square.grid.2x2"
         case .lessons: return "book"
         case .chat: return "bubble.left.and.bubble.right"
-        case .dictionary: return "character.book.closed"
+        case .me: return "person.crop.circle"
         }
     }
 
