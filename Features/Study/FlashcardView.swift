@@ -8,6 +8,9 @@ struct FlashcardView: View {
     let isFlipped: Bool
     let width: CGFloat
     let flip: () -> Void
+    // 笔记本使用 Parlo 实测的大白卡形态，但颜色仍取 Speaker 令牌；默认保留正式学习的蓝色背面。
+    // background 在浅色为白色，深色自动切换，不能硬编码 Color.white 破坏深色可读性。
+    var usesPlainSurface = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -58,8 +61,8 @@ struct FlashcardView: View {
         .padding(Tokens.Spacing.xl)
         .frame(maxWidth: .infinity, minHeight: width / Tokens.Flashcard.aspectRatio)
         // 文字可自然撑高卡片，外层 ScrollView 承接大字体和长释义，不裁掉答案。
-        .foregroundStyle(isBack ? Tokens.Colors.onPrimary : Tokens.Colors.textPrimary)
-        .background(isBack ? Tokens.Colors.primary : Tokens.Colors.card,
+        .foregroundStyle(isBack && !usesPlainSurface ? Tokens.Colors.onPrimary : Tokens.Colors.textPrimary)
+        .background(usesPlainSurface ? Tokens.Colors.background : (isBack ? Tokens.Colors.primary : Tokens.Colors.card),
                     in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
         .overlay {
             RoundedRectangle(cornerRadius: Tokens.Radius.card)

@@ -57,6 +57,8 @@ final class StudyModel: ObservableObject {
     let matchingService: MatchingService
     // 统计只读当前账号数据，复用学习客户端；不改根 Tab，也不重新创建全局网络依赖。
     let statisticsService: StatisticsService
+    // 笔记本仅复用登录客户端；筛选、词条操作与自由练习均由独立模型管理。
+    let notebookService: NotebookService
     private let sessionContext: SessionContext
     private let sessionIdentifier: UUID
     private var pending: PendingReview?
@@ -69,6 +71,7 @@ final class StudyModel: ObservableObject {
         speakingTasksService = SpeakingTasksService(client: service.client)
         matchingService = MatchingService(client: service.client)
         statisticsService = StatisticsService(client: service.client)
+        notebookService = NotebookService(client: service.client)
         self.sessionContext = sessionContext
         sessionIdentifier = sessionContext.identifier
     }
