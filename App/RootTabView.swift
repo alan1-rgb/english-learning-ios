@@ -80,13 +80,16 @@ private struct CapsuleTabBar: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    .foregroundStyle(selection == tab ? Tokens.Colors.onPrimary : Tokens.Colors.textSecondary)
+                    // Speaker 未选中使用明暗正文色，选中使用蓝色图标与蓝色表面。
+                    // 实测未提供精确尺寸，保留 20pt 图标、56pt 最小高度与 44pt 触摸目标。
+                    // 胶囊形状和滑动方式仍使用既有实现，不把四个无标签样例替换为本应用的入口。
+                    .foregroundStyle(selection == tab ? Tokens.Colors.primary : Tokens.Colors.textPrimary)
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, maxWidth: .infinity)
                     .frame(minHeight: Tokens.TabBar.minimumItemHeight)
                     .background {
                         if selection == tab {
                             Capsule()
-                                .fill(Tokens.Colors.primary)
+                                .fill(Tokens.Colors.surfaceBlue)
                                 .matchedGeometryEffect(id: "selected-tab", in: selectionNamespace)
                         }
                     }
@@ -107,6 +110,63 @@ private struct CapsuleTabBar: View {
         .accessibilityLabel("主导航")
     }
 }
+
+#if DEBUG
+/// 组件预览不连接网络：把真实组件放到一屏，便于在 Xcode 核对明暗外观与点击反馈。
+/// 它不是业务入口，也不替代 Simulator 中的登录、查词与聊天页面验收。
+private struct GlobalComponentsPreview: View {
+    @State private var selection: AppTab = .home
+    @State private var message = "Hello"
+
+    var body: some View {
+        VStack(spacing: Tokens.Spacing.md) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                    Text("组件预览")
+                        .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3)
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                        Text("练习卡片")
+                        Text("继续按自己的节奏练习英语。")
+                        Button("开始练习") { }
+                            .buttonStyle(.appPrimary)
+                        Button("稍后练习") { }
+                            .buttonStyle(.appSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .speakerCard()
+                    TextField("输入英文消息", text: $message, axis: .vertical)
+                        .lineLimit(1...5)
+                        .speakerInputStyle(label: "消息")
+                    Button("暂不可用") { }
+                        .buttonStyle(.appPrimary)
+                        .disabled(true)
+                }
+            }
+            // 直接复用实际导航栏，点击五个入口可以检查选中胶囊是否正确滑动。
+            CapsuleTabBar(selection: $selection)
+        }
+        .padding(Tokens.Spacing.md)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .background(Tokens.Colors.background)
+    }
+}
+
+struct GlobalComponents_Previews: PreviewProvider {
+    static var previews: some View {
+        Group {
+            GlobalComponentsPreview()
+                .preferredColorScheme(.light)
+                .previewDisplayName("Speaker 组件 · 浅色")
+            GlobalComponentsPreview()
+                .preferredColorScheme(.dark)
+                .previewDisplayName("Speaker 组件 · 深色")
+            GlobalComponentsPreview()
+                .environment(\.dynamicTypeSize, .accessibility3)
+                .previewDisplayName("Speaker 组件 · 辅助大字号")
+        }
+    }
+}
+#endif
 
 // 在 macOS 的 Xcode 预览中可快速对照明暗两套资源；不要求运行网络服务。
 struct RootTabView_Previews: PreviewProvider {

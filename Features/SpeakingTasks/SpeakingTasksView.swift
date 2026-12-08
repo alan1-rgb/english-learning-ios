@@ -47,8 +47,8 @@ struct SpeakingTasksView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     Image(systemName: "chevron.right").accessibilityHidden(true)
                                 }
-                                .padding(Tokens.Spacing.lg)
-                                .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                                // 与语法入口共享信息卡外壳，任务内容和完成次数仍直接展示原模型数据。
+                                .speakerCard()
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("speakingTasks.task.\(row.id)")

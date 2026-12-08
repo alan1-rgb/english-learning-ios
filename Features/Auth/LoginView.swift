@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 对齐 Web 移动登录页的单列结构、品牌文案与绿色按钮；间距和颜色沿用已有设计令牌。
+/// 保留登录页的单列结构与品牌文案，按钮、输入框和卡片采用 Speaker 共用组件。
 @MainActor
 struct LoginView: View {
     @ObservedObject var session: AuthSession
@@ -39,7 +39,6 @@ struct LoginView: View {
                             .accessibilityIdentifier("login.error")
                     }
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                        fieldLabel("用户名")
                         TextField("请输入用户名", text: $username)
                             .textContentType(.username)
                             .textInputAutocapitalization(.never)
@@ -47,7 +46,8 @@ struct LoginView: View {
                             .submitLabel(.next)
                             .focused($focusedField, equals: .username)
                             .onSubmit { focusedField = .password }
-                            .loginInputStyle()
+                            // 字段名称交给共用样式绘制，标签到输入框的间距统一为实测 4pt。
+                            .speakerInputStyle(label: "用户名")
                             .accessibilityLabel("用户名")
                             .accessibilityIdentifier("login.username")
                         Text("使用注册时的用户名登录。")
@@ -55,13 +55,13 @@ struct LoginView: View {
                             .foregroundStyle(Tokens.Colors.textSecondary)
                     }
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                        fieldLabel("密码")
                         SecureField("请输入密码", text: $password)
                             .textContentType(.password)
                             .submitLabel(.go)
                             .focused($focusedField, equals: .password)
                             .onSubmit { submit() }
-                            .loginInputStyle()
+                            // SecureField 继续由系统掩码；共用样式只处理标签、留白和边框。
+                            .speakerInputStyle(label: "密码")
                             .accessibilityLabel("密码")
                             .accessibilityIdentifier("login.password")
                         Text("密码中的空格会保留。")
@@ -70,24 +70,19 @@ struct LoginView: View {
                     }
                     Button(action: submit) {
                         HStack(spacing: Tokens.Spacing.xs) {
-                            if session.isSubmitting { ProgressView().tint(Tokens.Colors.onPrimary) }
+                            if session.isSubmitting { ProgressView() }
                             Text(session.isSubmitting ? "正在登录…" : "登录")
-                                .designFont(Tokens.Typography.bodySize, relativeTo: .body, weight: .semibold)
+                                .fontWeight(.semibold)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .foregroundStyle(Tokens.Colors.onPrimary)
-                        .background(Tokens.Colors.primary, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.plain)
+                    // 主按钮统一处理尺寸和明暗色；提交中的禁用条件仍使用原来的 session 状态。
+                    .buttonStyle(.appPrimary)
                     .accessibilityIdentifier("login.submit")
                 }
                 .disabled(session.isSubmitting)
-                .padding(Tokens.Spacing.md)
-                .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Tokens.Radius.card)
-                        .stroke(Tokens.Colors.textTertiary.opacity(0.25), lineWidth: 1)
-                }
+                // 普通卡片使用统一灰色表面；不再为登录页单独叠加旧主题的透明描边。
+                .speakerCard()
             }
             .foregroundStyle(Tokens.Colors.textPrimary)
             .frame(maxWidth: 440)
@@ -101,30 +96,9 @@ struct LoginView: View {
         .onDisappear { password = "" }
     }
 
-    private func fieldLabel(_ title: String) -> some View {
-        Text(title)
-            .designFont(Tokens.Typography.labelSize, relativeTo: .callout, weight: .semibold)
-    }
-
     private func submit() {
         guard !session.isSubmitting else { return }
         focusedField = nil
         Task { await session.login(username: username, password: password) }
-    }
-}
-
-private extension View {
-    /// Web 输入框至少 48px 高；使用最小高度而非固定高度，允许辅助大字号自然增高。
-    func loginInputStyle() -> some View {
-        self
-            .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-            .padding(.horizontal, Tokens.Spacing.sm)
-            .padding(.vertical, Tokens.Spacing.xs)
-            .frame(minHeight: 48)
-            .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-            .overlay {
-                RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                    .stroke(Tokens.Colors.textTertiary.opacity(0.6), lineWidth: 1)
-            }
     }
 }
