@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import UniformTypeIdentifiers
 import XCTest
 @testable import EnglishLearning
 
@@ -10,17 +11,20 @@ import XCTest
 final class LessonPlayerIntegrationTests: XCTestCase {
     func testDownloadedAudioFixtureIsCompleteAndPlayable() async throws {
         let data = try silentAudioData()
+        // 使用系统认可的 WAV MIME，让生产下载路径能恢复扩展名，不依赖未注册的 audio/x-caf 别名。
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
         let harness = try NetworkTestHarness { _ in
-            MockHTTPResponse(headers: ["Content-Type": "audio/x-caf"], chunks: [data])
+            MockHTTPResponse(headers: ["Content-Type": mimeType], chunks: [data])
         }
         defer { withExtendedLifetime(harness) {} }
         let file = try await lessonsTestService(harness).downloadMedia(id: "99")
         defer { try? FileManager.default.removeItem(at: file) }
         // 单独检查输入夹具，避免播放器准备时的统一错误提示掩盖不完整音频或下载损坏。
         // 不打印请求头；错误只附带测试音频的长度与扩展名，便于区分下载和解码阶段。
+        XCTAssertEqual(file.pathExtension, "wav", "下载后的测试文件必须保留系统认可的格式后缀")
         XCTAssertEqual(try Data(contentsOf: file), data)
         XCTAssertGreaterThan(data.count, 88_200 * MemoryLayout<Float>.size,
-                             "两秒 PCM 采样之外还应有 CAF 文件头")
+                             "两秒 PCM 采样之外还应有 WAV 文件头")
         let asset = AVURLAsset(url: file)
         do {
             let duration = try await asset.load(.duration)
@@ -159,6 +163,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
 
     func testAudioRetryRebuildsSentenceRangeAfterFailureReset() async throws {
         let data = try silentAudioData()
+        // 使用系统认可的 WAV MIME，让生产下载路径能恢复扩展名，不依赖未注册的 audio/x-caf 别名。
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
         let lessonJSON = Self.lessonJSON
         var downloads = 0
         let harness = try NetworkTestHarness { request in
@@ -166,13 +172,13 @@ final class LessonPlayerIntegrationTests: XCTestCase {
                 return MockHTTPResponse(chunks: [Data(lessonJSON.utf8)])
             }
             if request.url?.path == "/api/v1/lessons/10/media" {
-                return MockHTTPResponse(chunks: [Data(#"{"id":"99","lessonId":"10","originalName":"lesson.caf","contentType":"audio/x-caf"}"#.utf8)])
+                return MockHTTPResponse(chunks: [Data(#"{"id":"99","lessonId":"10","originalName":"lesson.wav","contentType":"audio/wav"}"#.utf8)])
             }
             if request.url?.path == "/api/v1/media/99/content" {
                 // 请求按 activate → retry 顺序串行发生；只在这个回调内读写下载计数。
                 downloads += 1
                 return downloads == 1 ? MockHTTPResponse(statusCode: 503)
-                    : MockHTTPResponse(headers: ["Content-Type": "audio/x-caf"], chunks: [data])
+                    : MockHTTPResponse(headers: ["Content-Type": mimeType], chunks: [data])
             }
             return MockHTTPResponse(statusCode: 204)
         }
@@ -277,6 +283,8 @@ final class LessonPlayerIntegrationTests: XCTestCase {
 
     private func preparedModel(overlapping: Bool = false) async throws -> LessonModel {
         let data = try silentAudioData()
+        // 使用系统认可的 WAV MIME，让生产下载路径能恢复扩展名，不依赖未注册的 audio/x-caf 别名。
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
         // 在 MainActor 上先取出固定正文，再交给后台 URLProtocol 回调，避免跨 actor 读取类型属性。
         // 重叠夹具只延长首句，保留第二句 500...900 的实际循环边界。
         let lessonJSON = overlapping
@@ -286,9 +294,9 @@ final class LessonPlayerIntegrationTests: XCTestCase {
             case "/api/v1/lessons/10":
                 return MockHTTPResponse(chunks: [Data(lessonJSON.utf8)])
             case "/api/v1/lessons/10/media":
-                return MockHTTPResponse(chunks: [Data(#"{"id":"99","lessonId":"10","originalName":"lesson.caf","contentType":"audio/x-caf"}"#.utf8)])
+                return MockHTTPResponse(chunks: [Data(#"{"id":"99","lessonId":"10","originalName":"lesson.wav","contentType":"audio/wav"}"#.utf8)])
             case "/api/v1/media/99/content":
-                return MockHTTPResponse(headers: ["Content-Type": "audio/x-caf"], chunks: [data])
+                return MockHTTPResponse(headers: ["Content-Type": mimeType], chunks: [data])
             case "/api/v1/me/lessons/10/progress":
                 return MockHTTPResponse(statusCode: 204)
             default:
@@ -321,8 +329,9 @@ final class LessonPlayerIntegrationTests: XCTestCase {
     }
 
     private func silentAudioData() throws -> Data {
-        // 生成两秒 CAF 后立即读成响应数据并删除源文件，下载副本由播放器 reset 负责清理。
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        // 生成两秒标准 WAV 后读成响应数据并删除源文件，下载副本由播放器 reset 负责清理。
+        // 原来的 CAF MIME 在 CI 中没有扩展名映射，无法代表这里要验证的可播放媒体链路。
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: url) }
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 88_200))
