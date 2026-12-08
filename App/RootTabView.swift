@@ -53,7 +53,10 @@ struct RootTabView: View {
     private func page(for tab: AppTab) -> some View {
         switch tab {
         case .home:
+            // 两个 hub 使用当前登录已持有的依赖；从 hub 打开闪卡仍操作学习 Tab 的同一个模型。
             HomeView(model: today, service: lessonsService, history: history,
+                     hubs: LearningHubDependencies(today: today, study: study, lessons: lessonsService,
+                                                   history: history, chat: chatService, dictionary: dictionaryService),
                      showAllCourses: {
                          coursesNavigationID = UUID()
                          selection = .lessons

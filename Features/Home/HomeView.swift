@@ -7,14 +7,18 @@ struct HomeView: View {
     @ObservedObject var history: LessonHistoryStore
     @StateObject private var courses: CursorListModel<LessonCourse>
     let service: LessonsService
+    // hub 只聚合现有页面；依赖从根 Tab 传入，以便共用账号、今日摘要和正在学习的队列。
+    let hubs: LearningHubDependencies
     let showAllCourses: () -> Void
     let startStudy: (StudyModel.Scope) -> Void
 
     init(model: TodayModel, service: LessonsService, history: LessonHistoryStore,
+         hubs: LearningHubDependencies,
          showAllCourses: @escaping () -> Void, startStudy: @escaping (StudyModel.Scope) -> Void) {
         self.model = model
         self.service = service
         self.history = history
+        self.hubs = hubs
         self.showAllCourses = showAllCourses
         self.startStudy = startStudy
         _courses = StateObject(wrappedValue: CursorListModel(
@@ -26,6 +30,17 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
+                    // 首页现有导航栈承担 hub 的进入和返回，不改学习 Tab 内部，也不新增底部 Tab。
+                    // 入口始终显示：今日计划或课程接口失败时，用户仍能进入其他学习工具。
+                    ForEach(LearningHub.allCases) { hub in
+                        NavigationLink {
+                            LearningHubView(hub: hub, dependencies: hubs)
+                        } label: {
+                            HubCard(title: hub.title, subtitle: hub.subtitle, symbol: hub.symbol)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home.hub.\(hub.rawValue)")
+                    }
                     // 最近课文入口只依赖本机历史，今日队列或课程接口失败也不会隐藏它。
                     if let recent = history.entries.first {
                         NavigationLink {
