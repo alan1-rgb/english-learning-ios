@@ -20,6 +20,8 @@ final class CursorListModel<Item: Decodable & Identifiable>: ObservableObject {
     // 刷新可以抢占旧的追加请求。代次只允许最新请求落地，旧页即使晚到也不会混入新列表。
     private var generation = UUID()
     private var failedRefresh = false
+    // 搜索会连续读取后续页；记住本轮已消费的游标，拦截 A → B → A 这类循环响应。
+    private var consumedCursors = Set<String>()
 
     init(failureMessage: String, fetch: @escaping (String?) async throws -> ContentPage<Item>) {
         self.failureMessage = failureMessage
@@ -39,6 +41,17 @@ final class CursorListModel<Item: Decodable & Identifiable>: ObservableObject {
     func loadMore() async {
         guard hasLoaded, !isLoading, errorMessage == nil, let cursor = nextAfterId else { return }
         await load(afterId: cursor, replacing: false)
+    }
+
+    /// 搜索覆盖整个目录；任一页失败立即停止，已有结果保留，用户重试后可继续。
+    func loadRemainingPages() async {
+        let requestGeneration = generation
+        while generation == requestGeneration, hasLoaded, !isLoading,
+              errorMessage == nil, let cursor = nextAfterId, !Task.isCancelled {
+            await loadMore()
+            // 服务主动抛出 CancellationError 时任务本身未必已取消；游标不前进就结束本轮。
+            if nextAfterId == cursor { break }
+        }
     }
 
     func retry() async {
@@ -64,8 +77,10 @@ final class CursorListModel<Item: Decodable & Identifiable>: ObservableObject {
             // 重叠页按 ID 去重；刷新成功后才替换旧数据，所以离线刷新仍能保留可浏览内容。
             var seen = Set<Item.ID>()
             items = ((replacing ? [] : items) + page.items).filter { seen.insert($0.id).inserted }
-            // 服务器若错误地返回原游标，停止自动加载，避免列表底部无限请求同一页。
-            nextAfterId = page.nextAfterId == afterId ? nil : page.nextAfterId
+            if replacing { consumedCursors.removeAll() }
+            if let afterId = afterId { consumedCursors.insert(afterId) }
+            // 服务器若返回任何已消费游标便停止，避免搜索或列表底部无限请求同一组页。
+            nextAfterId = page.nextAfterId.flatMap { consumedCursors.contains($0) ? nil : $0 }
             hasLoaded = true
             failedRefresh = false
         } catch is CancellationError {

@@ -17,7 +17,8 @@ struct AuthRootView: View {
             case .signedOut:
                 LoginView(session: session)
             case .signedIn:
-                RootTabView(service: studyService)
+                // 将账号历史注入根页面，所有课文入口都使用同一份本机记录。
+                RootTabView(service: studyService, history: session.lessonHistory)
                     // 身份代次变化时强制重建，旧账号的卡片与待确认答案不会显示给新账号。
                     .id(session.sessionIdentifier)
                     .environmentObject(session)

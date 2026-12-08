@@ -4,12 +4,49 @@ import SwiftUI
 @MainActor
 struct HomeView: View {
     @ObservedObject var model: TodayModel
+    @ObservedObject var history: LessonHistoryStore
+    @StateObject private var courses: CursorListModel<LessonCourse>
+    let service: LessonsService
+    let showAllCourses: () -> Void
     let startStudy: (StudyModel.Scope) -> Void
+
+    init(model: TodayModel, service: LessonsService, history: LessonHistoryStore,
+         showAllCourses: @escaping () -> Void, startStudy: @escaping (StudyModel.Scope) -> Void) {
+        self.model = model
+        self.service = service
+        self.history = history
+        self.showAllCourses = showAllCourses
+        self.startStudy = startStudy
+        _courses = StateObject(wrappedValue: CursorListModel(
+            failureMessage: "课程加载失败，请重试。", fetch: service.courses
+        ))
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
+                    // 最近课文入口只依赖本机历史，今日队列或课程接口失败也不会隐藏它。
+                    if let recent = history.entries.first {
+                        NavigationLink {
+                            LessonView(lessonId: recent.id, courseId: recent.courseId,
+                                       courseTitle: courses.items.first { $0.id == recent.courseId }?.title ?? "课程",
+                                       service: service)
+                        } label: {
+                            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                                Label("继续学习", systemImage: "book")
+                                    .fontWeight(.semibold)
+                                Text(recent.title)
+                                Text("版本 \(recent.version) · 最近打开")
+                                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .speakerCard()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home.continueLesson")
+                    }
+                    courseSection
                     if let queue = model.queue {
                         if !queue.schedulingEnabled {
                             Text("自动调度尚未开启，暂时无法评级。可先选词书、查词或查看计划。")
@@ -67,7 +104,12 @@ struct HomeView: View {
             }
             .background(Tokens.Colors.background)
             .navigationTitle("今日")
-            .refreshable { await model.refresh() }
+            .refreshable {
+                await model.refresh()
+                await courses.refresh()
+                await loadCoursePreview()
+            }
+            .task { await loadCoursePreview() }
             .task { await model.refresh() }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -80,6 +122,58 @@ struct HomeView: View {
                     .accessibilityIdentifier("home.settings")
                 }
             }
+        }
+    }
+
+    private var courseSection: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            HStack {
+                Text("我的课程")
+                    .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .semibold)
+                Spacer()
+                // 查看全部进入现有课文 Tab，保持单一的课程列表入口。
+                Button("查看全部", action: showAllCourses)
+                    .accessibilityIdentifier("home.allCourses")
+            }
+            ForEach(Array(courses.items.prefix(3))) { course in
+                NavigationLink {
+                    CourseLessonsView(course: course, service: service, history: history)
+                } label: {
+                    HStack {
+                        Text(course.title).fontWeight(.semibold)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .speakerCard()
+                }
+                .buttonStyle(.plain)
+            }
+            if let message = courses.errorMessage {
+                Text(message)
+                Button("重试加载课程") {
+                    Task {
+                        await courses.retry()
+                        await loadCoursePreview()
+                    }
+                }
+                .disabled(courses.isLoading)
+            } else if courses.isLoading || !courses.hasLoaded {
+                ProgressView("正在读取课程…")
+            } else if courses.items.isEmpty {
+                Text("暂无课程。")
+            }
+        }
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+    }
+
+    private func loadCoursePreview() async {
+        await courses.loadIfNeeded()
+        // 通常第一页已足够；若服务器返回短页，继续按游标取到三门或目录末尾。
+        while courses.items.count < 3, courses.nextAfterId != nil,
+              courses.errorMessage == nil, !courses.isLoading, !Task.isCancelled {
+            await courses.loadMore()
         }
     }
 }

@@ -7,8 +7,13 @@ struct LessonsService {
     private let progressStore: LessonProgressStore
     private let speakingStore: LessonSpeakingStore
 
+    private let history: LessonHistoryStore?
+    private let historyGeneration: UUID?
+
     @MainActor
-    init(client: APIClient) {
+    init(client: APIClient, history: LessonHistoryStore? = nil) {
+        self.history = history
+        historyGeneration = history?.generation
         self.client = client.scopedToCurrentSession()
         progressStore = LessonProgressStore()
         speakingStore = LessonSpeakingStore()
@@ -49,6 +54,13 @@ struct LessonsService {
     @MainActor
     func speakingModel(lessonId: String) -> LessonSpeakingModel {
         speakingStore.model(lessonId: lessonId, service: speakingService)
+    }
+
+    /// 只消费正文 GET 已返回的快照；此方法没有网络请求，也不会调用进度保存接口。
+    @MainActor
+    func recordOpened(_ lesson: LessonDetail) {
+        guard let historyGeneration = historyGeneration else { return }
+        history?.record(lesson, generation: historyGeneration)
     }
 
     func courses(afterId: String?) async throws -> ContentPage<LessonCourse> {

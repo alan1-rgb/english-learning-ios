@@ -23,14 +23,17 @@ final class AuthSession: ObservableObject {
     private let sessionContext: SessionContext
     // 账号级朗读偏好由会话切换驱动；视图退出后不会把上一账号的设置带入下一账号。
     let readingPreferences: TTSReadingPreferences
+    // 首页、目录和正文共用此对象；会话切换同步清空内存中的上一账号历史。
+    let lessonHistory: LessonHistoryStore
 
     /// 测试可注入独立代次对象；生产客户端与会话默认共享同一个上下文。
     init(tokenStore: any SessionTokenStore, service: AuthService, sessionContext: SessionContext = .shared,
-         readingPreferences: TTSReadingPreferences? = nil) {
+         readingPreferences: TTSReadingPreferences? = nil, lessonHistory: LessonHistoryStore? = nil) {
         self.tokenStore = tokenStore
         self.service = service
         self.sessionContext = sessionContext
         self.readingPreferences = readingPreferences ?? TTSReadingPreferences()
+        self.lessonHistory = lessonHistory ?? LessonHistoryStore()
     }
 
     var sessionIdentifier: UUID { sessionContext.identifier }
@@ -43,12 +46,14 @@ final class AuthSession: ObservableObject {
             let token = try await tokenStore.readToken()
             guard let token = token, !token.isEmpty else {
                 readingPreferences.reset()
+                lessonHistory.reset()
                 phase = .signedOut
                 return
             }
             sessionContext.advance()
             activeToken = token
             readingPreferences.restore(token: token)
+            lessonHistory.restore(token: token)
             phase = .signedIn
         } catch {
             errorMessage = "无法读取安全存储，请解锁设备后重试。"
@@ -81,6 +86,7 @@ final class AuthSession: ObservableObject {
             sessionContext.advance()
             activeToken = token
             readingPreferences.activate(username: username, token: token)
+            lessonHistory.activate(username: username, token: token)
             phase = .signedIn
         } catch is CancellationError {
             // 页面任务被取消不属于登录失败，不向用户显示网络错误。
@@ -135,6 +141,7 @@ final class AuthSession: ObservableObject {
         sessionContext.advance()
         activeToken = nil
         readingPreferences.reset()
+        lessonHistory.reset()
         do {
             try await tokenStore.setToken(nil)
             errorMessage = message

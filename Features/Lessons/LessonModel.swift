@@ -76,6 +76,8 @@ final class LessonModel: ObservableObject {
 
     func activate(autoNext: Bool = true) async {
         isActive = true
+        // 返回仍保留的阅读页也算最近打开；沿用已返回的快照，不读取本地未确认的 completed。
+        if let lesson = lesson { service.recordOpened(lesson) }
         if lesson == nil { await load() }
         if let lesson = lesson, isActive {
             // 恢复时同时参考服务端保存的句子索引，区分“上一句已读完”和“下一句刚开始”。
@@ -110,6 +112,8 @@ final class LessonModel: ObservableObject {
             examples.close()
             explanation.close()
             self.lesson = lesson
+            // 正文成功打开后立即写历史；失败或离页的请求不会制造虚假的浏览记录。
+            service.recordOpened(lesson)
             saver.prepare(contentVersion: lesson.version)
             let progress = lesson.restoredProgress
             currentSentenceIndex = progress.sentenceIndex
