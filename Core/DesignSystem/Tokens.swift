@@ -16,6 +16,10 @@ enum Tokens {
         static let textPrimary = adaptive(light: 0x131313, dark: 0xFFFFFF)
         static let textSecondary = adaptive(light: 0xD7D7D7, dark: 0x4C4C4C)
         static let onPrimary = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF)
+        // 播放器按钮底衬复用 Speaker 的深色 #131313，作为蓝底上的半透明叠层。
+        // 两种外观都需要深底衬白图标，因此这里不会随 textPrimary 在深色模式下变白。
+        static let playerControlsBackdrop = Color(uiColor: UIColor(textPrimary)
+            .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))).opacity(0.32)
         static let border = adaptive(light: 0xF2F2F2, dark: 0x393939)
         // 成功色按本次画布读数为 #38AD49，不能沿用旧调研中的 #3BAD49。
         static let success = adaptive(light: 0x38AD49, dark: 0x38AD49)

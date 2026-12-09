@@ -20,6 +20,8 @@ struct LessonView: View {
         LessonPage(lessonId: navigation.lessonId, courseTitle: courseTitle,
                    service: service, navigation: navigation)
             .id(navigation.lessonId)
+            // 请求根布局移除自定义底栏及占位；从任一目录、首页或历史入口进入都生效。
+            .modifier(LessonHidesRootTabBar())
             // 与课程目录一样允许读取跨短暂切 Tab 完成，避免取消旧请求与重入互相卡住。
             .onAppear { Task { await navigation.load() } }
     }
@@ -65,8 +67,8 @@ private struct LessonReaderContent: View {
     let service: LessonsService
 
     var body: some View {
-        // 根层通过 VStack 为胶囊 TabBar 实际分配高度，本页只在剩余内容区域内排版。
-        // VStack 让正文和播放器各占一块实际高度；播放器变高时，滚动区会自动缩短，
+        // 阅读页隐藏根底栏后，正文与播放器共享整个导航内容区。
+        // VStack 让正文和播放器各占一块实际高度；错误提示变高时，滚动区会自动缩短，
         // 而不是被播放器盖住。正文自身的 padding 继续为最后一句保留底部阅读间距。
         VStack(spacing: 0) {
             lessonContent
@@ -132,7 +134,8 @@ private struct LessonReaderContent: View {
     private var lessonContent: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                // 工具行与正文只留 4pt；空的错误/能力区块不再累加 16pt 的段落间距。
+                LazyVStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                     if let lesson = model.lesson {
                         // 标题与完成胶囊共用一行，语言、听写及四个偏好共用横向工具行。
                         // 听写沿用本页已有模型，返回正文后仍能恢复待确认提交。
@@ -155,7 +158,9 @@ private struct LessonReaderContent: View {
                         Button("重试加载") { Task { await model.retry() } }
                     }
                 }
-                .padding(Tokens.Spacing.lg)
+                .padding(.horizontal, Tokens.Spacing.lg)
+                .padding(.top, Tokens.Spacing.xs)
+                .padding(.bottom, Tokens.Spacing.sm)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(LessonLookupScrollProbe(viewport: lookupViewport))
             }
@@ -179,21 +184,12 @@ private struct LessonReaderContent: View {
     /// 整块图文只在非盲听时构建，既减少视图嵌套，也保证辅助功能树不残留隐藏原句。
     @ViewBuilder
     private func visibleLesson(_ lesson: LessonDetail) -> some View {
-        // 关联列表独立请求，不参与正文或音频的加载；无关联时不构建标题和详情入口。
-        // 放在非盲听内容中，避免通过语法标题提前提示本课的语言知识点。
-        LessonGrammarPointsView(lessonId: lesson.id, service: service)
+        // 关联语法与能力说明放在句子列表之后，工具行下面直接开始读第一句。
+        // 它们仍属于非盲听区域，隐藏全文时不会通过这些说明泄露原句。
         // 听写入口已移到头部工具行；统计继续在现有听写页展示，正文不再重复占一块空间。
         if lesson.sentences.isEmpty {
             Text("暂无课文内容。")
         }
-        if let notice = model.speaking.capabilityMessage {
-            // 入口禁用时仍说明原因，并保留能力查询的重试操作。
-            Text(notice).foregroundStyle(Tokens.Colors.textSecondary)
-            Button("重试跟读服务") { Task { await model.speaking.refreshCapability() } }
-                .disabled(model.speaking.isChecking)
-        }
-        // 能力只在整页查询一次；不可用原因集中显示，每句的入口仍可见但置灰。
-        ExamplesCapabilityView(model: model.examples)
         // 紧凑列表单独观察阅读偏好；句子仍使用原始零基索引，供播放和滚动定位复用。
         // 大字号只提高 Dynamic Type 下限，紧凑行内的 ScaledMetric 随环境缩放。
         // 选区共享给覆盖层，例句和详解继续使用列表的大半屏；所有入口沿用当前账号服务。
@@ -201,6 +197,14 @@ private struct LessonReaderContent: View {
                            openDictation: { index in openDictation(lesson: lesson, index: index) },
                            lookupSelection: $lookupSelection)
         .modifier(LessonReadingTextSize(largeText: preferences.largeText))
+        LessonGrammarPointsView(lessonId: lesson.id, service: service)
+        if let notice = model.speaking.capabilityMessage {
+            // 入口禁用时仍说明原因，并保留能力查询的重试操作，不占据首句上方空间。
+            Text(notice).foregroundStyle(Tokens.Colors.textTertiary)
+            Button("重试跟读服务") { Task { await model.speaking.refreshCapability() } }
+                .disabled(model.speaking.isChecking)
+        }
+        ExamplesCapabilityView(model: model.examples)
     }
 
     /// 覆盖层使用偶奇填充挖出当前正文的触摸区域：卡外点按只关闭，手柄仍能拖动。
@@ -274,7 +278,7 @@ private struct LessonReaderContent: View {
     @ViewBuilder
     private var audioArea: some View {
         // 蓝卡始终存在：无媒体或尚未就绪时，禁用原音频操作，仍可用底栏切换课文和句子。
-        // 加载、错误及缺媒体说明放在蓝卡下方，避免提示把七键控制栏拆散。
+        // 加载状态只出现在蓝卡标题旁；错误和缺媒体说明仍保留可操作的重试入口。
         VStack(spacing: Tokens.Spacing.xs) {
             if preferences.blindMode, let lesson = model.lesson, !lesson.sentences.isEmpty {
                 // 底栏已有上一句/下一句，这里只报句数，不重复按钮，也不泄露盲听原句。
@@ -282,12 +286,10 @@ private struct LessonReaderContent: View {
             }
             LessonPlayerControls(model: model, navigation: navigation, audio: model.audio,
                                  lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
-            if model.isLoading || model.isLoadingAudio {
-                ProgressView("正在读取音频…")
-            } else if model.media == nil, model.audioErrorMessage == nil, model.lesson != nil {
+            // 加载中不插入额外一行，避免下载开始/结束时把播放器与正文一起顶动。
+            if !model.isLoading && !model.isLoadingAudio,
+               model.media == nil, model.audioErrorMessage == nil, model.lesson != nil {
                 missingAudio
-            } else if model.lesson == nil {
-                Text("课文加载后可播放音频或整篇朗读。")
             }
             if let message = model.audioErrorMessage {
                 Text(message)
@@ -303,7 +305,7 @@ private struct LessonReaderContent: View {
         }
         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
         .tracking(Tokens.Typography.bodyTextSmall.letterSpacing)
-        .padding(.vertical, Tokens.Spacing.xs)
+        .padding(.vertical, Tokens.Spacing.xxs)
         .accessibilityIdentifier("lesson.player")
     }
 
@@ -340,7 +342,7 @@ private struct LessonReaderContent: View {
 /// 蓝卡把标题、进度、七个控制按钮各放一行，提示信息则留在卡片下方。
 /// 直接观察 audio：播放时间和循环模式属于子对象，不能只依赖 model 的更新通知。
 @MainActor
-private struct LessonPlayerControls: View {
+struct LessonPlayerControls: View {
     @ObservedObject var model: LessonModel
     @ObservedObject var navigation: LessonNavigationModel
     @ObservedObject var audio: LessonAudioPlayer
@@ -352,23 +354,41 @@ private struct LessonPlayerControls: View {
 
     var body: some View {
         VStack(spacing: Tokens.Spacing.xs) {
-            VStack(spacing: Tokens.Spacing.xxs) {
-                Text(model.lesson?.title ?? "课文音频")
-                    .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
-                    // 长标题只在视觉上尾部省略；VoiceOver 仍能朗读完整的课文标题。
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 0) {
+                HStack(spacing: Tokens.Spacing.xs) {
+                    Text(model.lesson?.title ?? "课文音频")
+                        .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .semibold)
+                        // 长标题只在视觉上尾部省略；VoiceOver 仍能朗读完整的课文标题。
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // 固定小格只改变内容、不改变行高；包括下载结束后 AVPlayer 准备媒体的短暂阶段。
+                    // 无可见文字提示，但 VoiceOver 仍能获知加载状态。
+                    ZStack {
+                        if model.isLoading || model.isLoadingAudio || (model.media != nil && !audio.isReady && audio.errorMessage == nil && model.audioErrorMessage == nil) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Tokens.Colors.onPrimary)
+                                .accessibilityLabel("音频加载中")
+                                .accessibilityIdentifier("lesson.player.loading")
+                        }
+                    }
+                    .frame(width: 16, height: 16)
+                }
                 progressRow
                 LessonTransportControls(model: model, navigation: navigation,
                                         lookAhead: lookAhead, autoNext: autoNext)
+                    // 在蓝色播放器内叠加深色半透明底，白色图标在明暗主题中都保持清楚。
+                    .background(Tokens.Colors.playerControlsBackdrop,
+                                in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
             }
             .buttonStyle(.plain)
             .foregroundStyle(Tokens.Colors.onPrimary)
             .tint(Tokens.Colors.onPrimary)
-            // 内外各 8pt：375pt 屏幕剩余 343pt，每键约 49pt；320pt 时每键约 41pt。
-            // 按钮允许横向收窄，但高度保持至少 44pt，不用固定最小宽度撑出屏幕。
-            .padding(Tokens.Spacing.xs)
+            // 横向内外各 8pt，保留七键的弹性宽度；纵向只留 4pt，按钮仍保持 44pt 点击高度。
+            // 不用压缩触摸区域换取紧凑外观，较大的辅助字号仍可按内容自然增高。
+            .padding(.horizontal, Tokens.Spacing.xs)
+            .padding(.vertical, Tokens.Spacing.xxs)
             .background(Tokens.Colors.primary, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
 
             if model.media != nil, model.sentenceLoopUnavailable {

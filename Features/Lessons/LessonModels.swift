@@ -5,6 +5,31 @@ struct LessonCourse: Decodable, Identifiable {
     let id: String
     let title: String
     let description: String
+    let lessonCount: Int
+    let completedCount: Int
+
+    /// 空课程不能算完成；也不能使用 >=，否则异常的超额计数会被误认成已完成。
+    var isCompleted: Bool { lessonCount > 0 && completedCount == lessonCount }
+
+    init(id: String, title: String, description: String, lessonCount: Int = 0, completedCount: Int = 0) {
+        self.id = id
+        self.title = title
+        self.description = description
+        self.lessonCount = lessonCount
+        self.completedCount = completedCount
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, description, lessonCount, completedCount }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        description = try values.decode(String.self, forKey: .description)
+        // 兼容旧响应或 null：未知计数按 0 显示，绝不拿本机历史猜测服务端完成数。
+        lessonCount = try values.decodeIfPresent(Int.self, forKey: .lessonCount) ?? 0
+        completedCount = try values.decodeIfPresent(Int.self, forKey: .completedCount) ?? 0
+    }
 }
 
 struct LessonSummary: Decodable, Identifiable {
@@ -13,6 +38,30 @@ struct LessonSummary: Decodable, Identifiable {
     let title: String
     let currentVersion: Int
     let updatedAt: String
+    let completed: Bool
+
+    init(id: String, courseId: String, title: String, currentVersion: Int, updatedAt: String,
+         completed: Bool = false) {
+        self.id = id
+        self.courseId = courseId
+        self.title = title
+        self.currentVersion = currentVersion
+        self.updatedAt = updatedAt
+        self.completed = completed
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, courseId, title, currentVersion, updatedAt, completed }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        courseId = try values.decode(String.self, forKey: .courseId)
+        title = try values.decode(String.self, forKey: .title)
+        currentVersion = try values.decode(Int.self, forKey: .currentVersion)
+        updatedAt = try values.decode(String.self, forKey: .updatedAt)
+        // 旧服务器缺少此字段时保守地显示未完成；新版正文是否完成由服务器负责判断。
+        completed = try values.decodeIfPresent(Bool.self, forKey: .completed) ?? false
+    }
 
     var updatedAtText: String {
         let formatter = ISO8601DateFormatter()

@@ -7,6 +7,7 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     let content: Content
     let bar: Bar
     @State private var keyboardVisible = false
+    @State private var pageHidesBar = false
 
     init(@ViewBuilder content: () -> Content, @ViewBuilder bar: () -> Bar) {
         self.content = content()
@@ -19,7 +20,8 @@ struct RootTabLayout<Content: View, Bar: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 软件键盘出现时移除底栏及其占位，避免底栏随可用区域缩小而升到键盘上方。
             // 页面仍遵守系统键盘安全区，所以聊天输入栏直接贴住键盘，不需要手算键盘高度。
-            if !keyboardVisible {
+            // 阅读页通过偏好向根层申请隐藏；移除整个栏而非设为透明，正文才能获得释放的高度。
+            if !keyboardVisible && !pageHidesBar {
                 bar
                     // 立即移除栏本身，避免默认淡出期间仍能看到它随键盘向上移动。
                     // 下方的键盘动画只负责页面可用高度变化，Tab 选中胶囊仍使用原来的滑动动画。
@@ -28,6 +30,7 @@ struct RootTabLayout<Content: View, Bar: View>: View {
         }
         // 只有背景延伸至 Home 指示条；按钮和页面内容仍留在容器安全区内。
         .background(Tokens.Colors.background.ignoresSafeArea(.container, edges: .bottom))
+        .onPreferenceChange(RootTabBarHiddenKey.self) { pageHidesBar = $0 }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
             guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             // 本应用只支持单窗口、竖屏 iPhone。通知中的矩形使用屏幕坐标，必须与屏幕范围比较；
@@ -46,6 +49,28 @@ struct RootTabLayout<Content: View, Bar: View>: View {
         withAnimation(.easeOut(duration: duration)) {
             keyboardVisible = visible
         }
+    }
+}
+
+/// 仅可见的阅读页上报隐藏请求；返回目录后恢复默认 false，不把底栏状态存成全局开关。
+/// 多个子视图同时报告时取“或”，避免普通页面的默认值覆盖阅读页的请求。
+struct RootTabBarHiddenKey: PreferenceKey {
+    static var defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = nextValue() || value
+    }
+}
+
+/// NavigationStack 会缓存已进入的页面，所以用出现/消失状态限制请求的有效期。
+/// 这样从首页、历史或搜索打开课文都能复用同一规则，返回后也不会残留隐藏状态。
+struct LessonHidesRootTabBar: ViewModifier {
+    @State private var isVisible = false
+
+    func body(content: Content) -> some View {
+        content
+            .preference(key: RootTabBarHiddenKey.self, value: isVisible)
+            .onAppear { isVisible = true }
+            .onDisappear { isVisible = false }
     }
 }
 

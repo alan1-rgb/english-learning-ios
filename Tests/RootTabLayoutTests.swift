@@ -66,6 +66,34 @@ final class RootTabLayoutTests: XCTestCase {
                        try frame("layout.bar", in: window).minY, accuracy: 1)
     }
 
+    func testReaderPushRemovesBarSpaceAndPopRestoresIt() async throws {
+        // 使用生产修饰器与真实 NavigationStack 推入/返回，覆盖视图缓存和偏好向上传递。
+        let route = ReaderLayoutRoute()
+        let controller = UIHostingController(rootView: ReaderLayoutFixture(route: route))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await waitUntil(window) { self.find("layout.bar", in: window) != nil }
+
+        route.showsReader = true
+        try await waitUntil(window) {
+            self.find("layout.bar", in: window) == nil &&
+                abs(((try? self.frame("layout.footer", in: window).maxY) ?? 0)
+                    - controller.view.safeAreaLayoutGuide.layoutFrame.maxY) < 1
+        }
+        XCTAssertNil(find("layout.bar", in: window))
+        XCTAssertEqual(try frame("layout.footer", in: window).maxY,
+                       controller.view.safeAreaLayoutGuide.layoutFrame.maxY, accuracy: 1,
+                       "阅读页播放器应到达安全区下沿，不能保留主菜单的空白")
+
+        route.showsReader = false
+        try await waitUntil(window) { self.find("layout.bar", in: window) != nil }
+        XCTAssertNotNil(find("layout.bar", in: window), "返回目录后必须恢复主菜单")
+    }
+
     func testKeyboardVisibilityIgnoresOffscreenAndZeroHeightFrames() {
         let screen = CGRect(x: 0, y: 0, width: 390, height: 844)
         XCTAssertTrue(RootKeyboardVisibility.isVisible(
@@ -175,6 +203,38 @@ private struct LayoutFixture: View {
 
     private var footer: some View {
         LayoutProbe(identifier: "layout.footer").frame(height: 80)
+    }
+}
+
+/// 路由状态只供测试驱动真实 push/pop，不连接登录会话或网络。
+@MainActor
+private final class ReaderLayoutRoute: ObservableObject {
+    @Published var showsReader = false
+}
+
+private struct ReaderLayoutFixture: View {
+    @ObservedObject var route: ReaderLayoutRoute
+
+    var body: some View {
+        RootTabLayout {
+            TabView {
+                NavigationStack {
+                    Text("课程列表")
+                        .navigationDestination(isPresented: $route.showsReader) {
+                            VStack(spacing: 0) {
+                                ScrollView { Color.clear.frame(height: 1_200) }
+                                LayoutProbe(identifier: "layout.footer").frame(height: 80)
+                            }
+                            .modifier(LessonHidesRootTabBar())
+                        }
+                }
+                .tabItem { Label("课文", systemImage: "book") }
+                .toolbar(.hidden, for: .tabBar)
+            }
+            .toolbar(.hidden, for: .tabBar)
+        } bar: {
+            LayoutProbe(identifier: "layout.bar").frame(height: 62)
+        }
     }
 }
 
