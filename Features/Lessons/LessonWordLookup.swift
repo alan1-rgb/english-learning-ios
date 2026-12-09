@@ -4,6 +4,8 @@ import Foundation
 struct LessonLookupWord: Identifiable, Equatable {
     let range: NSRange
     let text: String
+    // 单词恰好占满一句（如 Hello）时，长按仍应查词；只有手柄扩选才明确进入整句模式。
+    var coversSentence = false
     var id: Int { range.location }
 
     static func words(in english: String) -> [LessonLookupWord] {
@@ -20,11 +22,11 @@ struct LessonLookupWord: Identifiable, Equatable {
 struct LessonLookupSelection: Identifiable, Equatable {
     let sentenceIndex: Int
     let word: LessonLookupWord
-    var id: String { "\(sentenceIndex)-\(word.range.location)-\(word.range.length)" }
+    var id: String { "\(sentenceIndex)-\(word.range.location)-\(word.range.length)-\(word.coversSentence)" }
     var query: String { word.text.replacingOccurrences(of: "’", with: "'") }
 
     func isSentence(in english: String) -> Bool {
-        word.range == NSRange(location: 0, length: (english as NSString).length)
+        word.coversSentence && word.range == NSRange(location: 0, length: (english as NSString).length)
     }
 }
 
@@ -46,7 +48,8 @@ struct LessonTextSelection: Equatable {
     }
 
     /// 视图被懒加载容器重建时，从已有范围恢复；整句开头可能是引号或 emoji，不能当作单词位置。
-    init?(english: String, range: NSRange) {
+    init?(english: String, word: LessonLookupWord) {
+        let range = word.range
         let words = LessonLookupWord.words(in: english)
         guard range.location >= 0, range.length > 0, NSMaxRange(range) <= (english as NSString).length,
               let first = words.firstIndex(where: { NSIntersectionRange($0.range, range).length > 0 }),
@@ -54,7 +57,7 @@ struct LessonTextSelection: Equatable {
         self.english = english
         self.first = first
         self.last = last
-        includesWholeSentence = range == NSRange(location: 0, length: (english as NSString).length)
+        includesWholeSentence = word.coversSentence && range == NSRange(location: 0, length: (english as NSString).length)
     }
 
     var word: LessonLookupWord {
@@ -64,7 +67,7 @@ struct LessonTextSelection: Equatable {
             ? NSRange(location: 0, length: source.length)
             : NSRange(location: words[first].range.location,
                       length: NSMaxRange(words[last].range) - words[first].range.location)
-        return LessonLookupWord(range: range, text: source.substring(with: range))
+        return LessonLookupWord(range: range, text: source.substring(with: range), coversSentence: includesWholeSentence)
     }
 
     mutating func move(_ handle: Handle, to character: Int) {

@@ -46,7 +46,7 @@ struct LessonInteractiveText: UIViewRepresentable {
         if selectedWord == nil { view.selection = nil }
         else if let word = selectedWord, !view.isDraggingSelection, view.selection?.word != word {
             // LazyVStack 可能重建刚滚入屏幕的 UITextView；从页面选区恢复高亮，不重新查词。
-            view.selection = LessonTextSelection(english: presentation.english ?? "", range: word.range)
+            view.selection = LessonTextSelection(english: presentation.english ?? "", word: word)
         }
         view.setNeedsLayout()
     }

@@ -72,6 +72,16 @@ final class LessonLookupTests: XCTestCase {
         XCTAssertFalse(selection.includesWholeSentence)
     }
 
+    func testSingleWordSentenceStaysDictionaryUntilHandleExpansion() throws {
+        var selection = try XCTUnwrap(LessonTextSelection(english: "Hello", character: 1))
+        XCTAssertFalse(LessonLookupSelection(sentenceIndex: 0, word: selection.word).isSentence(in: "Hello"))
+        let restored = try XCTUnwrap(LessonTextSelection(english: "Hello", word: selection.word))
+        XCTAssertFalse(restored.includesWholeSentence)
+        selection.move(.end, to: 99)
+        XCTAssertTrue(LessonLookupSelection(sentenceIndex: 0, word: selection.word).isSentence(in: "Hello"))
+        XCTAssertTrue(try XCTUnwrap(LessonTextSelection(english: "Hello", word: selection.word)).includesWholeSentence)
+    }
+
     func testHandlesCannotCrossOrIncludeTranslation() throws {
         var selection = try XCTUnwrap(LessonTextSelection(english: "one two three", character: 5))
         selection.move(.start, to: 100)
