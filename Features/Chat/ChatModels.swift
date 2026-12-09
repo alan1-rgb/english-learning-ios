@@ -160,7 +160,10 @@ enum ChatTimestamp {
         guard let date = date(value) else { return value }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
+        // 年份与输出都使用公历和同一时区，用户选择佛历等系统日历时也不会显示非公历年份。
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        formatter.calendar = gregorian
         formatter.timeZone = calendar.timeZone
         if expanded {
             formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -169,7 +172,7 @@ enum ChatTimestamp {
         } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
                   calendar.isDate(date, inSameDayAs: yesterday) {
             formatter.dateFormat = "'昨天 'HH:mm"
-        } else if formatter.calendar.component(.year, from: date) == formatter.calendar.component(.year, from: now) {
+        } else if gregorian.component(.year, from: date) == gregorian.component(.year, from: now) {
             formatter.dateFormat = "MM-dd HH:mm"
         } else {
             formatter.dateFormat = "yyyy-MM-dd HH:mm"

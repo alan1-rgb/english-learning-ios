@@ -192,7 +192,7 @@ final class ChatRecordingLayoutTests: XCTestCase {
     private func host(_ model: ChatVoiceInputModel, width: CGFloat, largeText: Bool = false) throws
         -> (UIWindow, UIHostingController<AnyView>) {
         // 模拟正式输入栏的底边对齐方式，同时在整页根部挂载覆盖层。
-        // 减少动态效果使布局断言不依赖弹簧动画时长，深色测试仍使用真实动态颜色。
+        // 事务禁用测试动画，避免断言依赖动画时长；系统减少动态效果是只读环境值，不强行写入。
         let content = VStack(spacing: 0) {
             Spacer(minLength: 0)
             HStack(alignment: .bottom) {
@@ -201,7 +201,7 @@ final class ChatRecordingLayoutTests: XCTestCase {
             .padding(12)
         }
         .overlay { ChatRecordingOverlay(model: model) }
-        .environment(\.accessibilityReduceMotion, true)
+        .transaction { $0.disablesAnimations = true }
         .dynamicTypeSize(largeText ? .accessibility3 : .large)
         let controller = UIHostingController(rootView: AnyView(content))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
