@@ -140,8 +140,14 @@ final class LessonSelectionTextView: UITextView {
     let endHandle = LessonSelectionHandle(edge: .end)
 
     init() {
-        // 显式使用 TextKit 1，使字形命中和跨行高亮采用同一个 layoutManager。
-        super.init(frame: .zero, textContainer: NSTextContainer(size: .zero))
+        // TextKit 1 需要完整的「文字存储 → 排版管理器 → 容器」关系。
+        // 不能把孤立的 NSTextContainer 传给 UITextView，否则系统会在初始化时抛出异常。
+        let storage = NSTextStorage()
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: .zero)
+        storage.addLayoutManager(manager)
+        manager.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
         isEditable = false
         isSelectable = false
         isScrollEnabled = false
