@@ -159,17 +159,14 @@ struct ChatHistoryView: View {
         .onChange(of: model.voice.usesVoice) { usesVoice in inputFocused = !usesVoice }
     }
 
-    private var capabilitiesUnavailable: Bool {
-        model.capabilities?.configured != true || model.capabilities?.transcriptionAvailable != true
-    }
-
     private var composer: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             // 同步失败不遮住已读历史，重连提示与发送失败分别展示，避免误导用户重复发送。
             if let notice = model.syncNotice {
                 Text(notice).foregroundStyle(Tokens.Colors.textSecondary)
             }
-            if let message = model.capabilityMessage {
+            // 语音模式在录音按钮下显示同一诊断，避免页面上下重复出现错误和重试按钮。
+            if !model.voice.usesVoice, let message = model.capabilityMessage {
                 ChatCapabilityNotice(message: message, isChecking: model.isCheckingCapabilities) {
                     Task { await model.refreshCapabilities() }
                 }
@@ -235,8 +232,9 @@ struct ChatHistoryView: View {
                     .accessibilityIdentifier("chat.send")
                 }
             }
-            if model.voice.usesVoice, capabilitiesUnavailable {
-                Text("语音输入暂不可用，请重新检查服务；仍可使用键盘输入。")
+            // 模型提供具体失败阶段；同一条提示也由 XCTest 验证，视图不再把所有失败压成一句话。
+            if model.voice.usesVoice, let message = model.voiceCapabilityMessage {
+                Text(message)
                     .foregroundStyle(Tokens.Colors.textSecondary)
                 Button("检查语音服务") { Task { await model.refreshCapabilities() } }
                     .disabled(model.isCheckingCapabilities)

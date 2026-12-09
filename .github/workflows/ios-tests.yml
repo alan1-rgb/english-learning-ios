@@ -1,0 +1,123 @@
+name: iOS XCTest
+
+# PR 验收只运行工程校验和 Simulator 单测；本工作流没有 archive、IPA、签名或发布步骤。
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 测试实际提交的分支版本，结果可直接对应 PR 的 head SHA。
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: 校验工程与资源
+        run: |
+          python3 -m venv /tmp/scaffold-venv
+          /tmp/scaffold-venv/bin/pip install PyYAML
+          /tmp/scaffold-venv/bin/python -I Scripts/validate_scaffold.py .
+
+      - name: 生成 XCTest 工程
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+          xcodegen generate --spec project.yml
+
+      - name: 创建干净的 iPhone Simulator
+        id: simulator
+        run: |
+          xcodebuild -runFirstLaunch
+          mkdir -p build
+          xcrun simctl list --json > build/simulators.json
+          python3 -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          # 使用当前 SDK 对应的系统和兼容机型，避免 runner 更新后固定设备名失效。
+          def version(value):
+              parts = [int(part) for part in value.split('.')]
+              major, minor, patch = (parts + [0, 0])[:3]
+              return (major << 16) | (minor << 8) | patch
+
+          inventory = json.loads(Path('build/simulators.json').read_text())
+          sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-version'], text=True).strip()
+          for runtime in inventory['runtimes']:
+              if not runtime['isAvailable'] or '.iOS-' not in runtime['identifier'] or version(runtime['version']) != version(sdk):
+                  continue
+              devices = [device for device in inventory['devicetypes']
+                         if device['name'].startswith('iPhone')
+                         and device['minRuntimeVersion'] <= version(sdk) <= device['maxRuntimeVersion']]
+              if not devices:
+                  continue
+              # 新建设备没有历史登录凭据，单测不会恢复验收账号或访问真实后端。
+              identifier = subprocess.check_output([
+                  'xcrun', 'simctl', 'create', 'PR XCTest iPhone',
+                  devices[-1]['identifier'], runtime['identifier']
+              ], text=True).strip()
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  output.write(f'destination=platform=iOS Simulator,id={identifier}\n')
+              break
+          else:
+              raise SystemExit('没有可用的 iPhone Simulator，不能跳过 XCTest。')
+          PY
+
+      - name: 执行全部 XCTest
+        id: xctest
+        env:
+          TEST_DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: |
+          # test 会真正启动模拟器执行全部测试；不使用 build-for-testing 冒充验收成功。
+          xcodebuild test \
+            -project EnglishLearning.xcodeproj \
+            -scheme EnglishLearning \
+            -configuration Debug \
+            -destination "$TEST_DESTINATION" \
+            -parallel-testing-enabled NO \
+            -derivedDataPath "$PWD/build/TestDerivedData" \
+            -resultBundlePath "$PWD/build/XCTest.xcresult"
+
+      - name: 汇总测试计数
+        if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
+        run: |
+          xcrun xcresulttool get test-results summary --path build/XCTest.xcresult > build/xctest-summary.json
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          result = json.loads(Path('build/xctest-summary.json').read_text())
+          total, passed, failed, skipped = [result[key] for key in
+              ('totalTestCount', 'passedTests', 'failedTests', 'skippedTests')]
+          summary = f'XCTest：总计 {total}，通过 {passed}，失败 {failed}，跳过 {skipped}。'
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              output.write(summary + '\n')
+          # 没执行、失败或跳过都不满足本次全绿要求，结果包保留以便定位问题。
+          if total == 0 or passed != total or failed != 0 or skipped != 0:
+              raise SystemExit('XCTest 未全部通过。')
+          PY
+
+      - name: 保留 XCTest 结果
+        if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: xctest-results
+          path: |
+            build/XCTest.xcresult
+            build/xctest-summary.json
+          if-no-files-found: error
+          retention-days: 14

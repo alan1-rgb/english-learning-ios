@@ -96,6 +96,10 @@ struct LessonSentenceList: View {
                 }
             }
         }
+        // 每侧留出 10pt：默认约 24pt 的文字加上上下留白，单行正文约占 44pt。
+        // 留白加在整行外侧，不修改 UITextView 内部坐标，查词高亮和拖动手柄仍与字形对齐。
+        // 必须先加留白再画背景，当前句的浅蓝色才会覆盖完整句行，展开操作仍在该行下方。
+        .padding(.vertical, 10)
         // 高亮由整行浅蓝底和 VoiceOver 选中状态共同表达，不再画每句的圆角卡片。
         .background(model.highlightedSentenceIndex == index ? Tokens.Colors.surfaceBlue : .clear)
     }

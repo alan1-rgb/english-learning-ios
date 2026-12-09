@@ -10,11 +10,13 @@ struct LessonSentenceText: View {
     let lookup: (LessonLookupWord) -> Void
     @ScaledMetric(relativeTo: .body) private var englishSize = Tokens.Typography.bodyTextMedium.size
     @ScaledMetric(relativeTo: .footnote) private var translationSize = Tokens.Typography.bodyTextSmall.size
-    @ScaledMetric(relativeTo: .body) private var lineHeight = Tokens.Typography.bodyTextMedium.lineHeight
+    // 课文需要比通用 20pt 正文更宽松的行距；24pt 是默认字号的整行高度，不是额外间距。
+    // 与英文字号一起跟随系统大字体缩放，避免辅助字号下仍被限制在 24pt。
+    @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 24
 
     var body: some View {
         LessonInteractiveText(presentation: presentation, index: index, englishSize: englishSize,
-                              translationSize: translationSize, selectedWord: selectedWord,
+                              translationSize: translationSize, lineHeight: lineHeight, selectedWord: selectedWord,
                               selectSentence: selectSentence, lookup: lookup)
             .frame(minHeight: lineHeight, alignment: .leading)
     }
@@ -26,6 +28,8 @@ struct LessonInteractiveText: UIViewRepresentable {
     let index: Int
     let englishSize: CGFloat
     let translationSize: CGFloat
+    // 将外层缩放后的目标行高交给 TextKit，才能同时影响自然换行、测高和选区几何位置。
+    var lineHeight: CGFloat = 24
     var selectedWord: LessonLookupWord? = nil
     let selectSentence: () -> Void
     let lookup: (LessonLookupWord) -> Void
@@ -78,6 +82,14 @@ struct LessonInteractiveText: UIViewRepresentable {
                 .foregroundColor: UIColor(Tokens.Colors.textTertiary),
                 .kern: Tokens.Typography.bodyTextSmall.letterSpacing
             ]))
+        }
+        // 英文和同行小字译文属于同一段落，因此统一设置整段的最小行高。
+        // 只设最小值、不设最大值：中文回退字体、重音符号及辅助大字号仍可按实际需要撑高，避免裁字。
+        // 不插入换行或修改 textContainerInset，已有 UTF-16 选词下标与字形命中坐标保持一致。
+        if result.length > 0 {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.minimumLineHeight = lineHeight
+            result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
         }
         return result
     }

@@ -35,6 +35,8 @@ struct ChatCapabilities: Decodable {
     let configured: Bool
     let transcriptionAvailable: Bool
     let visionAvailable: Bool?
+    // 新后端把慢速看图探测放到后台。旧后端没有此字段时为 nil，不影响语音与文字能力解码。
+    let visionPending: Bool?
     let contextRounds: Int
     let maxTextLength: Int
 }
