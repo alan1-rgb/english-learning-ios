@@ -6,6 +6,10 @@ import Foundation
 @MainActor
 final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDelegate {
     private var task: Task<Void, Never>?
+    private var deadline: Task<Void, Never>?
+    // 阅读卡片与课文共享 AVAudioSession。混音播放只管理自己的 AVAudioPlayer，
+    // 绝不能在结束时 setActive(false)，否则可能把仍在朗读的课文一起停掉。
+    private let mixesWithOthers: Bool
     private var player: AVAudioPlayer?
     private var fileURL: URL?
     private var disposed = false
@@ -16,7 +20,8 @@ final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDe
     private let failed: () -> Void
 
     init(download: @escaping () async throws -> URL, started: @escaping () -> Void,
-         done: @escaping () -> Void, failed: @escaping () -> Void) {
+         done: @escaping () -> Void, failed: @escaping () -> Void, mixesWithOthers: Bool = false) {
+        self.mixesWithOthers = mixesWithOthers
         self.download = download
         self.started = started
         self.done = done
@@ -35,13 +40,20 @@ final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDe
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
+                self.deadline?.cancel()
+                self.deadline = nil
                 self.fileURL = url
                 let player = try AVAudioPlayer(contentsOf: url)
                 player.delegate = self
                 self.player = player
-                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+                // mixWithOthers 保留其他音源；default 不要求系统按 spokenAudio 策略处理其他朗读。
+                // 同 App 内并行播放还依赖下方不取得会话停用权，单加混音标志是不够的。
+                try AVAudioSession.sharedInstance().setCategory(
+                    .playback, mode: self.mixesWithOthers ? .default : .spokenAudio,
+                    options: self.mixesWithOthers ? [.mixWithOthers] : []
+                )
                 try AVAudioSession.sharedInstance().setActive(true)
-                self.ownsAudioSession = true
+                self.ownsAudioSession = !self.mixesWithOthers
                 guard player.prepareToPlay(), player.play() else { throw APIError.invalidResponse }
                 self.started()
             } catch {
@@ -52,6 +64,14 @@ final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDe
                 self.failed()
             }
         }
+        // 词组 TTS 也走这个下载句柄；设置总时限，避免慢流一直占着“正在准备”的状态。
+        deadline = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 25_000_000_000) }
+            catch { return }
+            guard let self = self, !self.disposed else { return }
+            self.dispose()
+            self.failed()
+        }
     }
 
     func dispose() {
@@ -59,6 +79,8 @@ final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDe
         disposed = true
         task?.cancel()
         task = nil
+        deadline?.cancel()
+        deadline = nil
         player?.delegate = nil
         player?.stop()
         player = nil
@@ -89,6 +111,7 @@ final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDe
 
     deinit {
         task?.cancel()
+        deadline?.cancel()
         player?.stop()
         if let fileURL = fileURL { try? FileManager.default.removeItem(at: fileURL) }
         if ownsAudioSession {
