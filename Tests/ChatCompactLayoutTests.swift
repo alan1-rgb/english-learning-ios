@@ -41,7 +41,8 @@ final class ChatCompactLayoutTests: XCTestCase {
     private func measureBubble(text: String, width: CGFloat) async throws -> CGRect {
         let probe = UIView()
         let content = ChatTrailingBubbleLayout {
-            Text(text)
+            // 同时挂载正式的内联时间组件，验证 TimelineView 不会把短消息强行撑满。
+            ChatInlineTimestampText(text: text, timestamp: ISO8601DateFormatter().string(from: Date()))
                 .font(.system(size: 16))
                 .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
                 .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
