@@ -42,7 +42,11 @@ struct LessonInteractiveText: UIViewRepresentable {
         context.coordinator.parent = self
         let content = attributedText
         // 播放刷新不能重装相同文本，否则会抹掉正在拖动的选区和文字排版。
-        if view.attributedText != content { view.attributedText = content }
+        // UIKit 会为中文补上字体回退属性，因此要比较上次输入，不能比较排版后的 attributedText。
+        if context.coordinator.lastContent != content {
+            context.coordinator.lastContent = content
+            view.attributedText = content
+        }
         if selectedWord == nil { view.selection = nil }
         else if let word = selectedWord, !view.isDraggingSelection, view.selection?.word != word {
             // LazyVStack 可能重建刚滚入屏幕的 UITextView；从页面选区恢复高亮，不重新查词。
@@ -81,11 +85,14 @@ struct LessonInteractiveText: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: LessonInteractiveText
         weak var textView: LessonSelectionTextView?
+        var lastContent: NSAttributedString?
         init(parent: LessonInteractiveText) { self.parent = parent }
 
         func install(on view: LessonSelectionTextView) {
             textView = view
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(longPress(_:)))
+            // 标识本功能的手势，避免测试或调试把 UITextView 自带的内部长按识别器当作查词。
+            hold.name = "lesson.lookup.longPress"
             hold.minimumPressDuration = 0.2
             // 按下后移动超过容差会失败，因此滚动课文不会打开查词卡。
             hold.allowableMovement = 10

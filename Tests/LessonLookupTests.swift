@@ -20,7 +20,8 @@ final class LessonLookupTests: XCTestCase {
         let coordinator = text.makeCoordinator()
         let view = LessonSelectionTextView()
         coordinator.install(on: view)
-        let hold = try XCTUnwrap(view.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first)
+        let hold = try XCTUnwrap(view.gestureRecognizers?.first { $0.name == "lesson.lookup.longPress" }
+                                as? UILongPressGestureRecognizer)
         XCTAssertEqual(hold.minimumPressDuration, 0.2)
         XCTAssertEqual(hold.allowableMovement, 10)
         coordinator.selectSentence()
@@ -124,6 +125,8 @@ final class LessonLookupTests: XCTestCase {
         view.attributedText = text.attributedText
         view.layoutIfNeeded()
         let initialSize = view.sizeThatFits(CGSize(width: 100, height: 1000))
+        // 以首次排版后的副本作基准，保留系统为中文补充的字体属性，检查选区操作本身没有改文字。
+        let laidOutContent = NSAttributedString(attributedString: view.attributedText)
         view.selection = try XCTUnwrap(LessonTextSelection(english: "Hello, world!", character: 8))
         view.layoutIfNeeded()
         XCTAssertFalse(view.startHandle.isHidden)
@@ -137,7 +140,8 @@ final class LessonLookupTests: XCTestCase {
         view.layoutIfNeeded()
         XCTAssertTrue(view.startHandle.isHidden)
         XCTAssertTrue(view.endHandle.isHidden)
-        XCTAssertEqual(view.attributedText, text.attributedText)
+        XCTAssertEqual(view.attributedText, laidOutContent)
+        XCTAssertEqual(view.text, text.attributedText.string)
         XCTAssertEqual(view.sizeThatFits(CGSize(width: 100, height: 1000)), initialSize,
                        "关闭只移除临时高亮和手柄，正文高度和排版不能变化")
     }
