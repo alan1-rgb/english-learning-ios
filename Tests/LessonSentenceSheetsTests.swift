@@ -75,10 +75,12 @@ final class LessonSentenceSheetsTests: XCTestCase {
         let target = sentenceTarget()
         let (window, controller) = try host(examples, unusedExplanation(), harness: harness)
         examples.open(target)
-        await fulfillment(of: [started], timeout: 3)
+        // 先等待 UIKit 完成呈现，再等待网络事件；模拟器首次挂载和动画耗时不应算进请求的 3 秒预算。
+        // 请求仍必须由生产 sheet 的 task 自动发起，测试不会手动调用 generate 绕过界面接线。
         try await waitUntil("挂起请求对应的例句 sheet 已呈现", in: window) {
             self.presentedSheet(controller) != nil
         }
+        await fulfillment(of: [started], timeout: 3)
         XCTAssertTrue(examples.isGenerating)
         await examples.generateIfNeeded(for: target)
         XCTAssertEqual(exampleRequests(harness).count, 1, "正在请求时重复 task 不能创建第二条连接")
@@ -126,10 +128,12 @@ final class LessonSentenceSheetsTests: XCTestCase {
         let newTarget = sentenceTarget(version: 5, index: 1)
         let (window, controller) = try host(examples, unusedExplanation(), harness: harness)
         examples.open(oldTarget)
-        await fulfillment(of: [started], timeout: 3)
+        // 把“视图已经呈现”和“自动请求已经开始”分成两个可观察条件，避免冷启动挤占网络等待时间。
+        // 仍检查原请求开始、被取消和新句请求的完整链路，不跳过任何请求生命周期断言。
         try await waitUntil("切句前 sheet 已呈现", in: window) {
             self.presentedSheet(controller) != nil
         }
+        await fulfillment(of: [started], timeout: 3)
 
         // 不先关闭 UIKit sheet，直接改变生产模型目标，覆盖 .task(id: target) 的重新执行。
         examples.open(newTarget)

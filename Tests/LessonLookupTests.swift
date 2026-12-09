@@ -237,9 +237,14 @@ final class LessonLookupTests: XCTestCase {
         manager.enumerateEnclosingRects(forGlyphRange: selectedGlyphs, withinSelectedGlyphRange: selectedGlyphs,
                                         in: view.textContainer) { rect, _ in expectedRects.append(rect) }
         XCTAssertFalse(expectedRects.isEmpty)
+        // 21.6pt 是小数行高；CALayer 的 frame 由 position 和 bounds 换算，浮点加减不能用 == 比较。
+        // 容差仅 0.001pt，远小于一个屏幕像素：实际错行或可见的偏移仍会失败，并输出矩形便于定位。
+        let actualRects = (view.layer.sublayers ?? []).filter { $0.backgroundColor != nil }.map(\.frame)
         for rect in expectedRects {
-            XCTAssertTrue(view.layer.sublayers?.contains { $0.frame == rect && $0.backgroundColor != nil } == true,
-                          "选中词的高亮层必须跟随新行高后的实际字形位置")
+            XCTAssertTrue(actualRects.contains {
+                abs($0.minX - rect.minX) < 0.001 && abs($0.minY - rect.minY) < 0.001 &&
+                abs($0.width - rect.width) < 0.001 && abs($0.height - rect.height) < 0.001
+            }, "高亮应贴合字形：expected=\(rect)，actual=\(actualRects)")
         }
     }
 
