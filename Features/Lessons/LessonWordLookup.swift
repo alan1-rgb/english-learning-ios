@@ -1,16 +1,13 @@
 import Foundation
 
-/// 词典查询保留缩写和连字符，但不把标点或中文译文作为英文单词发送。
-/// NSRange 使用 UTF-16 下标，与 UITextView 的点击范围一致；不能拿 Swift 字符数替代。
+/// UITextView 的位置使用 UTF-16；emoji、重音字母不能用 Swift 的字符数量换算。
 struct LessonLookupWord: Identifiable, Equatable {
     let range: NSRange
     let text: String
     var id: Int { range.location }
 
-    var url: URL { URL(string: "lesson-word://lookup/\(range.location)")! }
-
     static func words(in english: String) -> [LessonLookupWord] {
-        // Latin 与组合音标保留 café / café 等原文，不把带重音的词截成错误查询。
+        // 缩写、连字符与组合音标属于同一个词，标点和中文译文不成为查词目标。
         let expression = try! NSRegularExpression(pattern: "\\p{Latin}[\\p{Latin}\\p{M}]*(?:['’‐‑-]\\p{Latin}[\\p{Latin}\\p{M}]*)*")
         let source = english as NSString
         return expression.matches(in: english, range: NSRange(location: 0, length: source.length)).map {
@@ -19,10 +16,73 @@ struct LessonLookupWord: Identifiable, Equatable {
     }
 }
 
-/// sheet 的身份包含词的位置，重复出现的同一个单词也能从各自入口打开。
+/// 选区只存在于当前阅读页；重复词和不同长度的选区都有不同身份，不会串用上一张释义卡。
 struct LessonLookupSelection: Identifiable, Equatable {
     let sentenceIndex: Int
     let word: LessonLookupWord
-    var id: String { "\(sentenceIndex)-\(word.id)" }
+    var id: String { "\(sentenceIndex)-\(word.range.location)-\(word.range.length)" }
     var query: String { word.text.replacingOccurrences(of: "’", with: "'") }
+
+    func isSentence(in english: String) -> Bool {
+        word.range == NSRange(location: 0, length: (english as NSString).length)
+    }
+}
+
+/// 将手柄位置吸附到完整单词，纯数据计算可以直接用 XCTest 验证。
+/// 两个手柄不能越过彼此：拖过另一端时保留至少一个词，避免负长度或空查询。
+struct LessonTextSelection: Equatable {
+    enum Handle { case start, end }
+    let english: String
+    private(set) var first: Int
+    private(set) var last: Int
+    private(set) var includesWholeSentence = false
+
+    init?(english: String, character: Int) {
+        let words = LessonLookupWord.words(in: english)
+        guard let index = words.firstIndex(where: { NSLocationInRange(character, $0.range) }) else { return nil }
+        self.english = english
+        first = index
+        last = index
+    }
+
+    /// 视图被懒加载容器重建时，从已有范围恢复；整句开头可能是引号或 emoji，不能当作单词位置。
+    init?(english: String, range: NSRange) {
+        let words = LessonLookupWord.words(in: english)
+        guard range.location >= 0, range.length > 0, NSMaxRange(range) <= (english as NSString).length,
+              let first = words.firstIndex(where: { NSIntersectionRange($0.range, range).length > 0 }),
+              let last = words.lastIndex(where: { NSIntersectionRange($0.range, range).length > 0 }) else { return nil }
+        self.english = english
+        self.first = first
+        self.last = last
+        includesWholeSentence = range == NSRange(location: 0, length: (english as NSString).length)
+    }
+
+    var word: LessonLookupWord {
+        let words = LessonLookupWord.words(in: english)
+        let source = english as NSString
+        let range = includesWholeSentence
+            ? NSRange(location: 0, length: source.length)
+            : NSRange(location: words[first].range.location,
+                      length: NSMaxRange(words[last].range) - words[first].range.location)
+        return LessonLookupWord(range: range, text: source.substring(with: range))
+    }
+
+    mutating func move(_ handle: Handle, to character: Int) {
+        let words = LessonLookupWord.words(in: english)
+        // 行间空白也吸附最近的词；超出英文边界会夹在首尾，不会把行内中文译文带入查询。
+        let index = words.indices.min { left, right in
+            distance(character, to: words[left].range) < distance(character, to: words[right].range)
+        } ?? first
+        switch handle {
+        case .start: first = min(index, last)
+        case .end: last = max(index, first)
+        }
+        includesWholeSentence = first == 0 && last == words.count - 1
+    }
+
+    private func distance(_ character: Int, to range: NSRange) -> Int {
+        if character < range.location { return range.location - character }
+        if character >= NSMaxRange(range) { return character - NSMaxRange(range) + 1 }
+        return 0
+    }
 }

@@ -43,14 +43,43 @@ final class DictionaryPronunciationModel: ObservableObject {
         })
     }
 
-    convenience init(service: DictionaryService) {
+    convenience init(service: DictionaryService, mixesWithOthers: Bool = false) {
         self.init(recorded: { word, accent, started, done, failed in
             DictionaryRecordedAudio(download: { try await service.pronunciation(id: word.id, accent: accent) },
-                                    started: started, done: done, failed: failed)
+                                    started: started, done: done, failed: failed, mixesWithOthers: mixesWithOthers)
         }, tts: { word, _, started, done, failed in
-            // 与现有课文/聊天共用服务端 TTS；合成的声音由账号的服务端配置决定。
-            TTSService(client: service.client).prepare(text: word.word, started: started, done: done, failed: failed)
+            // 普通词典沿用流式 TTS；阅读卡片必须让真人与回落发音都遵守同一混音策略。
+            // 原 TTSSystemAudio 会停用共享会话，所以卡片将同一 TTS 响应暂存后交给混音播放器。
+            // 合成音色仍由账号服务端配置决定，不能承诺回落时保留所选英美真人口音。
+            if mixesWithOthers {
+                return DictionaryRecordedAudio(
+                    download: { try await Self.mixedSpeechFile(text: word.word, client: service.client) },
+                    started: started, done: done, failed: failed, mixesWithOthers: true
+                )
+            }
+            return TTSService(client: service.client).prepare(text: word.word, started: started, done: done, failed: failed)
         })
+    }
+
+    /// 仍请求已有 streamSpeech 接口，不新增服务端 API。临时文件由 DictionaryRecordedAudio 删除。
+    /// 短词/词组最多缓存 8 MiB；总下载时限由播放句柄负责，取消后也不会留下文件。
+    private static func mixedSpeechFile(text: String, client: APIClient) async throws -> URL {
+        var bytes = Data()
+        try await client.streamSpeech(text: text) { chunk in
+            try Task.checkCancellation()
+            guard bytes.count + chunk.count <= 8 * 1024 * 1024 else { throw APIError.invalidResponse }
+            bytes.append(chunk)
+        }
+        try Task.checkCancellation()
+        guard !bytes.isEmpty else { throw APIError.invalidResponse }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lookup-\(UUID().uuidString).audio")
+        do {
+            try bytes.write(to: url, options: .atomic)
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
     }
 
     func play(word: DictionaryWord, accent: DictionaryAccent) {

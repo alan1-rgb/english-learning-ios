@@ -56,6 +56,10 @@ private struct LessonReaderContent: View {
     // 听写模型由课文页持有，返回正文再进入时保留待确认提交和原幂等键。
     @State private var sentenceDictation: DictationModel?
     @State private var showsSentenceDictation = false
+    // 释义卡属于阅读页覆盖层，正文和底部播放器的实际高度不随卡片出现而变化。
+    @State private var lookupSelection: LessonLookupSelection?
+    @State private var lookupExplanation: LessonExplanationTarget?
+    @StateObject private var lookupViewport = LessonLookupViewport()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let courseTitle: String
@@ -71,6 +75,9 @@ private struct LessonReaderContent: View {
                 // 播放器外侧改用 8pt 留白，为同排七个按钮保留宽度；正文仍沿用原来的阅读边距。
                 .padding(.horizontal, Tokens.Spacing.xs)
                 .background(Tokens.Colors.background)
+        }
+        .overlayPreferenceValue(LessonLookupAnchorKey.self) { anchors in
+            lookupOverlay(anchors: anchors)
         }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
@@ -90,7 +97,31 @@ private struct LessonReaderContent: View {
         .task { await model.reading.refreshCapability() }
         .task { await model.speaking.refreshCapability() }
         .task { await model.examples.refreshCapability() }
-        .onDisappear { model.deactivate() }
+        .onDisappear {
+            lookupSelection = nil
+            lookupViewport.restore()
+            model.deactivate()
+        }
+        .onChange(of: lookupSelection) { selection in
+            if selection == nil { lookupViewport.restore() }
+        }
+        .onChange(of: preferences.lessonLanguage) { _ in lookupSelection = nil }
+        .sheet(isPresented: Binding(get: { lookupExplanation != nil }, set: { if !$0 { lookupExplanation = nil } }),
+               onDismiss: { model.explanation.close() }) {
+            if let target = lookupExplanation {
+                NavigationStack {
+                    ScrollView {
+                        LessonExplanationView(model: model.explanation, target: target, onWillOpen: {})
+                            .padding(Tokens.Spacing.md)
+                    }
+                    .navigationTitle("句子详解")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) {
+                        Button("关闭") { lookupExplanation = nil }
+                    } }
+                    .onAppear { model.explanation.open(target) }
+                }
+            }
+        }
         .onChange(of: preferences.autoNext) { _ in
             // 当前队列已经按旧偏好准备音频，先停止；下次播放使用新偏好，避免意外多播一句。
             model.suspend()
@@ -98,6 +129,8 @@ private struct LessonReaderContent: View {
         .onChange(of: preferences.blindMode) { blind in
             // 跟读面板持有原句和录音草稿，进入盲听时收好草稿；原音频及课文 TTS 继续播放。
             if blind {
+                lookupSelection = nil
+                lookupExplanation = nil
                 model.speaking.close()
                 model.examples.close()
                 // 盲听不能继续展示或生成带原句内容的讲解，旧流也必须立即取消。
@@ -142,13 +175,15 @@ private struct LessonReaderContent: View {
                 }
                 .padding(Tokens.Spacing.lg)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(LessonLookupScrollProbe(viewport: lookupViewport))
             }
             // 正文插入后再定位恢复的句子；不依赖索引变化（恢复到第 0 句时值可能没有变化）。
             .onChange(of: model.lesson?.id) { _ in
                 proxy.scrollTo(model.currentSentenceIndex, anchor: .center)
             }
             .onChange(of: model.highlightedSentenceIndex) { index in
-                guard let index = index else { return }
+                // 音频可以继续切句，但查词时不追随播放滚动，防止手柄从手指下移走。
+                guard let index = index, lookupSelection == nil else { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
                     proxy.scrollTo(index, anchor: .center)
                 }
@@ -179,11 +214,51 @@ private struct LessonReaderContent: View {
         ExamplesCapabilityView(model: model.examples)
         // 紧凑列表单独观察阅读偏好；句子仍使用原始零基索引，供播放和滚动定位复用。
         // 大字号只提高 Dynamic Type 下限，紧凑行内的 ScaledMetric 随环境缩放。
-        // 查词 sheet 与内嵌讲解都沿用本页服务，不重新创建或读取下一账号的客户端。
-        LessonSentenceList(model: model, preferences: preferences, lesson: lesson, service: service) { index in
-            openDictation(lesson: lesson, index: index)
-        }
+        // 选区共享给覆盖层；服务仍绑定进入本页时的账号，不读取下一账号的客户端。
+        LessonSentenceList(model: model, preferences: preferences, lesson: lesson, service: service,
+                           openDictation: { index in openDictation(lesson: lesson, index: index) },
+                           lookupSelection: $lookupSelection)
         .modifier(LessonReadingTextSize(largeText: preferences.largeText))
+    }
+
+    /// 覆盖层使用偶奇填充挖出当前正文的触摸区域：卡外点按只关闭，手柄仍能拖动。
+    /// 卡片有固定的可用高度和内部滚动，大字号不会把正文推出屏幕。
+    @ViewBuilder
+    private func lookupOverlay(anchors: [Int: Anchor<CGRect>]) -> some View {
+        if let selection = lookupSelection, let lesson = model.lesson,
+           lesson.sentences.indices.contains(selection.sentenceIndex) {
+            GeometryReader { geometry in
+                let sentence = lesson.sentences[selection.sentenceIndex]
+                let rect = anchors[selection.sentenceIndex].map { geometry[$0] } ?? .zero
+                let height = min(360.0, max(200.0, geometry.size.height * 0.48))
+                let cardRect = CGRect(x: 0, y: geometry.size.height - height,
+                                      width: geometry.size.width, height: height)
+                ZStack(alignment: .bottom) {
+                    Color.clear
+                        .contentShape(LessonLookupDismissShape(selectionRect: rect), eoFill: true)
+                        .onTapGesture { lookupSelection = nil }
+                        .accessibilityLabel("关闭释义卡")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("lesson.lookup.dismissOutside")
+                    LessonLookupCard(query: selection.query, isSentence: selection.isSentence(in: sentence.text),
+                                     translation: sentence.translation,
+                                     source: DictionaryLessonSource(lessonId: lesson.id, contentVersion: lesson.version,
+                                                                    sentenceIndex: selection.sentenceIndex),
+                                     service: service.dictionaryService,
+                                     onClose: { lookupSelection = nil },
+                                     onExplain: { source in
+                        // 详解继续绑定选中的句子，即使后台播放已走到下一句，也不改变目标。
+                        lookupExplanation = LessonExplanationTarget(lesson: lesson, index: source.sentenceIndex)
+                    })
+                    .frame(height: height)
+                    .background(Tokens.Colors.card)
+                    .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                    .accessibilityIdentifier("lesson.lookup.card")
+                }
+                .onAppear { lookupViewport.reveal(selection: rect, above: cardRect) }
+                .onChange(of: rect) { value in lookupViewport.reveal(selection: value, above: cardRect) }
+            }
+        }
     }
 
     @ViewBuilder

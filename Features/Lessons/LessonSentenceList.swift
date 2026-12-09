@@ -13,7 +13,8 @@ struct LessonSentenceList: View {
     let openDictation: (Int) -> Void
     // 展开位置与 Tab 共用一个页面状态，切换时统一清理旧面板的录音、朗读和生成任务。
     @State private var actions = LessonSentenceActionState()
-    @State private var lookupSelection: LessonLookupSelection?
+    // 选区归阅读页持有，释义卡才能覆盖在 ScrollView 外侧而不挤动原文。
+    @Binding var lookupSelection: LessonLookupSelection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
@@ -30,20 +31,6 @@ struct LessonSentenceList: View {
                     }
                     .id(index)
                 }
-            }
-        }
-        .sheet(item: $lookupSelection) { selection in
-            NavigationStack {
-                // 复用词典搜索、词形还原和详情；这里只提供初始单词和关闭按钮。
-                DictionaryLookupView(service: service.dictionaryService, initialQuery: selection.query,
-                                     lessonSource: DictionaryLessonSource(lessonId: lesson.id,
-                                                                         contentVersion: lesson.version,
-                                                                         sentenceIndex: selection.sentenceIndex))
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("关闭") { lookupSelection = nil }
-                        }
-                    }
             }
         }
         // 半屏挂在列表外层，切句只更新模型目标，不重建或展开正文里的任何一行。
@@ -65,15 +52,18 @@ struct LessonSentenceList: View {
             sentence: sentence, language: preferences.lessonLanguage
         )
         return HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xxs) {
-            LessonSentenceText(presentation: presentation, index: index, selectSentence: {
-                // 译文、标点与文字间空白继续调用原来的播放入口；单词链接独立处理查词。
-                model.selectSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext)
+            LessonSentenceText(presentation: presentation, index: index,
+                               selectedWord: lookupSelection?.sentenceIndex == index ? lookupSelection?.word : nil,
+                               selectSentence: {
+                // 卡片打开时点击选区外的正文只关闭查词；下一次点句才改变播放位置。
+                if lookupSelection != nil { lookupSelection = nil }
+                else { model.selectSentence(index, lookAhead: preferences.lookAhead, autoNext: preferences.autoNext) }
             }, lookup: { word in
-                // 查词详情可以发音，先停止课文及面板音频，避免两个来源同时播放。
-                model.suspend()
+                // 长按和拖手柄不暂停播放器，也不修改阅读进度；查词请求由底部卡片负责。
                 lookupSelection = LessonLookupSelection(sentenceIndex: index, word: word)
             })
             .frame(maxWidth: .infinity, alignment: .leading)
+            .anchorPreference(key: LessonLookupAnchorKey.self, value: .bounds) { [index: $0] }
             .accessibilityIdentifier("lesson.sentence.\(index)")
             .accessibilityAddTraits(model.highlightedSentenceIndex == index ? .isSelected : [])
             .accessibilityHint(playbackHint(sentence))
