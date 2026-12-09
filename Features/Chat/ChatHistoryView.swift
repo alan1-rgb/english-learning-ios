@@ -195,11 +195,6 @@ struct ChatHistoryView: View {
                 }
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
             }
-            if model.reading.isReading {
-                Button { model.reading.stop() } label: {
-                    Label("停止朗读", systemImage: "stop.fill")
-                }
-            }
             if !model.voice.usesVoice {
                 ChatImageInputView(model: model, camera: camera, service: service)
                 if let restored = model.resendDraft {
@@ -353,6 +348,12 @@ private struct ChatTurnView: View {
                     if turn.status == .failed {
                         Text(turn.failureMessage ?? "此轮 AI 回复失败，原消息已保留。")
                             .foregroundStyle(Tokens.Colors.textPrimary)
+                    }
+                    if model.reading.turnID == turn.id && model.reading.isReading {
+                        // 朗读状态放在对应回复气泡内，避免页面底部输入区因状态按钮额外增高。
+                        Label("正在朗读", systemImage: "waveform")
+                            .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                            .foregroundStyle(Tokens.Colors.textSecondary)
                     }
                     if !model.isSending && (turn.status == .failed || turn.status == .pending) {
                         Button(turn.idempotencyKey != nil ? "确认原发送结果" : "检查并重试") {
