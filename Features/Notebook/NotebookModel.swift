@@ -8,6 +8,14 @@ final class NotebookModel: ObservableObject {
     @Published private(set) var words: [NotebookWord] = []
     @Published private(set) var counts: NotebookCounts?
     @Published private(set) var nextAfterId: String?
+    // 自动续页使用成功响应签发的凭据；旧列表底部即使晚触发，也不能读取新筛选的下一页。
+    @Published private(set) var automaticPage: AutomaticPage?
+
+    struct AutomaticPage: Hashable {
+        let generation: UUID
+        let source: NotebookQueryFilter
+        let cursor: String
+    }
     @Published private(set) var hasLoaded = false
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingCounts = false
@@ -50,6 +58,8 @@ final class NotebookModel: ObservableObject {
     func refresh() async {
         guard !isMutating else { return }
         generation = UUID()
+        // 刷新期间撤销底部旧凭据，等首屏成功后再允许自动续页。
+        automaticPage = nil
         let current = generation
         await fetch(afterId: "0", replacing: true)
         guard current == generation else { return }
@@ -82,6 +92,13 @@ final class NotebookModel: ObservableObject {
         await fetch(afterId: cursor, replacing: false)
     }
 
+    /// 底部占位行每次出现时只消费自己的凭据，网络失败后必须由用户点“重试加载”。
+    /// source 也属于身份：favorite 的 "0" 与 paused 的 "0" 是两次不同的分页。
+    func loadAutomatically(_ page: AutomaticPage) async {
+        guard page == automaticPage, page.generation == generation else { return }
+        await loadMore()
+    }
+
     func retry() async {
         guard !isLoading, !isMutating else { return }
         if failedRefresh || !hasLoaded || requiresRefresh {
@@ -109,6 +126,10 @@ final class NotebookModel: ObservableObject {
             paging.accept(page, requestedCursor: afterId)
             pagination = paging
             nextAfterId = paging.nextAfterId
+            // 空页也签发新凭据，底部仍可继续；循环游标已由 NotebookPagination 截断。
+            automaticPage = paging.nextAfterId.map {
+                AutomaticPage(generation: current, source: paging.queryFilter, cursor: $0)
+            }
             if let selected = selectedWord {
                 // 首屏刷新后没有权威行时收起详情，避免第二页旧快照携带过期版本继续写入。
                 selectedWord = words.first { $0.id == selected.id }
@@ -119,6 +140,8 @@ final class NotebookModel: ObservableObject {
         } catch is CancellationError {
         } catch {
             guard current == generation else { return }
+            // 撤销触底凭据，避免 SwiftUI 重建行时连续重试同一个失败请求。
+            automaticPage = nil
             failedRefresh = replacing
             errorMessage = "单词加载失败：\(error.localizedDescription)"
         }

@@ -21,6 +21,22 @@ final class StudyPageLayoutTests: XCTestCase {
         XCTAssertFalse(descendants(window).contains { $0 is UIScrollView },
                        "闪卡页面不能依靠纵向滚动才能找到评分和切词操作")
         for identifier in controls { try assertVisible(identifier, in: window) }
+        // 箭头嵌入卡片边缘，评分至少 64pt；不能用挪到屏幕外的旧导航行冒充紧凑布局。
+        let card = try frame("study.flashcard", in: window)
+        for identifier in ["study.previous", "study.next"] {
+            XCTAssertTrue(card.contains(try frame(identifier, in: window)))
+        }
+        for rating in StudyRating.allCases {
+            XCTAssertGreaterThanOrEqual(try frame("study.rating.\(rating.rawValue)", in: window).height, 64)
+        }
+        XCTAssertLessThanOrEqual(try frame("study.header", in: window).height, 40)
+        XCTAssertLessThanOrEqual(try frame("study.modes", in: window).height, 40)
+        let progressIDs = ["study.progress.learned", "study.progress.bar", "study.progress.remaining", "study.progress.scope"]
+        let progressFrames = try progressIDs.map { try frame($0, in: window) }
+        for (left, right) in zip(progressFrames, progressFrames.dropFirst()) {
+            XCTAssertLessThanOrEqual(left.maxX, right.minX)
+            XCTAssertEqual(left.midY, right.midY, accuracy: 1, "已学数、进度条、剩余数和范围必须同行")
+        }
         let pronunciation = try frame("study.pronunciation", in: window)
         XCTAssertGreaterThanOrEqual(pronunciation.width, 44)
         XCTAssertGreaterThanOrEqual(pronunciation.height, 44)
@@ -30,8 +46,12 @@ final class StudyPageLayoutTests: XCTestCase {
         model.flip()
         try await waitUntil(window) { self.element("study.answer", in: window) != nil }
         try assertVisible("study.answer", in: window)
+        try assertVisible("study.flip.back", in: window)
         for identifier in controls { try assertVisible(identifier, in: window) }
         XCTAssertFalse(descendants(window).contains { $0 is UIScrollView })
+        model.flip()
+        try await waitUntil(window) { self.element("study.answer", in: window) == nil }
+        XCTAssertNotNil(element("study.recall", in: window), "翻回正面后应恢复下半区翻面入口")
     }
 
     func testCorrectSpellingResultKeepsSubmitVisibleOnSmallScreen() async throws {
@@ -40,6 +60,36 @@ final class StudyPageLayoutTests: XCTestCase {
 
     func testIncorrectSpellingResultKeepsSubmitVisibleOnSmallScreen() async throws {
         try await assertSpellingSubmitVisible(answer: "wrong", correct: false)
+    }
+
+    func testDismissingSpellingKeyboardKeepsLettersUntilLeavingCard() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        let signal = SpellingKeyboardSignal()
+        let (window, controller) = try host(SpellingKeyboardFixture(model: model, signal: signal), harness: harness)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitUntil(window) { self.descendants(window).contains { $0 is UITextField } }
+        let input = try XCTUnwrap(descendants(window).compactMap { $0 as? UITextField }.first)
+        // 通过真实 UITextField 输入并收起焦点，验证 FocusState 不会借布局变化清掉 Binding。
+        input.becomeFirstResponder()
+        input.text = "unfinished"
+        input.sendActions(for: .editingChanged)
+        try await waitUntil(window) { model.answer == "unfinished" && input.isFirstResponder }
+        signal.value += 1
+        try await waitUntil(window) { !input.isFirstResponder }
+        XCTAssertEqual(model.answer, "unfinished")
+        XCTAssertNotNil(element("study.spelling.letters", in: window))
+        XCTAssertNil(element("study.spelling.solution", in: window), "输入过程中不能揭晓正确拼写")
+        input.becomeFirstResponder()
+        try await waitUntil(window) { input.isFirstResponder }
+        XCTAssertEqual(input.text, "unfinished")
+        controller.rootView = AnyView(EmptyView())
+        try await waitUntil(window) { model.answer.isEmpty }
+        XCTAssertTrue(server.practiceBodies.isEmpty)
+        XCTAssertTrue(server.spellingBodies.isEmpty)
     }
 
     func testImmersionShowsAnswerAndControlsPlaybackAcrossViewLifecycle() async throws {
@@ -123,7 +173,8 @@ final class StudyPageLayoutTests: XCTestCase {
         )), sessionContext: context)
         let controller = UIHostingController(rootView: AnyView(content.environmentObject(session)))
         // 模拟根页已为自绘底栏扣除的空间；这里不复制或修改 RootTabView 的实现。
-        controller.additionalSafeAreaInsets.bottom = 62
+        // 胶囊 46pt + 内部上下各 4pt + 外侧顶部 4pt；底边不再额外抬高。
+        controller.additionalSafeAreaInsets.bottom = 58
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
@@ -186,6 +237,23 @@ private struct StudyLayoutFlashcard: View {
                                isShowingPreviousCard: false, pronunciation: pronunciation, navigate: { _ in })
                 .frame(width: 343, height: 360)
         }
+    }
+}
+
+/// 模拟父页的卡外点击信号，不修改拼写模型；真实卡片负责把信号转换为收起键盘。
+@MainActor
+private final class SpellingKeyboardSignal: ObservableObject {
+    @Published var value = 0
+}
+
+@MainActor
+private struct SpellingKeyboardFixture: View {
+    @ObservedObject var model: StudyModel
+    @ObservedObject var signal: SpellingKeyboardSignal
+
+    var body: some View {
+        SpellingCardView(model: model, dismissKeyboardSignal: signal.value)
+            .frame(width: 343, height: 400)
     }
 }
 

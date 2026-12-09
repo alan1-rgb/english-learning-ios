@@ -50,7 +50,9 @@ struct RootTabView: View {
             // 底栏由根 VStack 实际分配高度，不再依赖 TabView 向导航栈传递底部 inset。
             CapsuleTabBar(selection: $selection)
                 .padding(.horizontal, Tokens.Spacing.md)
-                .padding(.vertical, Tokens.Spacing.xxs)
+                // 外侧仅保留上方间距，胶囊底边直接贴住 Home 指示条安全区上沿。
+                // 不用 offset 或忽略安全区，避免视觉下移后点击区域仍留在旧位置。
+                .padding(.top, Tokens.Spacing.xxs)
                 .background(Tokens.Colors.background)
         }
         .onPreferenceChange(ChatRecordingOverlaySourceKey.self) { recordingPresentation = $0 }

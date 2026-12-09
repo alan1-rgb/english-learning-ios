@@ -227,7 +227,7 @@ final class StudyNavigationTests: XCTestCase {
         await task.value
     }
 
-    func testSpellingAndExpiredSessionCannotBrowse() async throws {
+    func testSpellingDraftCanBrowseButFrozenAnswerAndExpiredSessionCannot() async throws {
         let server = try StudyMockServer()
         let harness = try NetworkTestHarness(handler: server.handle)
         let context = SessionContext()
@@ -235,16 +235,25 @@ final class StudyNavigationTests: XCTestCase {
         await model.loadIfNeeded()
         model.changeMode(.spelling)
         model.updateAnswer("first attempt")
+        XCTAssertTrue(model.canNavigate)
         await model.navigate(.next)
-        XCTAssertEqual(model.currentCard?.wordId, "101")
-        XCTAssertEqual(model.answer, "first attempt")
-        XCTAssertFalse(model.canNavigate)
-        model.changeMode(.flashcard)
+        // 草稿只在明确切词时清空；浏览仍不产生评分，也不从队列移除跳过的卡片。
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        XCTAssertEqual(model.answer, "")
+        XCTAssertEqual(model.cards.map(\.wordId), ["101", "102"])
+        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertTrue(server.spellingBodies.isEmpty)
+        model.updateAnswer("wrong")
+        await model.checkSpelling()
+        XCTAssertFalse(model.canNavigate, "首次答案已经判定时必须先确认成绩，不能通过切词绕开提交")
+        await model.navigate(.previous)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        XCTAssertEqual(model.firstAnswer, "wrong")
         context.advance()
         let count = harness.requests.count
-        await model.navigate(.next)
+        await model.navigate(.previous)
         XCTAssertEqual(harness.requests.count, count)
-        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertEqual(model.currentCard?.wordId, "102")
     }
 
     func testImmersionShowsAnswerBlocksFlipAndPersistsAcrossNavigationAndRating() async throws {

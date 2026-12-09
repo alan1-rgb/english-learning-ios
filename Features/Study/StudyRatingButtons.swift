@@ -31,7 +31,8 @@ struct StudyRatingButtons: View {
                     .lineLimit(compact ? 1 : nil)
                     .minimumScaleFactor(compact ? 0.7 : 1)
                     .padding(compact ? Tokens.Spacing.xxs : Tokens.Spacing.sm)
-                    .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                    // 主学习页不再有独立切词行，将释放的空间用于 64pt 高评分钮，方便拇指点按。
+                    .frame(maxWidth: .infinity, minHeight: compact ? 64 : Tokens.TabBar.minimumTouchSize)
                     .foregroundStyle(Tokens.Colors.onPrimary)
                     .background(Tokens.Colors.primary,
                                 in: RoundedRectangle(cornerRadius: Tokens.Radius.button))

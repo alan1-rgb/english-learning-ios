@@ -4,6 +4,77 @@ import XCTest
 
 @MainActor
 final class WordbookWordsModelTests: XCTestCase {
+    func testCatalogTagFiltersBookPagesAndOpensExistingDictionaryDetail() async throws {
+        // 从真实目录响应取标签，不能把词书元数据中的 cet4/cet6 冒充筛选目录。
+        // 特殊字符和大小写必须原样经 URLQueryItem 发送；切回全部不带旧标签或游标。
+        let token = "CET&词+"
+        // JSON 同时包含字符串、整数和数组，显式声明 Any，避免 Swift 把嵌套字典推断成单一值类型。
+        let catalogItems: [[String: Any]] = [["tag": token, "wordCount": 999]]
+        let catalogResponse: [String: Any] = ["items": catalogItems, "message": "共享词库标签"]
+        let script = WordbookResponseScript([
+            try wordbookJSON(catalogResponse),
+            try wordbookPage(["101"], next: "server-next"),
+            try wordbookPage(["102"]),
+            try wordbookJSON(wordbookWordFixture("102")),
+            try wordbookPage(["201"])
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let service = wordbookTestService(harness)
+        let dictionary = DictionaryService(client: service.client)
+        let catalog = DictionaryTagsModel(fetch: { try await dictionary.tags() })
+        let model = WordbookWordsModel(book: try wordbookModelFixture(), service: service)
+        await catalog.loadIfNeeded()
+        let item = try XCTUnwrap(catalog.tags.first)
+        XCTAssertEqual(item.tag, token)
+        XCTAssertEqual(catalog.explanation, "共享词库标签")
+        await model.applyTag(item.tag)
+        await model.loadMore()
+        XCTAssertEqual(model.words.map(\.id), ["101", "102"])
+        let selectedWord = try XCTUnwrap(model.words.last)
+        let detail = try await dictionary.word(id: selectedWord.id)
+        XCTAssertEqual(detail.id, selectedWord.id)
+        await model.applyTag("")
+        XCTAssertEqual(model.words.map(\.id), ["201"])
+        XCTAssertNil(model.nextAfterId)
+        XCTAssertEqual(harness.requests.map { $0.url?.path }, [
+            "/api/v1/word-tags", "/api/v1/books/42/words", "/api/v1/books/42/words",
+            "/api/v1/words/102", "/api/v1/books/42/words"
+        ])
+        XCTAssertEqual(try wordbookQuery(harness.requests[1]), ["limit": "50", "tag": token])
+        XCTAssertEqual(try wordbookQuery(harness.requests[2]), ["limit": "50", "tag": token, "afterId": "server-next"])
+        XCTAssertEqual(try wordbookQuery(harness.requests[4]), ["limit": "50"])
+    }
+
+    func testCatalogFailureAndRetryLeaveBookRowsAndCursorUsable() async throws {
+        // 目录服务故障不等于分页失败；先继续加载单词，再单独重试目录，已有行和游标不能丢。
+        let catalogItems: [[String: Any]] = [["tag": "cet4", "wordCount": 5]]
+        let script = WordbookResponseScript([
+            try wordbookPage(["101"], next: "next"),
+            MockHTTPResponse(statusCode: 503),
+            try wordbookPage(["102"], next: "last"),
+            try wordbookJSON(["items": catalogItems])
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let service = wordbookTestService(harness)
+        let dictionary = DictionaryService(client: service.client)
+        let catalog = DictionaryTagsModel(fetch: { try await dictionary.tags() })
+        let model = WordbookWordsModel(book: try wordbookModelFixture(), service: service)
+        await model.loadIfNeeded()
+        await catalog.loadIfNeeded()
+        XCTAssertNotNil(catalog.errorMessage)
+        XCTAssertFalse(catalog.hasLoaded)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.nextAfterId, "next")
+        await model.loadMore()
+        await catalog.refresh()
+        XCTAssertNil(catalog.errorMessage)
+        XCTAssertEqual(catalog.tags.map(\.tag), ["cet4"])
+        XCTAssertEqual(model.words.map(\.id), ["101", "102"])
+        XCTAssertEqual(model.nextAfterId, "last")
+        XCTAssertEqual(model.tag, "")
+        XCTAssertEqual(harness.requests.count, 4)
+    }
+
     func testOverlappingPagesDeduplicateAndReturnExactCursorLimitAndTag() async throws {
         let cursor = "opaque:+/=&下一页"
         let tag = "cet4&cet6+词"

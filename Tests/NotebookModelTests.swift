@@ -248,7 +248,9 @@ final class NotebookModelTests: XCTestCase {
             }
             let model = NotebookModel(service: notebookTestService(harness))
             await model.refresh()
-            let oldLoad = Task { await model.loadMore() }
+            // 通过真实触底入口启动旧请求，验证切换筛选后旧成功/失败都不会污染新列表。
+            let oldPage = try XCTUnwrap(model.automaticPage)
+            let oldLoad = Task { await model.loadAutomatically(oldPage) }
             await fulfillment(of: [gate.started], timeout: 2)
             let subscription = model.$isLoading.sink { loading in
                 if loading && model.filter == .mistaken { newLoading.fulfill() }
@@ -264,6 +266,80 @@ final class NotebookModelTests: XCTestCase {
             XCTAssertNil(model.errorMessage)
             XCTAssertFalse(model.isLoading)
         }
+    }
+
+    func testAutomaticPaginationContinuesEmptyPagesAndChangesSourceAtSameCursor() async throws {
+        // 两个来源都可使用 "0"，不能只用游标作为触底任务身份，否则第二个来源不会启动。
+        let script = WordbookResponseScript([
+            try notebookPage([], next: "empty"), try notebookCounts(),
+            try notebookPage([]), try notebookPage(["303"], status: .paused)
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = NotebookModel(service: notebookTestService(harness))
+        await model.refresh()
+        let empty = try XCTUnwrap(model.automaticPage)
+        await model.loadAutomatically(empty)
+        let paused = try XCTUnwrap(model.automaticPage)
+        XCTAssertEqual(paused.source, .paused)
+        XCTAssertEqual(paused.cursor, "0")
+        XCTAssertNotEqual(empty, paused)
+        await model.loadAutomatically(paused)
+        XCTAssertEqual(model.words.map(\.id), ["303"])
+        XCTAssertNil(model.automaticPage)
+        await model.loadAutomatically(paused)
+        XCTAssertEqual(harness.requests.count, 4, "到底后旧占位行不能再发送请求")
+    }
+
+    func testAutomaticFailureRequiresExplicitRetryAndOldFilterTicketIsIgnored() async throws {
+        let script = WordbookResponseScript([
+            try notebookPage(["101"], next: "next"), try notebookCounts(),
+            MockHTTPResponse(statusCode: 503), try notebookPage(["102"]),
+            try notebookPage(["202"], next: "next"), try notebookCounts(), try notebookPage(["203"])
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = NotebookModel(service: notebookTestService(harness))
+        await model.refresh()
+        let failed = try XCTUnwrap(model.automaticPage)
+        await model.loadAutomatically(failed)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNil(model.automaticPage)
+        // 模拟滚动反复显示同一占位行：失败后绝不能形成自动重试循环。
+        for _ in 0..<5 { await model.loadAutomatically(failed) }
+        XCTAssertEqual(harness.requests.count, 3)
+        XCTAssertEqual(model.words.map(\.id), ["101"])
+        await model.retry()
+        XCTAssertEqual(model.words.map(\.id), ["101", "102"])
+        let oldFilter = try XCTUnwrap(model.automaticPage)
+        await model.select(.mistaken)
+        await model.loadAutomatically(oldFilter)
+        await model.loadAutomatically(failed)
+        XCTAssertEqual(harness.requests.count, 6, "旧筛选回调不能代替用户触发新筛选分页")
+        await model.loadAutomatically(try XCTUnwrap(model.automaticPage))
+        XCTAssertEqual(model.words.map(\.id), ["202", "203"])
+        XCTAssertNil(model.automaticPage)
+    }
+
+    func testConcurrentAutomaticAppearancesStartOnlyOneRequest() async throws {
+        let gate = NotebookResponseGate(expectation(description: "暂扣触底请求"))
+        defer { gate.release() }
+        let script = WordbookResponseScript([
+            try notebookPage(["101"], next: "next"), try notebookCounts(), try notebookPage(["102"])
+        ])
+        let harness = try NetworkTestHarness { request in
+            let response = script.handle(request)
+            if try wordbookQuery(request)["afterId"] == "next" { gate.wait() }
+            return response
+        }
+        let model = NotebookModel(service: notebookTestService(harness))
+        await model.refresh()
+        let page = try XCTUnwrap(model.automaticPage)
+        let loading = Task { await model.loadAutomatically(page) }
+        await fulfillment(of: [gate.started], timeout: 2)
+        await model.loadAutomatically(page)
+        XCTAssertEqual(harness.requests.count, 3)
+        gate.release()
+        await loading.value
+        XCTAssertEqual(model.words.map(\.id), ["101", "102"])
     }
 
     func testCountsFailureDoesNotPreventUsingRows() async throws {

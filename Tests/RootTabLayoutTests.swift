@@ -19,8 +19,9 @@ final class RootTabLayoutTests: XCTestCase {
         let bar = try frame("layout.bar", in: window)
         XCTAssertEqual(footer.height, 80, accuracy: 1)
         XCTAssertLessThanOrEqual(footer.maxY, bar.minY + 1)
-        XCTAssertLessThanOrEqual(bar.maxY, window.bounds.maxY - window.safeAreaInsets.bottom + 1,
-                                 "底栏必须留在 Home 指示条安全区上方")
+        // 底栏应直接抵达安全区上沿，不能残留一段把整条菜单抬高的外部留白。
+        XCTAssertEqual(bar.maxY, window.bounds.maxY - window.safeAreaInsets.bottom, accuracy: 1,
+                       "底栏必须贴住 Home 指示条安全区上沿")
     }
 
     func testNotebookStylePageInsetStaysAboveTabBar() async throws {
@@ -169,7 +170,8 @@ private struct LayoutFixture: View {
             }
             .toolbar(.hidden, for: .tabBar)
         } bar: {
-            LayoutProbe(identifier: "layout.bar").frame(height: 62)
+            // 与正式底栏一致：46pt 项目、8pt 内距和仅顶部 4pt 外距。
+            LayoutProbe(identifier: "layout.bar").frame(height: 58)
         }
     }
 
