@@ -6,6 +6,8 @@ import UIKit
 struct ChatHistoryAudioButton: View {
     let audioId: String
     @ObservedObject var model: ChatHistoryModel
+    // 失败气泡变成浅红底，调用方同步指定深色前景，避免错误文字仍白色而难以阅读。
+    var foreground: Color = Tokens.Colors.onPrimary
 
     private var isSelected: Bool { model.selectedAudioId == audioId }
     private var isLoading: Bool { isSelected && model.isLoadingAudio }
@@ -37,7 +39,7 @@ struct ChatHistoryAudioButton: View {
             if let message = errorMessage {
                 // 音频控件位于用户蓝色气泡内，错误说明也要用 Speaker 的白色前景。
                 Text(message).designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.onPrimary)
+                    .foregroundStyle(foreground)
             }
         }
     }

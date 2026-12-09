@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// 图片操作留在键盘输入区：先选图/拍照，查看本地缩略图与上传状态，再由统一发送按钮提交回合。
+/// 图片按钮只打开系统选择菜单；附件、上传状态和错误归属消息区的草稿气泡，不撑高输入栏。
 @MainActor
 struct ChatImageInputView: View {
     @ObservedObject var model: ChatHistoryModel
@@ -16,6 +16,11 @@ struct ChatImageInputView: View {
     @State private var preview: ChatLocalImagePreview?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+
+    private var hasContent: Bool {
+        camera.isRequestingPermission || camera.message != nil || model.images.isImporting
+            || !model.images.items.isEmpty || model.images.message != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
@@ -51,6 +56,12 @@ struct ChatImageInputView: View {
             }
             if let message = model.images.message {
                 Text(message).foregroundStyle(Tokens.Colors.error)
+            }
+        }
+        .padding(hasContent ? 12 : 0)
+        .background {
+            if hasContent {
+                RoundedRectangle(cornerRadius: 18).fill(Tokens.Colors.card)
             }
         }
         .confirmationDialog("添加图片", isPresented: $showsSourceMenu, titleVisibility: .visible) {

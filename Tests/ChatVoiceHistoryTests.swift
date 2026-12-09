@@ -90,6 +90,10 @@ final class ChatVoiceHistoryTests: XCTestCase {
         recorder.tick()
         voice.move(x: 200, y: -50, width: 200)
         await voice.endPress()?.value
+        // 转写完成先展示确认气泡，既不发回合，也不覆盖原输入。
+        XCTAssertEqual(model.draft, "Existing draft")
+        XCTAssertEqual(voice.phase, .confirming)
+        voice.editConfirmedText()
         XCTAssertEqual(model.draft, "Existing draft\nI like coffee.")
         XCTAssertTrue(model.turns.isEmpty)
         XCTAssertFalse(model.isSending)

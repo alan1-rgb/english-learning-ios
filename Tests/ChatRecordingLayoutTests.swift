@@ -120,7 +120,12 @@ final class ChatRecordingLayoutTests: XCTestCase {
             await model.endPress()?.value
             XCTAssertFalse(presentation(model).isVisible)
             XCTAssertEqual(voiceDeliveries, mode == .voice ? 1 : 0)
-            XCTAssertEqual(draft, mode == .text ? "I like coffee." : nil)
+            XCTAssertNil(draft, "右上松手只展示确认，不直接回填或发送")
+            if mode == .text {
+                XCTAssertTrue(model.showsTextConfirmation)
+                model.editConfirmedText()
+                XCTAssertEqual(draft, "I like coffee.")
+            }
             XCTAssertEqual(service.calls.count, mode == .cancel ? 0 : 1)
             if mode != .cancel {
                 XCTAssertEqual(service.calls.first?.1, mode == .text ? .text : .voice)
@@ -183,6 +188,31 @@ final class ChatRecordingLayoutTests: XCTestCase {
         XCTAssertEqual(held.bounds.height, 45, accuracy: 0.5)
         XCTAssertEqual(held.layer.cornerRadius, 22.5, accuracy: 0.01)
         XCTAssertTrue(held.titleLabel.adjustsFontSizeToFitWidth, "固定高度胶囊在辅助大字号下仍须保留完整的操作文案")
+    }
+
+    func testProcessingAndBackendFailureNeverIncreaseInputBarHeight() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let gate = ChatVoiceTestGate<ChatTranscription>()
+        service.handler = { await gate.wait() }
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        let (window, _) = try host(model, width: 320)
+        defer { model.discard(); window.isHidden = true }
+        let control = try await waitForControl(in: window, title: "按住 说话")
+        let initial = control.convert(control.bounds, to: window)
+        await model.beginPress()?.value
+        recorder.tick()
+        let operation = model.endPress()
+        await fulfillment(of: [gate.entered], timeout: 2)
+        let processing = try await waitForControl(in: window, title: "按住 说话")
+        XCTAssertEqual(processing.convert(processing.bounds, to: window), initial)
+        gate.resolve(try chatTranscriptionValue(status: "UNAVAILABLE", text: nil))
+        await operation?.value
+        let failed = try await waitForControl(in: window, title: "按住 说话")
+        XCTAssertEqual(failed.convert(failed.bounds, to: window), initial)
+        XCTAssertEqual(failed.bounds.height, 45, accuracy: 0.5)
+        XCTAssertNotNil(model.message, "模型仍保留完整错误，只是不在输入栏绘制")
     }
 
     private func presentation(_ model: ChatVoiceInputModel) -> ChatRecordingPresentation {

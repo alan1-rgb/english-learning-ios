@@ -76,6 +76,10 @@ final class ChatVoiceInputModelTests: XCTestCase {
         let url = try XCTUnwrap(recorder.lastURL)
         model.move(x: 200, y: -40, width: 200)
         await model.endPress()?.value
+        // 新流程先停留在确认页；只有编辑按钮才能回填键盘草稿。
+        XCTAssertNil(draft)
+        XCTAssertEqual(model.phase, .confirming)
+        model.editConfirmedText()
         XCTAssertEqual(draft, "I like coffee.")
         XCTAssertEqual(service.calls.count, 1)
         XCTAssertEqual(service.calls.first?.1, .text)
@@ -135,6 +139,8 @@ final class ChatVoiceInputModelTests: XCTestCase {
             var text: String?
             model.onText = { text = $0 }
             await model.retry()?.value
+            XCTAssertNil(text, "重试识别也必须等待明确编辑或确认")
+            model.editConfirmedText()
             XCTAssertEqual(text, "I like coffee.")
             XCTAssertEqual(service.calls.map { $0.1 }, [.text, .text])
             XCTAssertEqual(service.calls.map { $0.0 }, [url, url])
@@ -262,6 +268,9 @@ final class ChatVoiceInputModelTests: XCTestCase {
         XCTAssertTrue(service.calls.isEmpty)
         let oldCallback = recorder.onPreview
         await model.endPress()?.value
+        XCTAssertNil(draft, "服务器完成也不能跳过确认页")
+        XCTAssertEqual(model.confirmationText, "I like coffee.")
+        model.editConfirmedText()
         XCTAssertEqual(draft, "I like coffee.", "可编辑草稿继续使用服务端完整转写，不能用本地临时结果替换")
         XCTAssertEqual(model.livePreview, "")
         oldCallback?("迟到结果", nil)
@@ -308,6 +317,10 @@ final class ChatVoiceInputModelTests: XCTestCase {
         recorder.tick()
         model.move(x: 200, y: -60, width: 200)
         await model.endPress()?.value
+        // 新流程先停留在确认页；只有编辑按钮才能回填键盘草稿。
+        XCTAssertNil(draft)
+        XCTAssertEqual(model.phase, .confirming)
+        model.editConfirmedText()
         XCTAssertEqual(draft, "I like coffee.")
         XCTAssertEqual(service.calls.count, 1)
         XCTAssertNil(model.livePreviewMessage)

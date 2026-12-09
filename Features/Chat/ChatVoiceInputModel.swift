@@ -12,7 +12,7 @@ protocol ChatLivePreviewRecording: LessonRecordingDevice {
 /// 此对象随 ChatHistoryModel 保留，离页后仍能重试，本次登录结束才释放本地录音。
 @MainActor
 final class ChatVoiceInputModel: ObservableObject {
-    enum Phase: Equatable { case idle, permission, recording, ready, processing, failed }
+    enum Phase: Equatable { case idle, permission, recording, ready, processing, confirming, failed }
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var gesture = ChatRecordingGesture()
     @Published private(set) var durationMs = 0
@@ -29,6 +29,12 @@ final class ChatVoiceInputModel: ObservableObject {
     // 页面提供能力和回合门控；闭包用弱引用绑定父模型，避免循环持有。
     var canBegin: () -> Bool = { true }
     var onWillRecord: (() -> Void)?
+    // 松手就通知历史建立气泡；回调只交接引用，不提前上传或释放录音。
+    var onRecordingSaved: ((ChatRecordingFile) -> Void)?
+    var onRecordingDiscarded: (() -> Void)?
+    // 转文字先进入确认页；只有确认按钮才提交，编辑按钮只把文字交给输入框。
+    @Published var confirmationText = ""
+    var onConfirmText: ((String) -> Bool)?
     var onText: ((String) -> Void)?
     var onVoice: ((String, ChatRecordingFile, ChatTranscription) -> Bool)?
     private let recorder: any LessonRecordingDevice
@@ -47,7 +53,9 @@ final class ChatVoiceInputModel: ObservableObject {
     }
 
     var isHolding: Bool { gesture.isHolding }
-    var isBusy: Bool { phase == .permission || phase == .recording || phase == .processing }
+    var isBusy: Bool { phase == .permission || phase == .recording || phase == .processing || phase == .confirming }
+    var showsTextConfirmation: Bool { mode == .text && file != nil && !isHolding }
+    var showsOverlay: Bool { isHolding || showsTextConfirmation }
     var canRecord: Bool { !isBusy && file == nil && canBegin() }
     var canRetry: Bool { file != nil && !isBusy && canBegin() }
 
@@ -123,6 +131,7 @@ final class ChatVoiceInputModel: ObservableObject {
         mode = action == .transcribe ? .text : .voice
         clearLivePreview()
         guard saveRecording() else { return nil }
+        if mode == .voice, let file = file { onRecordingSaved?(file) }
         return retry()
     }
 
@@ -145,9 +154,11 @@ final class ChatVoiceInputModel: ObservableObject {
                 let text = try result.text(for: self.mode)
                 self.cachedResult = result
                 if self.mode == .text {
-                    self.onText?(text)
-                    self.usesVoice = false
-                    self.message = "已通过语音识别转为文字，可编辑后发送。"
+                    // 保留文件直到用户确认或取消；转写成功本身不能发送，也不能直接改动原草稿。
+                    self.confirmationText = text
+                    self.phase = .confirming
+                    self.processingTask = nil
+                    return
                 } else {
                     file.audioID = result.audioId
                     guard self.onVoice?(text, file, result) == true else {
@@ -180,8 +191,42 @@ final class ChatVoiceInputModel: ObservableObject {
         message = "已取消录音。"
     }
 
+    /// 确认页的三个动作明确分开，防止“编辑”也触发发送或取消后迟到转写复活页面。
+    func confirmText() {
+        guard phase == .confirming, !confirmationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let text = confirmationText
+        phase = .ready
+        guard onConfirmText?(text) == true else {
+            phase = .confirming
+            message = "当前无法发送，请稍后重试或编辑文字。"
+            return
+        }
+        discard()
+    }
+
+    func editConfirmedText() {
+        guard phase == .confirming else { return }
+        onText?(confirmationText)
+        usesVoice = false
+        phase = .ready
+        discard()
+    }
+
+    func cancelTextConfirmation() {
+        guard showsTextConfirmation else { return }
+        generation = UUID()
+        processingTask?.cancel()
+        processingTask = nil
+        phase = .ready
+        discard()
+    }
+
+    func dismissMessage() { message = nil }
+
     func discard() {
         guard !isBusy else { return }
+        confirmationText = ""
+        onRecordingDiscarded?()
         file = nil
         cachedResult = nil
         phase = .idle
@@ -199,7 +244,10 @@ final class ChatVoiceInputModel: ObservableObject {
         permissionTask = nil
         processingTask?.cancel()
         processingTask = nil
-        if phase == .recording { _ = saveRecording() }
+        if phase == .confirming { return }
+        if phase == .recording, saveRecording(), mode == .voice, let file = file {
+            onRecordingSaved?(file)
+        }
         gesture.reset()
         if file != nil { phase = .failed; self.message = message }
         else { phase = .idle }

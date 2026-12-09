@@ -41,7 +41,6 @@ struct ChatRecordingPresentation: Equatable {
 
     // 在首个本地识别结果返回前显示真实等待状态；预览不作为最终发送文本。
     static let textPreviewFallback = "请继续说话…"
-    static let textConfirmationHint = "识别后可编辑，再手动发送"
 }
 
 /// 在页面根部使用 .overlay { ChatRecordingOverlay(model: model.voice) }，模型须与输入按钮相同。
@@ -63,7 +62,9 @@ struct ChatRecordingOverlay: View {
 
     var body: some View {
         Group {
-            if presentation.isVisible {
+            if model.showsTextConfirmation {
+                confirmation
+            } else if presentation.isVisible {
                 GeometryReader { geometry in
                     ZStack {
                         // 渐变颜色都来自 Speaker 动态令牌；深色时底部自然变成深灰，而不是白色蒙层。
@@ -90,9 +91,9 @@ struct ChatRecordingOverlay: View {
                 .accessibilityIdentifier("chat.voice.recording")
             }
         }
-        // 圆钮只是手指滑动目标的图示，不能创建 Button 或 DragGesture 来争抢正在进行的触摸。
-        // 修饰符放在最外层，连渐变、气泡和底部弧面一起穿透，原 UIKit 控件才能继续收到松手。
-        .allowsHitTesting(false)
+        // 长按期间整层穿透，原 UIKit 控件继续收到松手；松手后的确认页才接收按钮点击。
+        // 这两种状态共用根层宿主，切换时不会移动底部输入栏。
+        .allowsHitTesting(model.showsTextConfirmation)
     }
 
     private func bubble(availableWidth: CGFloat) -> some View {
@@ -106,11 +107,13 @@ struct ChatRecordingOverlay: View {
                 Text("允许后继续按住说话")
                     .designFont(Tokens.Typography.labelSize, relativeTo: .subheadline)
             } else {
-                waveform
-                Text(presentation.durationText)
-                    .designFont(Tokens.Typography.titleSize, relativeTo: .title, weight: .semibold)
-                    .monospacedDigit()
-                    .accessibilityLabel("录音时长 \(model.durationMs / 1_000) 秒")
+                if presentation.mode != .text {
+                    waveform
+                    Text(presentation.durationText)
+                        .designFont(Tokens.Typography.titleSize, relativeTo: .title, weight: .semibold)
+                        .monospacedDigit()
+                        .accessibilityLabel("录音时长 \(model.durationMs / 1_000) 秒")
+                }
                 if presentation.mode == .text {
                     // 只展示当前录音代次的本地预览；长录音保留末尾，避免文字撑出屏幕遮住操作目标。
                     Text(model.livePreview.isEmpty ? ChatRecordingPresentation.textPreviewFallback : String(model.livePreview.suffix(180)))
@@ -118,12 +121,6 @@ struct ChatRecordingOverlay: View {
                         .lineLimit(5)
                         .truncationMode(.head)
                         .accessibilityIdentifier("chat.voice.textPreview")
-                    if let message = model.livePreviewMessage {
-                        Text(message)
-                            .designFont(Tokens.Typography.labelSize, relativeTo: .subheadline)
-                    }
-                    Text(ChatRecordingPresentation.textConfirmationHint)
-                        .designFont(Tokens.Typography.labelSize, relativeTo: .subheadline)
                 } else if presentation.mode == .cancel {
                     Text(presentation.releaseHint)
                         .designFont(Tokens.Typography.bodySize, relativeTo: .body, weight: .semibold)
@@ -138,6 +135,63 @@ struct ChatRecordingOverlay: View {
         .background(ChatRecordingBubbleShape().fill(accent))
         .animation(reduceMotion ? nil : Tokens.Motion.standard, value: presentation.mode)
         .accessibilityElement(children: .combine)
+    }
+
+    /// 松手后才开启命中测试。转写未完成时可取消，完成后可编辑或明确确认发送。
+    private var confirmation: some View {
+        VStack(spacing: 28) {
+            Spacer(minLength: 24)
+            ScrollView {
+                Text(model.phase == .processing ? "正在转写…" : model.confirmationText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(24)
+                    .padding(.bottom, 12)
+                    .foregroundStyle(Tokens.Colors.onPrimary)
+                    .background(ChatRecordingBubbleShape().fill(Tokens.Colors.primary))
+            }
+            .frame(maxHeight: 360)
+            if let message = model.message {
+                Text(message).foregroundStyle(Tokens.Colors.textPrimary)
+                if model.phase == .failed {
+                    Button("重新识别") { model.retry() }.disabled(!model.canRetry)
+                }
+            }
+            Spacer(minLength: 16)
+            HStack {
+                confirmationAction("×", title: "取消") { model.cancelTextConfirmation() }
+                Spacer()
+                confirmationAction("文", title: "编辑文字") { model.editConfirmedText() }
+                    .disabled(model.phase != .confirming)
+            }
+            Button { model.confirmText() } label: {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 24, weight: .semibold))
+                    .frame(maxWidth: .infinity).frame(height: 56)
+                    .foregroundStyle(Tokens.Colors.onPrimary)
+                    .background(Tokens.Colors.primary, in: Capsule())
+            }
+            .disabled(model.phase != .confirming)
+            .accessibilityLabel("确认发送")
+            .accessibilityIdentifier("chat.voice.confirm")
+        }
+        .padding(28)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Tokens.Colors.background.ignoresSafeArea())
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chat.voice.confirmation")
+    }
+
+    private func confirmationAction(_ symbol: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Text(symbol).font(.system(size: 26))
+                    .frame(width: 64, height: 64)
+                    .background(Tokens.Colors.card, in: Circle())
+                Text(title).font(.system(size: 13))
+            }
+            .foregroundStyle(Tokens.Colors.textPrimary)
+        }
     }
 
     private var waveform: some View {
