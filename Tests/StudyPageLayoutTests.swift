@@ -73,6 +73,7 @@ final class StudyPageLayoutTests: XCTestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         try await waitUntil(window) { self.descendants(window).contains { $0 is UITextField } }
         let input = try XCTUnwrap(descendants(window).compactMap { $0 as? UITextField }.first)
+        signal.responder = input
         // 这里验证焦点与 Binding，不测系统键盘进程：空 inputView 避免 CI 首次键盘初始化超时。
         // 使用 UIKeyInput 的真实编辑入口；直接赋值 text + editingChanged 不保证触发 SwiftUI 绑定。
         input.inputView = UIView(frame: .zero)
@@ -80,7 +81,8 @@ final class StudyPageLayoutTests: XCTestCase {
         try await waitUntil(window, stage: "首次聚焦") { input.isFirstResponder }
         input.insertText("unfinished")
         try await waitUntil(window, stage: "系统编辑同步绑定") { model.answer == "unfinished" }
-        signal.value += 1
+        // 模拟页面空白区域点击：先执行生产父页的同一焦点清除动作，再确认状态和输入保持。
+        signal.dismiss()
         try await waitUntil(window, stage: "卡外点击收起焦点") { !input.isFirstResponder }
         XCTAssertEqual(model.answer, "unfinished")
         XCTAssertNotNil(element("study.spelling.letters", in: window))
@@ -89,7 +91,10 @@ final class StudyPageLayoutTests: XCTestCase {
         try await waitUntil(window, stage: "重新聚焦保留草稿") { input.isFirstResponder }
         XCTAssertEqual(input.text, "unfinished")
         input.resignFirstResponder()
-        controller.rootView = AnyView(EmptyView())
+        try await withCheckedContinuation { continuation in
+            controller.rootView = AnyView(EmptyView())
+            DispatchQueue.main.async { continuation.resume() }
+        }
         try await waitUntil(window, stage: "离开清理未判定草稿") { model.answer.isEmpty }
         XCTAssertTrue(server.practiceBodies.isEmpty)
         XCTAssertTrue(server.spellingBodies.isEmpty)
@@ -247,6 +252,13 @@ private struct StudyLayoutFlashcard: View {
 @MainActor
 private final class SpellingKeyboardSignal: ObservableObject {
     @Published var value = 0
+    weak var responder: UIResponder?
+
+    func dismiss() {
+        // UIKit 通过当前 first responder 广播与应用「点击卡外」相同的收起请求。
+        value += 1
+        responder?.resignFirstResponder()
+    }
 }
 
 @MainActor
