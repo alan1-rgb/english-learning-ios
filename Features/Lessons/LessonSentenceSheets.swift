@@ -122,11 +122,9 @@ private struct LessonExampleRow: View {
             }
             .disabled(!reading.configured || example.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("examples.read.\(index)")
-            // 只有朗读失败时补上错误与恢复入口；成功态不增加服务说明或额外操作。
-            if let notice = reading.notice, !reading.isChecking {
-                Text(verbatim: notice).font(.footnote)
-                Button("重试朗读") { Task { await reading.refreshCapability() } }
-            }
+            // 不在每条例句下重复服务状态说明；不可用原因保留为辅助功能提示。
+            // 播放失败时原按钮仍可再次朗读，能力检查失败则在重新打开 sheet 时重新查询。
+            .accessibilityHint(reading.notice ?? "")
         }
     }
 }
