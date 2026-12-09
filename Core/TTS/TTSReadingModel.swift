@@ -12,6 +12,9 @@ final class TTSReadingModel: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var currentSentenceIndex: Int?
     var onSentenceChange: ((Int?) -> Void)?
+    // 系统朗读不依赖服务端能力查询；服务异常时仍允许本地声音接管。
+    @Published private var localAllowed = false
+    var canRead: Bool { configured || localAllowed }
     private var provider: TTSReadingProvider?
     private let status: () async throws -> Bool
     private let prepare: Prepare
@@ -34,19 +37,24 @@ final class TTSReadingModel: ObservableObject {
     convenience init(provider: TTSReadingProvider) {
         self.init(status: provider.status, prepare: provider.prepare)
         self.provider = provider
+        localAllowed = true
         provider.onNotice = { [weak self] failure in
             self?.notice = failure.notice
-            if failure == .unauthorized { self?.configured = false }
+            if failure == .unauthorized {
+                self?.localAllowed = false
+                self?.configured = false
+            }
         }
     }
 
     func refreshCapability() async {
         capabilityGeneration = UUID()
         let request = capabilityGeneration
-        stop()
+        if provider == nil { stop() }
+        else { localAllowed = true }
         configured = false
         isChecking = true
-        notice = nil
+        if !isReading { notice = nil }
         defer { if request == capabilityGeneration { isChecking = false } }
         do {
             let available = try await status()
@@ -66,7 +74,7 @@ final class TTSReadingModel: ObservableObject {
     /// 课文模式刻意不套用聊天的 2 句/40 字符规则：一句一个请求，才能准确切换高亮。
     func read(sentences: [(index: Int, text: String)], lookAhead: Bool) {
         stop()
-        guard configured else {
+        guard canRead else {
             notice = "朗读服务尚不可用，请先检查服务状态。"
             return
         }
@@ -130,6 +138,8 @@ final class TTSReadingModel: ObservableObject {
     func deactivate() {
         capabilityGeneration = UUID()
         provider?.invalidateCapability()
+        // 离开页面后同时关闭服务端和本地朗读入口，防止旧页面的迟到回调重新发声。
+        localAllowed = false
         isChecking = false
         configured = false
         stop()
