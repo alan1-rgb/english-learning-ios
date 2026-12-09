@@ -8,6 +8,8 @@ struct ChatImageInputView: View {
     @ObservedObject var model: ChatHistoryModel
     @ObservedObject var camera: ChatCameraModel
     let service: ChatService
+    // 图片入口放在输入框旁边；选择器和上传任务仍由这个稳定存在的视图持有。
+    @Binding var showsSourceMenu: Bool
     @State private var showsPhotos = false
     @State private var selection: [PhotosPickerItem] = []
     @State private var importTask: Task<Void, Never>?
@@ -17,29 +19,6 @@ struct ChatImageInputView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            HStack {
-                Button { openPhotos() } label: { Label("相册", systemImage: "photo.on.rectangle") }
-                    .accessibilityIdentifier("chat.images.photos")
-                Button {
-                    guard model.images.remainingCount > 0 else { showLimit(); return }
-                    model.stopAudio()
-                    model.reading.stop()
-                    camera.requestCamera()
-                } label: { Label("拍照", systemImage: "camera") }
-                    .accessibilityIdentifier("chat.images.camera")
-                Text("\(model.images.items.count)/5 张")
-                    .foregroundStyle(Tokens.Colors.textSecondary)
-            }
-            .frame(minHeight: 44)
-            .disabled(!model.canSelectImages || camera.isRequestingPermission)
-            if model.capabilities?.visionAvailable != true {
-                HStack {
-                    Text("看图服务暂不可用，仍可发送文字。")
-                    Button("重新检查") { Task { await model.refreshCapabilities() } }
-                        .disabled(model.isCheckingCapabilities)
-                }
-                .foregroundStyle(Tokens.Colors.textSecondary)
-            }
             if camera.isRequestingPermission { ProgressView("正在请求相机权限…") }
             if let message = camera.message {
                 HStack {
@@ -73,6 +52,28 @@ struct ChatImageInputView: View {
             if let message = model.images.message {
                 Text(message).foregroundStyle(Tokens.Colors.error)
             }
+        }
+        .confirmationDialog("添加图片", isPresented: $showsSourceMenu, titleVisibility: .visible) {
+            Button("相册") { openPhotos() }
+                .disabled(!model.canSelectImages || camera.isRequestingPermission)
+                .accessibilityIdentifier("chat.images.photos")
+            Button("拍照") {
+                guard model.images.remainingCount > 0 else { showLimit(); return }
+                model.stopAudio()
+                model.reading.stop()
+                camera.requestCamera()
+            }
+            .disabled(!model.canSelectImages || camera.isRequestingPermission)
+            .accessibilityIdentifier("chat.images.camera")
+            if model.capabilities?.visionAvailable != true {
+                Button("重新检查看图服务") { Task { await model.refreshCapabilities() } }
+                    .disabled(model.isCheckingCapabilities)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(model.capabilities?.visionAvailable == true
+                 ? "已选 \(model.images.items.count)/5 张，选择后可预览，再手动发送。"
+                 : "看图服务暂不可用，仍可发送文字。")
         }
         // 系统选择器限制本次剩余额度；模型还会独立校验累计数量，防止连续选图绕过限制。
         .photosPicker(isPresented: $showsPhotos, selection: $selection,

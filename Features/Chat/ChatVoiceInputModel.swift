@@ -1,6 +1,13 @@
 import Combine
 import Foundation
 
+/// 聊天录音器可以额外提供本机识别预览；课文录音器和既有测试替身不必实现这个可选协议。
+/// 文本只供录音中展示，message 说明权限或设备限制，二者都不能替代服务器最终转写。
+@MainActor
+protocol ChatLivePreviewRecording: LessonRecordingDevice {
+    var onPreview: ((String, String?) -> Void)? { get set }
+}
+
 /// 手指、权限、录音文件和网络有各自的生命周期；代次防止旧权限/旧上传回调覆盖新录音。
 /// 此对象随 ChatHistoryModel 保留，离页后仍能重试，本次登录结束才释放本地录音。
 @MainActor
@@ -15,6 +22,9 @@ final class ChatVoiceInputModel: ObservableObject {
     @Published private(set) var file: ChatRecordingFile?
     @Published private(set) var mode: ChatTranscriptionMode = .voice
     @Published var usesVoice = false
+    // 预览与最终 transcript 分开保存；取消、松手或开始新一轮时清空，避免误用为发送正文。
+    @Published private(set) var livePreview = ""
+    @Published private(set) var livePreviewMessage: String?
 
     // 页面提供能力和回合门控；闭包用弱引用绑定父模型，避免循环持有。
     var canBegin: () -> Bool = { true }
@@ -55,6 +65,17 @@ final class ChatVoiceInputModel: ObservableObject {
         durationMs = 0
         mode = .voice
         levels = Array(repeating: 0, count: 24)
+        livePreview = ""
+        livePreviewMessage = recorder is any ChatLivePreviewRecording ? "正在准备本地识别…" : "本机实时预览不可用，松开后仍可识别文字。"
+        if let previewRecorder = recorder as? any ChatLivePreviewRecording {
+            // 每轮重新绑定代次。即使系统识别服务在取消后送来旧文字，也不能污染下一轮。
+            previewRecorder.onPreview = { [weak self] text, message in
+                guard let self = self, self.generation == attempt, self.isHolding,
+                      self.phase == .permission || self.phase == .recording else { return }
+                self.livePreview = text
+                self.livePreviewMessage = message
+            }
+        }
         let task = Task { [weak self] in
             guard let self = self else { return }
             let granted = await self.recorder.requestPermission()
@@ -62,6 +83,7 @@ final class ChatVoiceInputModel: ObservableObject {
             self.permissionTask = nil
             guard granted else {
                 self.permissionDenied = true
+                self.clearLivePreview()
                 self.gesture.reset()
                 self.phase = .failed
                 self.message = "麦克风权限未开启，请在系统设置中允许访问麦克风。"
@@ -72,6 +94,7 @@ final class ChatVoiceInputModel: ObservableObject {
                 self.recordingURL = try self.recorder.start()
                 self.phase = .recording
             } catch {
+                self.clearLivePreview()
                 self.gesture.reset()
                 self.phase = .failed
                 self.message = "无法开始录音：\(error.localizedDescription)"
@@ -98,6 +121,7 @@ final class ChatVoiceInputModel: ObservableObject {
             return nil
         }
         mode = action == .transcribe ? .text : .voice
+        clearLivePreview()
         guard saveRecording() else { return nil }
         return retry()
     }
@@ -169,6 +193,7 @@ final class ChatVoiceInputModel: ObservableObject {
     func suspend() { interrupt(message: "操作已暂停，录音已保留，可重试继续。") }
 
     private func interrupt(message: String) {
+        clearLivePreview()
         generation = UUID()
         permissionTask?.cancel()
         permissionTask = nil
@@ -217,7 +242,15 @@ final class ChatVoiceInputModel: ObservableObject {
         }
     }
 
+    private func clearLivePreview() {
+        // 移除回调只是第一道保护；已经排队的回调还会核对代次与 holding，不能恢复旧预览。
+        (recorder as? any ChatLivePreviewRecording)?.onPreview = nil
+        livePreview = ""
+        livePreviewMessage = nil
+    }
+
     private func discardActiveRecording() {
+        clearLivePreview()
         if let url = recordingURL {
             try? recorder.stop()
             recordingURL = nil

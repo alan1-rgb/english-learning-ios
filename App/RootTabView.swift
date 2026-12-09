@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor
 struct RootTabView: View {
     @State private var selection: AppTab = .home
+    // 录音覆盖层属于所有 Tab 的共同祖先，绘制时不会改变下方输入按钮的尺寸和触摸归属。
+    @State private var recordingPresentation: ChatRecordingOverlaySource?
     // “查看全部”必须回到课程列表，即使课文 Tab 之前停留在某篇正文中。
     @State private var coursesNavigationID = UUID()
     @StateObject private var today: TodayModel
@@ -50,6 +52,13 @@ struct RootTabView: View {
                 .padding(.horizontal, Tokens.Spacing.md)
                 .padding(.vertical, Tokens.Spacing.xxs)
                 .background(Tokens.Colors.background)
+        }
+        .onPreferenceChange(ChatRecordingOverlaySourceKey.self) { recordingPresentation = $0 }
+        .overlay {
+            if let presentation = recordingPresentation {
+                ChatRecordingOverlay(model: presentation.model)
+                    .ignoresSafeArea()
+            }
         }
     }
 

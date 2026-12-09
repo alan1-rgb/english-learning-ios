@@ -153,8 +153,27 @@ enum ChatTimestamp {
         return formatter.date(from: value)
     }
 
-    static func text(_ value: String) -> String {
+    /// 用日历的自然日判断今天／昨天，而不是减去 24 小时；夏令时切换也不会错一天。
+    /// now 和 calendar 可由 XCTest 注入，测试不依赖运行机器的时间或时区。
+    static func text(_ value: String, now: Date = Date(), expanded: Bool = false,
+                     calendar: Calendar = .current) -> String {
         guard let date = date(value) else { return value }
-        return date.formatted(date: .abbreviated, time: .shortened)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = calendar.timeZone
+        if expanded {
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        } else if calendar.isDate(date, inSameDayAs: now) {
+            formatter.dateFormat = "HH:mm"
+        } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+                  calendar.isDate(date, inSameDayAs: yesterday) {
+            formatter.dateFormat = "'昨天 'HH:mm"
+        } else if formatter.calendar.component(.year, from: date) == formatter.calendar.component(.year, from: now) {
+            formatter.dateFormat = "MM-dd HH:mm"
+        } else {
+            formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        }
+        return formatter.string(from: date)
     }
 }

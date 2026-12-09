@@ -244,6 +244,75 @@ final class ChatVoiceInputModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .idle)
     }
 
+    func testLivePreviewNeverSendsAndFinalServerTextRemainsAuthoritative() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        var draft: String?
+        model.onText = { draft = $0 }
+        model.onVoice = { _, _, _ in XCTFail("文字预览不能触发语音发送"); return false }
+        await model.beginPress()?.value
+        recorder.tick()
+        model.move(x: 200, y: -60, width: 200)
+        recorder.onPreview?("I like local preview", nil)
+        XCTAssertEqual(model.livePreview, "I like local preview")
+        XCTAssertNil(model.livePreviewMessage)
+        XCTAssertNil(draft)
+        XCTAssertTrue(service.calls.isEmpty)
+        let oldCallback = recorder.onPreview
+        await model.endPress()?.value
+        XCTAssertEqual(draft, "I like coffee.", "可编辑草稿继续使用服务端完整转写，不能用本地临时结果替换")
+        XCTAssertEqual(model.livePreview, "")
+        oldCallback?("迟到结果", nil)
+        XCTAssertEqual(model.livePreview, "")
+        XCTAssertEqual(service.calls.first?.1, .text)
+    }
+
+    func testCancelledPreviewCannotContaminateNextRecordingOrSurviveInterruption() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        await model.beginPress()?.value
+        let firstCallback = recorder.onPreview
+        firstCallback?("first recording", nil)
+        model.cancelHold()
+        XCTAssertTrue(model.livePreview.isEmpty)
+        await model.beginPress()?.value
+        recorder.tick()
+        firstCallback?("old recognition arrived late", nil)
+        XCTAssertTrue(model.livePreview.isEmpty, "旧识别回调即使持有闭包，也必须被代次检查挡住")
+        recorder.onPreview?("second recording", nil)
+        XCTAssertEqual(model.livePreview, "second recording")
+        model.suspend()
+        XCTAssertTrue(model.livePreview.isEmpty)
+        XCTAssertNil(model.livePreviewMessage)
+        XCTAssertNotNil(model.file)
+        XCTAssertTrue(service.calls.isEmpty)
+        model.discard()
+    }
+
+    func testUnavailableLocalPreviewStillAllowsServerTextDraft() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        var draft: String?
+        model.onText = { draft = $0 }
+        await model.beginPress()?.value
+        recorder.onPreview?("", "未开启本机语音识别，松开后仍可识别文字。")
+        XCTAssertEqual(model.phase, .recording)
+        XCTAssertFalse(model.permissionDenied, "识别权限失败不能冒充麦克风权限失败")
+        XCTAssertNotNil(model.livePreviewMessage)
+        recorder.tick()
+        model.move(x: 200, y: -60, width: 200)
+        await model.endPress()?.value
+        XCTAssertEqual(draft, "I like coffee.")
+        XCTAssertEqual(service.calls.count, 1)
+        XCTAssertNil(model.livePreviewMessage)
+    }
+
     func testFailedHandoffRetriesCachedResultWithoutUploadingAgain() async throws {
         let recorder = try ChatVoiceTestRecorder()
         defer { recorder.cleanup() }
