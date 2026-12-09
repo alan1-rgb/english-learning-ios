@@ -58,7 +58,6 @@ private struct LessonReaderContent: View {
     @State private var showsSentenceDictation = false
     // 释义卡属于阅读页覆盖层，正文和底部播放器的实际高度不随卡片出现而变化。
     @State private var lookupSelection: LessonLookupSelection?
-    @State private var lookupExplanation: LessonExplanationTarget?
     @StateObject private var lookupViewport = LessonLookupViewport()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -106,22 +105,6 @@ private struct LessonReaderContent: View {
             if selection == nil { lookupViewport.restore() }
         }
         .onChange(of: preferences.lessonLanguage) { _ in lookupSelection = nil }
-        .sheet(isPresented: Binding(get: { lookupExplanation != nil }, set: { if !$0 { lookupExplanation = nil } }),
-               onDismiss: { model.explanation.close() }) {
-            if let target = lookupExplanation {
-                NavigationStack {
-                    ScrollView {
-                        LessonExplanationView(model: model.explanation, target: target, onWillOpen: {})
-                            .padding(Tokens.Spacing.md)
-                    }
-                    .navigationTitle("句子详解")
-                    .toolbar { ToolbarItem(placement: .confirmationAction) {
-                        Button("关闭") { lookupExplanation = nil }
-                    } }
-                    .onAppear { model.explanation.open(target) }
-                }
-            }
-        }
         .onChange(of: preferences.autoNext) { _ in
             // 当前队列已经按旧偏好准备音频，先停止；下次播放使用新偏好，避免意外多播一句。
             model.suspend()
@@ -130,7 +113,6 @@ private struct LessonReaderContent: View {
             // 跟读面板持有原句和录音草稿，进入盲听时收好草稿；原音频及课文 TTS 继续播放。
             if blind {
                 lookupSelection = nil
-                lookupExplanation = nil
                 model.speaking.close()
                 model.examples.close()
                 // 盲听不能继续展示或生成带原句内容的讲解，旧流也必须立即取消。
@@ -214,7 +196,7 @@ private struct LessonReaderContent: View {
         ExamplesCapabilityView(model: model.examples)
         // 紧凑列表单独观察阅读偏好；句子仍使用原始零基索引，供播放和滚动定位复用。
         // 大字号只提高 Dynamic Type 下限，紧凑行内的 ScaledMetric 随环境缩放。
-        // 选区共享给覆盖层；服务仍绑定进入本页时的账号，不读取下一账号的客户端。
+        // 选区共享给覆盖层，例句和详解继续使用列表的大半屏；所有入口沿用当前账号服务。
         LessonSentenceList(model: model, preferences: preferences, lesson: lesson, service: service,
                            openDictation: { index in openDictation(lesson: lesson, index: index) },
                            lookupSelection: $lookupSelection)
@@ -247,8 +229,11 @@ private struct LessonReaderContent: View {
                                      service: service.dictionaryService,
                                      onClose: { lookupSelection = nil },
                                      onExplain: { source in
-                        // 详解继续绑定选中的句子，即使后台播放已走到下一句，也不改变目标。
-                        lookupExplanation = LessonExplanationTarget(lesson: lesson, index: source.sentenceIndex)
+                        // 复用 main 新合入的详解大半屏，只设置固定句子目标，不再创建第二个 sheet。
+                        // 先收起其他句子面板，避免两个弹层争抢呈现；原文播放不受影响。
+                        model.examples.close()
+                        model.speaking.close()
+                        model.explanation.open(LessonExplanationTarget(lesson: lesson, index: source.sentenceIndex))
                     })
                     .frame(height: height)
                     .background(Tokens.Colors.card)
