@@ -46,11 +46,12 @@ final class ChatAutoPlayTests: XCTestCase {
         await model.load()
         let pending = try JSONDecoder().decode(ChatTurn.self, from: JSONSerialization.data(
             withJSONObject: chatTurnFixture(id: "2", status: "pending")))
-        model.synchronization.onEvent?(.turn(seq: 1, value: pending))
-        model.synchronization.onEvent?(.delta(seq: 2, turnID: "2", text: "Remote. Reply."))
+        // 同步器始终提供默认空闭包，模型初始化后已替换为正式处理函数，直接调用即可。
+        model.synchronization.onEvent(.turn(seq: 1, value: pending))
+        model.synchronization.onEvent(.delta(seq: 2, turnID: "2", text: "Remote. Reply."))
         let completed = try JSONDecoder().decode(ChatTurn.self, from: JSONSerialization.data(
             withJSONObject: chatTurnFixture(id: "2")))
-        model.synchronization.onEvent?(.turn(seq: 3, value: completed))
+        model.synchronization.onEvent(.turn(seq: 3, value: completed))
         XCTAssertTrue(probe.groups.isEmpty, "远端预览与完成态都不能自动朗读")
         model.setAutoPlay(false, lookAhead: false)
         model.toggleReading(id: "1", lookAhead: false)
