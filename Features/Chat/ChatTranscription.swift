@@ -58,7 +58,9 @@ struct ChatAudioMultipart {
         let bytes = try Data(contentsOf: fileURL)
         guard !bytes.isEmpty, bytes.count <= maximumBytes else { throw APIError.invalidResponse }
         let boundary = "ChatAudio-\(UUID().uuidString)"
-        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8)
+        // 系统录音保存为 .m4a，但内部是装有 AAC 音轨的 MP4 容器；旧后端仅接受 .mp4 后缀。
+        // 上传时使用兼容的文件名和 audio/mp4，不改本机文件、不重新编码，重试仍复用原始字节。
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording.mp4\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8)
         // 直接附加 AAC 容器的二进制数据，不进行 base64 或字符串转换。
         body.append(bytes)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))

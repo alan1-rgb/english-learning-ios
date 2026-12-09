@@ -19,6 +19,26 @@ final class ChatHistoryModel: ObservableObject {
     @Published private(set) var capabilities: ChatCapabilities?
     @Published private(set) var isCheckingCapabilities = false
     @Published private(set) var capabilityMessage: String?
+    // 看图后台探测使用独立任务与代次；发送语音改变 generation 时不应取消看图刷新。
+    private var visionCapabilityTask: Task<Void, Never>?
+    private var capabilityGeneration = UUID()
+    private let waitForVision: () async throws -> Void
+
+    /// 未检查、请求失败与两个布尔能力关闭分别解释，避免把网络故障误说成麦克风不可用。
+    var voiceCapabilityMessage: String? {
+        if isCheckingCapabilities { return "正在检查语音服务…" }
+        guard let capabilities = capabilities else {
+            return capabilityMessage ?? "尚未检查语音服务，请点击「检查语音服务」。"
+        }
+        if !capabilities.configured {
+            return "语音输入不可用：后端聊天服务未配置完成（configured=false），请检查聊天提供商配置。"
+        }
+        if !capabilities.transcriptionAvailable {
+            return "语音输入不可用：后端转写服务未就绪（transcriptionAvailable=false），请检查转写提供商配置。"
+        }
+        return nil
+    }
+
     let reading: ChatReadingModel
     let voice: ChatVoiceInputModel
     let images: ChatImageInputModel
@@ -97,7 +117,10 @@ final class ChatHistoryModel: ObservableObject {
 
     init(conversationId: String, service: ChatService, reading: ChatReadingModel? = nil,
          voice: ChatVoiceInputModel? = nil, synchronization: ChatConversationSync? = nil,
-         replyPreferences: ChatReplyPreferences? = nil) {
+         replyPreferences: ChatReplyPreferences? = nil,
+         waitForVision: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 3_000_000_000) }) {
+        // 可注入等待让 XCTest 精确推进后台刷新，不必实际等候提供商的几十秒探测。
+        self.waitForVision = waitForVision
         self.replyPreferences = replyPreferences ?? .shared
         self.conversationId = conversationId
         self.service = service
@@ -184,20 +207,48 @@ final class ChatHistoryModel: ObservableObject {
 
     func refreshCapabilities() async {
         guard !isCheckingCapabilities else { return }
-        let request = generation
+        visionCapabilityTask?.cancel()
+        capabilityGeneration = UUID()
+        let request = capabilityGeneration
         isCheckingCapabilities = true
         capabilityMessage = nil
-        defer { if request == generation { isCheckingCapabilities = false } }
+        defer { if request == capabilityGeneration { isCheckingCapabilities = false } }
         do {
             let value = try await service.capabilities()
             try Task.checkCancellation()
-            guard request == generation else { return }
+            guard request == capabilityGeneration else { return }
             capabilities = value
-            capabilityMessage = value.configured ? nil : ChatListModel.unavailableMessage
+            capabilityMessage = value.configured ? nil
+                : "后端聊天服务未配置完成（configured=false），请检查聊天提供商配置；历史仍可回看。"
+            if value.visionPending == true { refreshPendingVision(request: request) }
         } catch {
-            guard request == generation else { return }
+            guard request == capabilityGeneration else { return }
             capabilities = nil
-            capabilityMessage = "无法检查 AI 聊天服务，请重试；历史仍可回看。"
+            capabilityMessage = ChatCapabilityDiagnostic.message(for: error)
+        }
+    }
+
+    /// 能力接口已给出可信的语音结果后，只有看图状态需要后台更新。
+    /// 不调用 refreshCapabilities，避免每三秒把 isCheckingCapabilities 置为 true 而打断录音。
+    private func refreshPendingVision(request: UUID) {
+        let wait = waitForVision
+        visionCapabilityTask = Task { [weak self] in
+            // 最多等待约两分钟；离页会取消任务，异常服务也不会造成永久轮询。
+            for _ in 0..<40 {
+                do {
+                    try await wait()
+                    try Task.checkCancellation()
+                    guard let self = self, self.capabilityGeneration == request else { return }
+                    let value = try await self.service.capabilities()
+                    try Task.checkCancellation()
+                    guard self.capabilityGeneration == request else { return }
+                    self.capabilities = value
+                    if value.visionPending != true { return }
+                } catch {
+                    // 看图刷新失败不能抹掉已成功获取的语音能力；用户重新进页或手动检查可再次刷新。
+                    return
+                }
+            }
         }
     }
 
@@ -488,6 +539,10 @@ final class ChatHistoryModel: ObservableObject {
         // 停止连接和退避等待，但保留已应用游标，返回会话或前台时携带 lastSeq 续传。
         synchronization.stop()
         generation = UUID()
+        // 离页或切账号时同时使能力请求失效，防止迟到结果重新开放旧页面的录音入口。
+        capabilityGeneration = UUID()
+        visionCapabilityTask?.cancel()
+        visionCapabilityTask = nil
         voice.suspend()
         images.suspend()
         voiceSendTask?.cancel()

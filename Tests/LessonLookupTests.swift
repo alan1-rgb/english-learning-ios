@@ -58,6 +58,67 @@ final class LessonLookupTests: XCTestCase {
         XCTAssertFalse(text.makeCoordinator().beginSelection(at: 0, in: LessonSelectionTextView()))
     }
 
+    func testDefaultLineHeightAppliesToEveryLanguageWithoutChangingText() throws {
+        // 不能只检查 SwiftUI 外框变高；每段文字自身也要带行高，换行后的第二行才会同步变宽松。
+        // 译文与英文仍在同一段，不能为了增加高度插入换行，从而改变查词使用的 UTF-16 下标。
+        for language in LessonReadingLanguage.allCases {
+            let content = makeText(language: language).attributedText
+            var styledLength = 0
+            content.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: content.length)) { value, range, _ in
+                let paragraph = value as? NSParagraphStyle
+                XCTAssertEqual(paragraph?.minimumLineHeight, 24)
+                XCTAssertEqual(paragraph?.maximumLineHeight, 0, "不限制字体所需的最大高度，避免中文或大字号裁切")
+                styledLength += paragraph == nil ? 0 : range.length
+            }
+            XCTAssertEqual(styledLength, content.length, "英文、小字译文和两者之间的空格都应使用同一段落样式")
+            XCTAssertFalse(content.string.contains("\n"))
+        }
+
+        // 缺译文的提示也需要同一行高，而不是因为没有英文就退回 UIKit 默认的紧密行距。
+        let sentence = LessonSentence(text: "Secret answer.", translation: "", startMs: nil, endMs: nil)
+        let content = LessonInteractiveText(
+            presentation: LessonSentencePresentation(sentence: sentence, language: .translation),
+            index: 0, englishSize: 16, translationSize: 14, selectSentence: {}, lookup: { _ in }
+        ).attributedText
+        let paragraph = try XCTUnwrap(content.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(paragraph.minimumLineHeight, 24)
+        XCTAssertEqual(content.string, "1. 暂无译文")
+    }
+
+    func testSingleLineTextMeasuresAbout24PointsInEveryLanguage() {
+        // 使用真正的 UITextView 测高，而不是用常量相加假装验证了排版。
+        // 默认单行文字约 24pt；生产 compactRow 另有上下各 10pt 留白，合计约 44pt（不含分隔线）。
+        for language in LessonReadingLanguage.allCases {
+            let view = LessonSelectionTextView()
+            view.frame = CGRect(x: 0, y: 0, width: 320, height: 200)
+            view.attributedText = makeText(language: language).attributedText
+            view.layoutIfNeeded()
+            let size = view.sizeThatFits(CGSize(width: 320, height: 1000))
+            XCTAssertEqual(size.height, 24, accuracy: 1, "单行不能仍以字体默认的约 19pt 高度显示")
+            XCTAssertEqual(view.textContainerInset, .zero, "行外留白不能变成文本内部偏移，否则手柄和命中位置需要额外换算")
+            XCTAssertFalse(view.isScrollEnabled)
+        }
+    }
+
+    func testScaledLineHeightAndLargerFontAreNotClipped() throws {
+        // 模拟外层 ScaledMetric 传入放大后的字号和行高，保证 TextKit 也收到相同目标值。
+        // 再把字体放得比目标行高更高，确认最小行高不是强制裁切文字的固定高度。
+        for englishSize in [CGFloat(32), CGFloat(64)] {
+            let text = makeText(language: .english, englishSize: englishSize, lineHeight: 48)
+            let paragraph = try XCTUnwrap(text.attributedText.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+                                         as? NSParagraphStyle)
+            XCTAssertEqual(paragraph.minimumLineHeight, 48)
+            XCTAssertEqual(paragraph.maximumLineHeight, 0)
+            let view = LessonSelectionTextView()
+            view.frame = CGRect(x: 0, y: 0, width: 1000, height: 300)
+            view.attributedText = text.attributedText
+            view.layoutIfNeeded()
+            let height = view.sizeThatFits(CGSize(width: 1000, height: 1000)).height
+            XCTAssertGreaterThanOrEqual(height, 48)
+            XCTAssertGreaterThanOrEqual(height, UIFont.systemFont(ofSize: englishSize).lineHeight.rounded(.down))
+        }
+    }
+
     func testHandlesExpandPhraseAndWholeSentenceThenShrink() throws {
         var selection = try XCTUnwrap(LessonTextSelection(english: "‘We re-read café today!’", character: 5))
         XCTAssertEqual(selection.word.text, "re-read")
@@ -118,6 +179,43 @@ final class LessonLookupTests: XCTestCase {
                           LessonLookupSelection(sentenceIndex: 0, word: selection.word).id)
     }
 
+    func testWrappedLineHeightKeepsLookupAndHandleCoordinatesAligned() throws {
+        // 60pt 宽度不足以放下两个英文词，强制自然换行；不靠手工换行制造测试结果。
+        let text = makeText(language: .bilingual)
+        let view = LessonSelectionTextView()
+        view.frame = CGRect(x: 0, y: 0, width: 60, height: 300)
+        view.attributedText = text.attributedText
+        view.layoutIfNeeded()
+        let manager = view.layoutManager
+        let firstGlyph = manager.glyphIndexForCharacter(at: 0)
+        let secondGlyph = manager.glyphIndexForCharacter(at: 7)
+        let firstLine = manager.lineFragmentRect(forGlyphAt: firstGlyph, effectiveRange: nil)
+        let secondLine = manager.lineFragmentRect(forGlyphAt: secondGlyph, effectiveRange: nil)
+        XCTAssertEqual(firstLine.height, 24, accuracy: 1)
+        XCTAssertEqual(secondLine.minY - firstLine.minY, 24, accuracy: 1,
+                       "最小行高应真正拉开相邻英文行，而不只是增高外层视图")
+
+        // 用第二行的真实字形中心进行命中，再调用生产长按的选词入口；应选中 world 而不是上一行。
+        let glyphRect = manager.boundingRect(forGlyphRange: NSRange(location: secondGlyph, length: 1), in: view.textContainer)
+        let character = try XCTUnwrap(view.character(at: CGPoint(x: glyphRect.midX, y: glyphRect.midY), exact: true))
+        XCTAssertTrue(text.makeCoordinator().beginSelection(at: character, in: view))
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.selection?.word.text, "world")
+        XCTAssertEqual(view.startHandle.frame.minY, glyphRect.minY - 12, accuracy: 0.5)
+
+        // 高亮框来自 TextKit 当前字形矩形；修改行高后，绘制层不能继续使用旧的垂直位置。
+        let selectedRange = try XCTUnwrap(view.selection?.word.range)
+        let selectedGlyphs = manager.glyphRange(forCharacterRange: selectedRange, actualCharacterRange: nil)
+        var expectedRects: [CGRect] = []
+        manager.enumerateEnclosingRects(forGlyphRange: selectedGlyphs, withinSelectedGlyphRange: selectedGlyphs,
+                                        in: view.textContainer) { rect, _ in expectedRects.append(rect) }
+        XCTAssertFalse(expectedRects.isEmpty)
+        for rect in expectedRects {
+            XCTAssertTrue(view.layer.sublayers?.contains { $0.frame == rect && $0.backgroundColor != nil } == true,
+                          "选中词的高亮层必须跟随新行高后的实际字形位置")
+        }
+    }
+
     func testWrappedTextHitTestingHandlesAndClearingDoNotChangeLayout() throws {
         let text = makeText(language: .bilingual)
         let view = LessonSelectionTextView()
@@ -146,11 +244,13 @@ final class LessonLookupTests: XCTestCase {
                        "关闭只移除临时高亮和手柄，正文高度和排版不能变化")
     }
 
-    private func makeText(language: LessonReadingLanguage, select: @escaping () -> Void = {},
+    // 默认使用生产字号；允许传入放大的字号和行高，复用同一夹具检查辅助大字体。
+    private func makeText(language: LessonReadingLanguage, englishSize: CGFloat = 16, lineHeight: CGFloat = 24,
+                          select: @escaping () -> Void = {},
                           lookup: @escaping (LessonLookupWord) -> Void = { _ in }) -> LessonInteractiveText {
         let sentence = LessonSentence(text: "Hello, world!", translation: "你好，世界！", startMs: nil, endMs: nil)
         return LessonInteractiveText(presentation: LessonSentencePresentation(sentence: sentence, language: language),
-                                     index: 0, englishSize: 16, translationSize: 14,
+                                     index: 0, englishSize: englishSize, translationSize: 14, lineHeight: lineHeight,
                                      selectSentence: select, lookup: lookup)
     }
 }

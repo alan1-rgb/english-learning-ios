@@ -54,7 +54,9 @@ final class ChatVoiceServiceTests: XCTestCase {
                 let contentType = try XCTUnwrap(request.value(forHTTPHeaderField: "Content-Type"))
                 let boundary = try XCTUnwrap(contentType.components(separatedBy: "boundary=").last)
                 XCTAssertTrue(contentType.hasPrefix("multipart/form-data; boundary=ChatAudio-"))
-                var expected = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8)
+                // 以 .mp4 文件名兼容旧后端，验证整个 multipart，确保本机 .m4a 没有被转码或改写。
+                XCTAssertEqual(url.pathExtension, "m4a")
+                var expected = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording.mp4\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8)
                 expected.append(recorder.bytes)
                 expected.append(Data("\r\n--\(boundary)--\r\n".utf8))
                 XCTAssertEqual(try requestBodyData(request), expected)
