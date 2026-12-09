@@ -4,6 +4,8 @@ name: iOS XCTest
 on:
   pull_request:
     branches: [main]
+  # PR 事件未生成 run 时，允许维护者手动运行同一套校验与 XCTest。
+  workflow_dispatch:
 
 permissions:
   contents: read
