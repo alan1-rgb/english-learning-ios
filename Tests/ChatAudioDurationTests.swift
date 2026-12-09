@@ -131,12 +131,14 @@ final class ChatAudioDurationTests: XCTestCase {
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.url?.path, "/api/v1/ai/conversations/media/audio-1/content")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer chat-test-token")
-            return MockHTTPResponse(headers: ["Content-Type": "audio/x-caf"], chunks: [bytes])
+            return MockHTTPResponse(headers: ["Content-Type": "audio/wav"], chunks: [bytes])
         }
     }
 
     private func silentAudio() throws -> Data {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        // 鉴权下载依靠 MIME 映射补扩展名；使用标准 WAV 与 audio/wav 成对提供夹具，
+        // 保证下载后的本地文件仍能由 AVFoundation 按音频格式读取，不依赖 CAF 的 MIME 别名。
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: url) }
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 22_050))
