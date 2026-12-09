@@ -93,6 +93,16 @@ struct ChatHistoryView: View {
                 }
                 .disabled(model.conversation == nil || !model.canEditResend || camera.isRequestingPermission)
                 .accessibilityIdentifier("chat.switchScenario")
+                // 开关始终可操作，正在生成或朗读时也能立即关闭；偏好由模型持久化。
+                Toggle(isOn: Binding(
+                    get: { model.replyPreferences.autoReadReplies },
+                    set: { model.replyPreferences.autoReadReplies = $0 }
+                )) {
+                    Label("自动朗读回复", systemImage: "speaker.wave.2")
+                }
+                .toggleStyle(.button)
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("chat.autoReadReplies")
                 Menu {
                     Picker("回复语言", selection: Binding(
                         get: { model.replyPreferences.language },
@@ -124,6 +134,8 @@ struct ChatHistoryView: View {
             // 已取消的出现任务不能重新把离页视图标记为可见。
             guard !Task.isCancelled else { return }
             isVisible = true
+            // 自动朗读和气泡中的手动朗读共用同一个前瞻偏好，开始一轮后由模型冻结。
+            model.readingLookAhead = session.readingPreferences.lookAhead
             if scenePhase == .active { await model.activate() }
         }
         .onDisappear {
@@ -157,6 +169,10 @@ struct ChatHistoryView: View {
             }
         }
         .onChange(of: model.voice.usesVoice) { usesVoice in inputFocused = !usesVoice }
+        .onChange(of: session.readingPreferences.lookAhead) { lookAhead in
+            // 只更新下一轮的输入值，已经创建的朗读队列继续使用自己的快照。
+            model.readingLookAhead = lookAhead
+        }
     }
 
     private var composer: some View {
@@ -352,7 +368,8 @@ private struct ChatTurnView: View {
                             Label(model.reading.turnID == turn.id && model.reading.isReading ? "停止朗读" : "朗读回复",
                                   systemImage: model.reading.turnID == turn.id && model.reading.isReading ? "stop.fill" : "speaker.wave.2")
                         }
-                        .disabled(!model.reading.configured || model.reading.isChecking || turn.reply.isEmpty)
+                        // 服务检查尚未完成时，本机朗读仍可用；由 canRead 统一判断实际可读能力。
+                        .disabled(!model.reading.canRead || turn.reply.isEmpty)
                     }
                     if !turn.suggestions.isEmpty {
                         DisclosureGroup(isExpanded: showsSuggestions) {

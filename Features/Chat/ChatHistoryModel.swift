@@ -15,6 +15,10 @@ final class ChatHistoryModel: ObservableObject {
     @Published private(set) var resendDraft: ChatResendDraft?
     let replyPreferences: ChatReplyPreferences
     private var preferenceObservation: AnyCancellable?
+    private var autoReadObservation: AnyCancellable?
+    // 页面提供当前前瞻偏好；开始一轮时再保存快照，避免中途改设置改变队列播放规则。
+    var readingLookAhead = false
+    private var activeReadingLookAhead = false
     @Published private(set) var isSending = false
     @Published private(set) var capabilities: ChatCapabilities?
     @Published private(set) var isCheckingCapabilities = false
@@ -143,6 +147,11 @@ final class ChatHistoryModel: ObservableObject {
         imageObservation = self.images.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         // 页面通过父模型观察共享偏好，返回其他缓存会话时也立即显示最新选择。
         preferenceObservation = self.replyPreferences.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        // @Published 在属性真正写入前通知，所以直接使用回调携带的新值。
+        // 关闭时同步清空队列；重新开启只影响下一次发送，不恢复这一轮，避免用户刚停止就再次出声。
+        autoReadObservation = self.replyPreferences.$autoReadReplies.removeDuplicates().sink { [weak self] enabled in
+            if !enabled { self?.reading.stop() }
+        }
         self.voice.canBegin = { [weak self] in self?.canRecordVoice == true }
         self.voice.onWillRecord = { [weak self] in self?.stopAudio(); self?.reading.stop() }
         self.voice.onText = { [weak self] text in
@@ -302,6 +311,8 @@ final class ChatHistoryModel: ObservableObject {
         guard let turn = turns.first(where: { $0.id == id }),
               turn.status == .done || (isSending && activeTurnID == id) else { return }
         stopAudio()
+        // 手动接管当前流时也保存前瞻值，服务端 reset 后仍按本次手动选择重建队列。
+        if activeTurnID == id { activeReadingLookAhead = lookAhead }
         reading.start(turnID: id, text: turn.reply, final: turn.status == .done, lookAhead: lookAhead)
     }
 
@@ -318,6 +329,13 @@ final class ChatHistoryModel: ObservableObject {
             turns[index].reply = ""
             turns[index].suggestion = nil
             turns[index].failureMessage = nil
+        }
+        // 只有本端发送和主动重试会进入 run：读取历史、订阅其他设备的消息都不会自动播放。
+        // 空队列只在此创建一次，后续 delta 只追加文本；用户停止后 turnID 清空，后续片段不会重启。
+        // canRead 包含本机朗读能力，因此不必等远端状态查询完成才开始接收待朗读文本。
+        activeReadingLookAhead = readingLookAhead
+        if replyPreferences.autoReadReplies, reading.canRead {
+            reading.start(turnID: turn.id, text: "", final: false, lookAhead: activeReadingLookAhead)
         }
         // 模型持有消费任务，离页时可真正取消 SSE；不是仅退出 for-await 循环留下连接。
         let task = Task<Void, Never> { [weak self] in
@@ -376,7 +394,11 @@ final class ChatHistoryModel: ObservableObject {
                     }
                 case .reset:
                     parser = ChatStreamPreview()
-                    reading.stop()
+                    // reset 表示服务端放弃旧预览并重新生成：释放旧音频，只继续当前仍在读的这轮。
+                    // 用户手动停止、关闭开关或改读历史后 turnID 已不同，不能借 reset 恢复本轮自动播放。
+                    if reading.turnID == turn.id {
+                        reading.start(turnID: turn.id, text: "", final: false, lookAhead: activeReadingLookAhead)
+                    }
                     if let index = turns.firstIndex(where: { $0.id == turn.id }) {
                         turns[index].reply = ""
                         turns[index].status = .pending

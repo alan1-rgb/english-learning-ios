@@ -12,6 +12,7 @@ final class TTSReadingModel: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var currentSentenceIndex: Int?
     var onSentenceChange: ((Int?) -> Void)?
+    private var provider: TTSReadingProvider?
     private let status: () async throws -> Bool
     private let prepare: Prepare
     private var queue: TTSPlaybackQueue?
@@ -26,8 +27,16 @@ final class TTSReadingModel: ObservableObject {
     }
 
     convenience init(service: TTSService) {
-        self.init(status: service.status) { text, started, done, failed in
-            service.prepare(text: text, started: started, done: done, failed: failed)
+        self.init(provider: TTSReadingProvider(service: service))
+    }
+
+    /// 与聊天共用服务端优先、本地兜底的策略，句子索引和高亮仍由本模型管理。
+    convenience init(provider: TTSReadingProvider) {
+        self.init(status: provider.status, prepare: provider.prepare)
+        self.provider = provider
+        provider.onNotice = { [weak self] failure in
+            self?.notice = failure.notice
+            if failure == .unauthorized { self?.configured = false }
         }
     }
 
@@ -44,10 +53,12 @@ final class TTSReadingModel: ObservableObject {
             try Task.checkCancellation()
             guard request == capabilityGeneration else { return }
             configured = available
+            notice = provider?.capabilityNotice
             if !available { notice = "朗读服务尚未配置，暂时无法使用。" }
         } catch {
             guard request == capabilityGeneration, !Task.isCancelled else { return }
-            notice = "无法查询朗读服务，请检查网络后重试。"
+            notice = provider == nil ? "无法查询朗读服务，请检查网络后重试。"
+                : TTSFailure.classify(error).notice
         }
     }
 
@@ -118,6 +129,7 @@ final class TTSReadingModel: ObservableObject {
 
     func deactivate() {
         capabilityGeneration = UUID()
+        provider?.invalidateCapability()
         isChecking = false
         configured = false
         stop()

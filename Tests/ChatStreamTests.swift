@@ -251,7 +251,14 @@ final class ChatStreamingModelTests: XCTestCase {
             groups.append(group)
             return group
         }
-        let model = ChatHistoryModel(conversationId: chatTestConversationId, service: chatTestService(harness), reading: reading)
+        // 本测试专门验证手动起读；独立关闭自动朗读，避免新默认值改变原有的断言目的。
+        let suite = "ChatStreamManualReading-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ChatReplyPreferences(defaults: defaults)
+        preferences.autoReadReplies = false
+        let model = ChatHistoryModel(conversationId: chatTestConversationId, service: chatTestService(harness),
+                                     reading: reading, replyPreferences: preferences)
         await prepare(model)
         await reading.refreshCapability()
         model.draft = "Hello"

@@ -20,6 +20,11 @@ final class ChatReplyPreferences: ObservableObject {
     @Published var language: ChatReplyLanguage {
         didSet { defaults.set(language.rawValue, forKey: Self.storageKey) }
     }
+    // 自动朗读与回复语言使用不同的键；升级旧版本时不会改动用户已有的语言选择。
+    static let autoReadStorageKey = "english-learning:chat:auto-read-replies"
+    @Published var autoReadReplies: Bool {
+        didSet { defaults.set(autoReadReplies, forKey: Self.autoReadStorageKey) }
+    }
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -27,5 +32,7 @@ final class ChatReplyPreferences: ObservableObject {
         // 首次使用、旧值或损坏数据均回到 english，不把未知值透传给后端。
         language = defaults.string(forKey: Self.storageKey)
             .flatMap(ChatReplyLanguage.init(rawValue:)) ?? .english
+        // 未存过开关代表首次使用，应默认有声；不能直接 bool(forKey:)，因为缺少键也会返回 false。
+        autoReadReplies = defaults.object(forKey: Self.autoReadStorageKey) as? Bool ?? true
     }
 }

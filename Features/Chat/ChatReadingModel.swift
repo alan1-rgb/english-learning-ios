@@ -11,6 +11,10 @@ final class ChatReadingModel: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var turnID: String?
 
+    // 本地朗读无需等能力接口；离页和鉴权失败时仍必须关闭入口。
+    @Published private var localAllowed = false
+    var canRead: Bool { configured || localAllowed }
+    private var provider: TTSReadingProvider?
     private let status: () async throws -> Bool
     private let prepare: TTSReadingModel.Prepare
     private var queue: TTSPlaybackQueue?
@@ -25,29 +29,51 @@ final class ChatReadingModel: ObservableObject {
     }
 
     convenience init(service: TTSService) {
-        self.init(status: service.status) { text, started, done, failed in
-            service.prepare(text: text, started: started, done: done, failed: failed)
+        self.init(provider: TTSReadingProvider(service: service))
+    }
+
+    /// 注入提供商可在 XCTest 中验证完整回落链路，而不实际访问扬声器。
+    convenience init(provider: TTSReadingProvider) {
+        self.init(status: provider.status, prepare: provider.prepare)
+        self.provider = provider
+        localAllowed = true
+        provider.onNotice = { [weak self] failure in
+            guard let self = self else { return }
+            self.notice = failure.notice
+            if failure == .unauthorized {
+                self.localAllowed = false
+                self.configured = false
+            }
         }
     }
 
-    /// 刷新期间停止旧朗读，避免服务已经不可用时仍允许继续创建合成请求。
+    /// 本地回落已可用时，查询不打断正在播放的回复；否则自动播放先于能力返回
+    /// 会被刷新误停。纯远端注入模式仍沿用原来的先停后查行为。
     func refreshCapability() async {
         capabilityGeneration = UUID()
         let request = capabilityGeneration
-        stop()
+        if provider == nil { stop() }
+        else { localAllowed = true }
         configured = false
         isChecking = true
-        notice = nil
+        if !isReading { notice = nil }
         defer { if request == capabilityGeneration { isChecking = false } }
         do {
             let available = try await status()
             try Task.checkCancellation()
             guard request == capabilityGeneration else { return }
             configured = available
-            if !available { notice = "朗读服务尚未配置，暂时无法使用。" }
+            if !isReading {
+                notice = provider?.capabilityNotice
+                if !available { notice = "朗读服务尚未配置，暂时无法使用。" }
+            }
         } catch {
             guard request == capabilityGeneration, !Task.isCancelled else { return }
-            notice = "无法查询朗读服务，请检查网络后重试。"
+            if provider != nil {
+                localAllowed = false
+                stop()
+                notice = TTSFailure.classify(error).notice
+            } else { notice = "无法查询朗读服务，请检查网络后重试。" }
         }
     }
 
@@ -55,7 +81,7 @@ final class ChatReadingModel: ObservableObject {
     /// lookAhead 按本轮参数创建队列，即使页面偏好随后变化，也不会改变本轮播放规则。
     func start(turnID: String, text: String, final: Bool, lookAhead: Bool) {
         stop()
-        guard configured else {
+        guard canRead else {
             notice = "朗读服务尚不可用，请先检查服务状态。"
             return
         }
@@ -108,6 +134,8 @@ final class ChatReadingModel: ObservableObject {
     /// 页面离开后，迟到的能力响应也不能重新启用朗读。
     func deactivate() {
         capabilityGeneration = UUID()
+        provider?.invalidateCapability()
+        localAllowed = false
         isChecking = false
         configured = false
         stop()
