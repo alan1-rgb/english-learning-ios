@@ -1,58 +1,42 @@
 import SwiftUI
 
-/// 一个入口和一个内嵌结果区；只在点击本句“详解”后请求，不因滚动或播放自动触发 AI。
+/// 详解仅负责 sheet 内的展示；Tab 打开时由原模型启动流，滚动和视图刷新不会另发请求。
 @MainActor
 struct LessonExplanationView: View {
     @ObservedObject var model: LessonExplanationModel
-    let target: LessonExplanationTarget
-    let onWillOpen: () -> Void
-
-    private var isExpanded: Bool { model.target == target }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-            Button {
-                if isExpanded { model.close() }
-                else { onWillOpen(); model.open(target) }
-            } label: {
-                Label("详解", systemImage: "text.book.closed")
-                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-            }
-            .accessibilityLabel("第 \(target.sentenceIndex + 1) 句详解")
-            .accessibilityValue(isExpanded ? "已展开" : "已收起")
-            .accessibilityIdentifier("lesson.explanation.open.\(target.sentenceIndex)")
-
-            if isExpanded {
-                LearningContentSection("讲解") {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                Text("AI 生成仅供参考")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .padding(.horizontal, Tokens.Spacing.lg)
+                ScrollView {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                        Text("AI 生成，仅供参考")
-                            .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
                         if model.isGenerating {
-                            ProgressView("正在读取缓存或生成中文讲解…")
-                            if model.preview.isEmpty {
-                                Text("首次生成可能需要约 30 秒才开始显示内容，请稍候。")
-                                    .foregroundStyle(Tokens.Colors.textTertiary)
-                            }
+                            ProgressView("正在生成讲解…")
                         }
                         if !model.preview.isEmpty {
+                            // 沿用原模型解析出的流式预览；完整 result 到达后再切换为三段最终内容。
                             Text(model.isGenerating ? "生成中预览，内容尚未校验" : "未完成的预览，内容尚未校验")
                                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            Text(model.preview)
+                            Text(verbatim: model.preview)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("lesson.explanation.preview")
                         }
                         if let content = model.content {
-                            Text(content.message + (content.cached ? "（已使用缓存，没有重复调用）" : ""))
                             if let explanation = content.explanation {
-                                // 与 Web 相同的三块结构，按数组原顺序展示，不把 AI 文本解释成 HTML。
-                                LearningContentSection("句法结构") { Text(explanation.structure) }
+                                // 三块结构和数组顺序保持不变，不把服务端文本解释成 HTML 或链接。
+                                LearningContentSection("句法结构") { Text(verbatim: explanation.structure) }
                                 LearningContentSection("关键语法点") { points(explanation.grammarPoints) }
                                 LearningContentSection("易错点") { points(explanation.pitfalls) }
+                            } else {
+                                Text(verbatim: content.message)
                             }
                         }
                         if let error = model.errorMessage {
-                            Text(error).foregroundStyle(Tokens.Colors.error)
+                            Text(verbatim: error).foregroundStyle(Tokens.Colors.error)
                                 .accessibilityIdentifier("lesson.explanation.error")
                         }
                         if !model.isGenerating, model.errorMessage != nil || model.content?.status != "ready" {
@@ -60,20 +44,32 @@ struct LessonExplanationView: View {
                                 .buttonStyle(.appSecondary)
                                 .accessibilityIdentifier("lesson.explanation.retry")
                         }
-                        Button("收起讲解") { model.close() }
-                            .accessibilityIdentifier("lesson.explanation.close")
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Tokens.Spacing.lg)
                 }
-                .accessibilityIdentifier("lesson.explanation.content.\(target.sentenceIndex)")
+            }
+            .padding(.top, Tokens.Spacing.xs)
+            .background(Tokens.Colors.background)
+            .navigationTitle("详解")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { model.close() }
+                        .accessibilityIdentifier("lesson.explanation.close")
+                }
             }
         }
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+        .accessibilityIdentifier("lesson.explanation.panel")
     }
 
     private func points(_ values: [String]) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             // 数组位置是展示身份，相同文字的两个条目也不能被 SwiftUI 合并丢失。
             ForEach(Array(values.enumerated()), id: \.offset) { _, value in
-                Text("• \(value)").fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: "• \(value)").fixedSize(horizontal: false, vertical: true)
             }
         }
     }

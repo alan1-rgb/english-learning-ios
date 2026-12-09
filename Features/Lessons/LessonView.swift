@@ -179,7 +179,7 @@ private struct LessonReaderContent: View {
         ExamplesCapabilityView(model: model.examples)
         // 紧凑列表单独观察阅读偏好；句子仍使用原始零基索引，供播放和滚动定位复用。
         // 大字号只提高 Dynamic Type 下限，紧凑行内的 ScaledMetric 随环境缩放。
-        // 查词 sheet 与内嵌讲解都沿用本页服务，不重新创建或读取下一账号的客户端。
+        // 查词、例句与详解 sheet 都沿用本页服务，不重新创建或读取下一账号的客户端。
         LessonSentenceList(model: model, preferences: preferences, lesson: lesson, service: service) { index in
             openDictation(lesson: lesson, index: index)
         }

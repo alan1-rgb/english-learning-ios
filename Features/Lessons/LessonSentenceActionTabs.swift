@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Tab 只决定当前显示哪一块现有内容；选中 Tab 本身不会发起 AI 请求、开始录音或跳转听写。
+/// 例句、详解和跟读 Tab 直接打开各自的 sheet；听写仍保留确认入口，录音仍需明确点按。
 enum LessonSentenceActionTab: String, CaseIterable, Identifiable {
     case examples, dictation, speaking, explanation
 
@@ -42,7 +42,11 @@ struct LessonSentenceActionState {
 }
 
 /// 横向滚动保持四个 Tab 同排；辅助大字体不会把它们挤成竖排操作列表。
+@MainActor
 struct LessonSentenceActionTabs: View {
+    // 直接观察能力查询结果，页面首次加载完成后例句 Tab 才能即时由禁用变为可用。
+    @ObservedObject var examples: ExamplesModel
+    let examplesTarget: ExamplesTarget
     let selectedTab: LessonSentenceActionTab
     let sentenceIndex: Int
     let select: (LessonSentenceActionTab) -> Void
@@ -55,6 +59,8 @@ struct LessonSentenceActionTabs: View {
                         LessonChipLabel(title: tab.title, isSelected: selectedTab == tab)
                     }
                     .buttonStyle(.plain)
+                    // 沿用原例句入口的能力与来源校验，禁止无效来源发出生成请求。
+                    .disabled(tab == .examples && (!examples.canOpen || examplesTarget.validationMessage != nil))
                     .accessibilityLabel("第 \(sentenceIndex + 1) 句\(tab.title)")
                     .accessibilityValue(selectedTab == tab ? "已选中" : "未选中")
                     .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
