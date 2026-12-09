@@ -6,6 +6,8 @@ import UIKit
 struct ChatHistoryAudioButton: View {
     let audioId: String
     @ObservedObject var model: ChatHistoryModel
+    // 失败气泡变成浅红底，调用方同步指定深色前景，避免错误文字仍白色而难以阅读。
+    var foreground: Color = Tokens.Colors.onPrimary
 
     private var isSelected: Bool { model.selectedAudioId == audioId }
     private var isLoading: Bool { isSelected && model.isLoadingAudio }
@@ -17,18 +19,27 @@ struct ChatHistoryAudioButton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             Button { model.toggleAudio(id: audioId) } label: {
-                HStack(spacing: Tokens.Spacing.xs) {
-                    if isLoading { ProgressView() }
-                    Label(isLoading ? "正在加载录音…" : (isPlaying ? "暂停录音" : "播放录音"),
-                          systemImage: isPlaying ? "pause.circle" : "play.circle")
+                HStack(spacing: 6) {
+                    // 历史接口没有振幅样本，使用静态 waveform 图标表示音频，避免伪造录音波形。
+                    Image(systemName: isLoading ? "ellipsis" : (isPlaying ? "pause.fill" : "waveform"))
+                        .resizable().scaledToFit()
+                        .frame(width: 42, height: 14)
+                    Text(model.audioDurationMs[audioId].map { "\(Int(ceil(Double($0) / 1_000)))″" } ?? "—″")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
                 }
-                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                .frame(height: 28)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .disabled(isLoading)
+            .accessibilityLabel(isLoading ? "正在加载录音" : (isPlaying ? "暂停录音" : "播放录音"))
+            .accessibilityIdentifier("chat.audio.\(audioId)")
+            .task(id: audioId) { await model.loadAudioDuration(id: audioId) }
             if let message = errorMessage {
                 // 音频控件位于用户蓝色气泡内，错误说明也要用 Speaker 的白色前景。
                 Text(message).designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.onPrimary)
+                    .foregroundStyle(foreground)
             }
         }
     }

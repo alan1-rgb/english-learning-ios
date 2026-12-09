@@ -6,7 +6,9 @@ struct ChatTurnState: Identifiable {
     enum Status { case pending, streaming, done, failed }
 
     let id: String
-    let input: String
+    // 语音先占位，转写成功后在同一轮次回填，消息 ID 和滚动位置保持不变。
+    var input: String
+    var isTranscribing = false
     var idempotencyKey: UUID?
     let localCreatedAt: String
     var serverTurn: ChatTurn?

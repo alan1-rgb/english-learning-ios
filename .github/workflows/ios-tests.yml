@@ -14,7 +14,9 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-15
+    # 使用 Intel 托管机器避开 macOS arm64 容量不足造成的长时间排队；
+    # 下方仍按已安装 SDK 动态创建 Simulator，完整执行相同 XCTest，不涉及 IPA。
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
