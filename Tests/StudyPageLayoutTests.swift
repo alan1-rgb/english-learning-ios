@@ -73,21 +73,24 @@ final class StudyPageLayoutTests: XCTestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         try await waitUntil(window) { self.descendants(window).contains { $0 is UITextField } }
         let input = try XCTUnwrap(descendants(window).compactMap { $0 as? UITextField }.first)
-        // 通过真实 UITextField 输入并收起焦点，验证 FocusState 不会借布局变化清掉 Binding。
-        input.becomeFirstResponder()
-        input.text = "unfinished"
-        input.sendActions(for: .editingChanged)
-        try await waitUntil(window) { model.answer == "unfinished" && input.isFirstResponder }
+        // 这里验证焦点与 Binding，不测系统键盘进程：空 inputView 避免 CI 首次键盘初始化超时。
+        // 使用 UIKeyInput 的真实编辑入口；直接赋值 text + editingChanged 不保证触发 SwiftUI 绑定。
+        input.inputView = UIView(frame: .zero)
+        XCTAssertTrue(input.becomeFirstResponder())
+        try await waitUntil(window, stage: "首次聚焦") { input.isFirstResponder }
+        input.insertText("unfinished")
+        try await waitUntil(window, stage: "系统编辑同步绑定") { model.answer == "unfinished" }
         signal.value += 1
-        try await waitUntil(window) { !input.isFirstResponder }
+        try await waitUntil(window, stage: "卡外点击收起焦点") { !input.isFirstResponder }
         XCTAssertEqual(model.answer, "unfinished")
         XCTAssertNotNil(element("study.spelling.letters", in: window))
         XCTAssertNil(element("study.spelling.solution", in: window), "输入过程中不能揭晓正确拼写")
-        input.becomeFirstResponder()
-        try await waitUntil(window) { input.isFirstResponder }
+        XCTAssertTrue(input.becomeFirstResponder())
+        try await waitUntil(window, stage: "重新聚焦保留草稿") { input.isFirstResponder }
         XCTAssertEqual(input.text, "unfinished")
+        input.resignFirstResponder()
         controller.rootView = AnyView(EmptyView())
-        try await waitUntil(window) { model.answer.isEmpty }
+        try await waitUntil(window, stage: "离开清理未判定草稿") { model.answer.isEmpty }
         XCTAssertTrue(server.practiceBodies.isEmpty)
         XCTAssertTrue(server.spellingBodies.isEmpty)
     }
@@ -208,7 +211,7 @@ final class StudyPageLayoutTests: XCTestCase {
         descendants(window).first { $0.accessibilityIdentifier == "study.measure.\(identifier)" }
     }
 
-    private func waitUntil(_ window: UIWindow, matches: () -> Bool) async throws {
+    private func waitUntil(_ window: UIWindow, stage: String = "布局或播放状态更新", matches: () -> Bool) async throws {
         for _ in 0..<150 {
             window.layoutIfNeeded()
             if matches() { return }
@@ -218,7 +221,7 @@ final class StudyPageLayoutTests: XCTestCase {
         for view in descendants(window) where view.accessibilityIdentifier?.hasPrefix("study.measure.") == true {
             print("学习布局 \(view.accessibilityIdentifier ?? "")：\(view.convert(view.bounds, to: window))")
         }
-        XCTFail("学习页未在时限内完成布局或播放状态更新")
+        XCTFail("学习页未在时限内完成：\(stage)")
         throw LayoutError.timedOut
     }
 
