@@ -64,6 +64,13 @@ final class ExamplesModel: ObservableObject {
         self.target = target
     }
 
+    /// 课文 sheet 出现时自动读取现有接口；缓存命中与否仍由服务端决定，不另建客户端缓存。
+    /// SwiftUI 可能重新执行 task：已有结果、已失败或目标已换句时不重复请求，失败只由重试按钮触发。
+    func generateIfNeeded(for target: ExamplesTarget) async {
+        guard self.target == target, response == nil, generationError == nil else { return }
+        await generate()
+    }
+
     func generate() async {
         // 主 actor 上先设置忙碌状态再 await，连续点击只能创建一个 POST。
         guard canGenerate, let target = target else { return }

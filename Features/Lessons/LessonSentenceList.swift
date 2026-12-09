@@ -54,6 +54,9 @@ struct LessonSentenceList: View {
         ), onDismiss: { model.speaking.close() }) {
             LessonSpeakingView(model: model.speaking, lesson: lesson, service: service)
         }
+        // 两个大半屏与正文共用既有模型，不插入行内内容，也不因关闭改变正文的高度。
+        .modifier(LessonSentenceSheets(examples: model.examples, explanation: model.explanation,
+                                      onWillRead: { model.suspend() }))
         // 切换语言或正文来源时收起旧操作面板，避免旧版本的跟读或例句继续占用声音。
         .onChange(of: preferences.lessonLanguage) { _ in closeActions() }
         .onChange(of: lesson.id) { _ in closeActions() }
@@ -109,22 +112,23 @@ struct LessonSentenceList: View {
 
     private func sentenceActions(index: Int) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            LessonSentenceActionTabs(selectedTab: actions.selectedTab, sentenceIndex: index) { tab in
+            LessonSentenceActionTabs(examples: model.examples, examplesTarget: examplesTarget(index),
+                                     selectedTab: actions.selectedTab, sentenceIndex: index) { tab in
                 actions.select(tab, closeContent: closeActionContent)
-                // 跟读 Tab 直接打开第一步；关闭后再次点同一个 Tab 也能恢复本句草稿。
-                // 打开只展示文本，录音仍必须由用户点大录音键明确开始。
-                if tab == .speaking { model.openSpeaking(index) }
+                // 即使再次点击已选中的 Tab，也要重新打开已下滑关闭的 sheet。
+                // 例句和详解不调用 suspend，阅读位置及原来的播放状态不会因呈现而被重置。
+                switch tab {
+                case .examples: model.examples.open(examplesTarget(index))
+                case .explanation: model.explanation.open(LessonExplanationTarget(lesson: lesson, index: index))
+                case .speaking: model.openSpeaking(index)
+                case .dictation: break
+                }
             }
-            // 其他 Tab 保留原有内容；跟读结果只在半屏中显示，不再把课文顶开。
+            // 例句和详解的内容完全移到 sheet；听写及跟读原来的行内入口继续保留。
             Group {
                 switch actions.selectedTab {
-                case .examples:
-                    ExamplesEntryView(
-                        model: model.examples,
-                        target: .sentence(lessonId: lesson.id, contentVersion: lesson.version, sentenceIndex: index),
-                        onWillOpen: { model.suspend() }, onWillRead: { model.suspend() }
-                    )
-                    .accessibilityIdentifier("lesson.examples.open.\(index)")
+                case .examples, .explanation:
+                    EmptyView()
                 case .dictation:
                     Button { openDictation(index) } label: {
                         Label("开始本句听写", systemImage: "headphones")
@@ -141,16 +145,16 @@ struct LessonSentenceList: View {
                     }
                     .accessibilityLabel("跟读第 \(index + 1) 句")
                     .accessibilityIdentifier("lesson.speaking.open.\(index)")
-                case .explanation:
-                    // 子视图直接观察流式模型，仍在本句下方显示讲解。
-                    LessonExplanationView(model: model.explanation,
-                                          target: LessonExplanationTarget(lesson: lesson, index: index),
-                                          onWillOpen: { model.suspend() })
                 }
             }
             .accessibilityIdentifier("lesson.actions.\(index).content.\(actions.selectedTab.rawValue)")
         }
         .padding(.vertical, Tokens.Spacing.xs)
+    }
+
+    /// 生成请求只携带当前课文版本与原始句索引，继续交给服务端查缓存或生成。
+    private func examplesTarget(_ index: Int) -> ExamplesTarget {
+        .sentence(lessonId: lesson.id, contentVersion: lesson.version, sentenceIndex: index)
     }
 
     private func playbackHint(_ sentence: LessonSentence) -> String {
