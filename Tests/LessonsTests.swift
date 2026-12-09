@@ -158,6 +158,45 @@ final class LessonsPaginationTests: XCTestCase {
 
 @MainActor
 final class LessonContractTests: XCTestCase {
+    func testCatalogCompletionFieldsDecodeNewMissingAndNullValues() throws {
+        // 新字段兼容旧响应和 null，但不能静默吞掉错误类型，以免显示虚假的完成数据。
+        for fields in ["", #", "lessonCount":null, "completedCount":null"#,
+                       #", "lessonCount":4, "completedCount":4"#] {
+            let json = #"{"id":"7","title":"课程","description":""\#(fields)}"#
+            let course = try JSONDecoder().decode(LessonCourse.self, from: Data(json.utf8))
+            XCTAssertEqual(course.lessonCount, fields.contains(":4") ? 4 : 0)
+            XCTAssertEqual(course.completedCount, course.lessonCount)
+            XCTAssertEqual(course.isCompleted, course.lessonCount > 0)
+        }
+        for fields in ["", #", "completed":null"#, #", "completed":false"#, #", "completed":true"#] {
+            let json = #"{"id":"10","courseId":"7","title":"课文","currentVersion":2,"updatedAt":"now"\#(fields)}"#
+            let lesson = try JSONDecoder().decode(LessonSummary.self, from: Data(json.utf8))
+            XCTAssertEqual(lesson.completed, fields.contains("true"))
+        }
+        let malformed = #"{"id":"7","title":"课程","description":"","lessonCount":"4"}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(LessonCourse.self, from: Data(malformed.utf8)))
+        let malformedLesson = #"{"id":"10","courseId":"7","title":"课文","currentVersion":1,"updatedAt":"now","completed":"true"}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(LessonSummary.self, from: Data(malformedLesson.utf8)))
+    }
+
+    func testCatalogServicePreservesServerCompletionFields() async throws {
+        let harness = try NetworkTestHarness { request in
+            // 覆盖正式 service 的解码路径，防止 DTO 单测通过但网络层遗漏字段。
+            if request.url?.path == "/api/v1/courses" {
+                return lessonJSONResponse(#"{"items":[{"id":"7","title":"课程","description":"","lessonCount":3,"completedCount":2}],"nextAfterId":null}"#)
+            }
+            XCTAssertEqual(request.url?.path, "/api/v1/courses/7/lessons")
+            return lessonJSONResponse(#"{"items":[{"id":"10","courseId":"7","title":"课文","currentVersion":2,"updatedAt":"now","completed":true}],"nextAfterId":null}"#)
+        }
+        let service = lessonsTestService(harness)
+        let courses = try await service.courses(afterId: nil)
+        let lessons = try await service.lessons(courseId: "7", afterId: nil)
+        XCTAssertEqual(courses.items.first?.lessonCount, 3)
+        XCTAssertEqual(courses.items.first?.completedCount, 2)
+        XCTAssertEqual(courses.items.first?.isCompleted, false)
+        XCTAssertEqual(lessons.items.first?.completed, true)
+    }
+
     func testLessonDecodingAndMatchingVersionRestore() async throws {
         let harness = try NetworkTestHarness { request in
             XCTAssertEqual(request.url?.path, "/api/v1/lessons/10")

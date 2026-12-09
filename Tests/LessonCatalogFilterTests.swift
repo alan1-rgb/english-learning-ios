@@ -19,7 +19,8 @@ final class LessonCatalogFilterTests: XCTestCase {
         XCTAssertEqual(result.map(\.id), ["done", "learning", "unknown"])
     }
 
-    func testCompletedLessonsRequireCompletedSnapshot() {
+    // 即使夹具同时带有历史，完成筛选也只能由目录 DTO 的 completed 决定。
+    func testCompletedLessonsRequireServerCompletedFlag() {
         let result = LessonCatalogFilter.lessons(sampleLessons(), courseTitle: "Daily English", query: "",
                                                 filter: .completed, history: sampleHistory())
         // learning、未知进度和从未打开都不能冒充已完成。
@@ -72,12 +73,14 @@ final class LessonCatalogFilterTests: XCTestCase {
         XCTAssertTrue(noMatch.isEmpty, "有打开历史也不能绕过不匹配的搜索词")
     }
 
-    func testOldCompletedVersionIsExcludedFromCompletedButRemainsOpened() {
+    func testServerFlagOverridesOldAndCurrentLocalCompletionSnapshots() {
         let lessons = [summary("old", title: "旧版已完成", version: 2),
-                       summary("current", title: "本版已完成", version: 2)]
+                       summary("current", title: "本版已完成", version: 2, completed: true)]
         let history = [entry("old", version: 1, completed: true),
                        entry("current", version: 2, completed: true)]
-        // 正文更新后旧进度不代表完成新版，但它仍证明设备曾打开这篇课文。
+        // 服务端拒绝旧完成状态时不信本机快照；服务端的 true 也不要求本机保存相同版本。
+        XCTAssertEqual(LessonCatalogFilter.lessons(lessons, courseTitle: "课程", query: "",
+                                                   filter: .completed, history: []).map(\.id), ["current"])
         let completed = LessonCatalogFilter.lessons(lessons, courseTitle: "课程", query: "",
                                                    filter: .completed, history: history)
         XCTAssertEqual(completed.map(\.id), ["current"])
@@ -114,7 +117,8 @@ final class LessonCatalogFilterTests: XCTestCase {
         }
         let matching = entry("shared", completed: true)
         let result = LessonCatalogFilter.lessons(lessons, courseTitle: "课程", query: "",
-                                                filter: .completed, history: [foreign, matching])
+                                                filter: .opened, history: [foreign, matching])
+        // 课程 ID 的隔离用于本机“打开过”；完成筛选完全不依赖这些历史记录。
         XCTAssertEqual(result.map(\.id), ["shared"], "前面出现同 ID 的外课程记录不能遮蔽后面的正确记录")
     }
 
@@ -127,7 +131,7 @@ final class LessonCatalogFilterTests: XCTestCase {
             (.completed, ["done-course"])
         ]
         for (filter, expected) in cases {
-            // 课程没有 currentVersion；课程级完成条件来自该课程任意一条完成快照。
+            // 一门课程必须全部完成；历史中任意一篇完成不再代表整门课程完成。
             let result = LessonCatalogFilter.courses(courses, query: "", filter: filter, history: history)
             XCTAssertEqual(result.map(\.id), expected)
         }
@@ -165,12 +169,38 @@ final class LessonCatalogFilterTests: XCTestCase {
         }
         let ownLesson = entry("known-lesson", courseId: "known", title: "Coffee", completed: true)
         let result = LessonCatalogFilter.courses(courses, query: "Coffee", filter: .all, history: [ownLesson])
-        XCTAssertTrue(result.isEmpty, "课程列表 API 仅搜索课程名；课文名或课程名二选一的规则属于 lessons API")
+        // 这里只筛选课程卡；全局课文命中由 LessonCatalogSearchModel 汇总，不能用历史标题伪造命中。
+        XCTAssertTrue(result.isEmpty, "课程卡只匹配课程名，课文结果单独搜索目录")
+    }
+
+    func testCourseCompletionUsesStrictNonemptyEqualityRegardlessOfHistory() {
+        // 包括超额和负数，能发现错误使用 >= 或仅比较两个 0 的实现。
+        let counts = [(0, 0), (3, 1), (3, 3), (3, 4), (-1, -1), (1, 0)]
+        let courses = counts.enumerated().map { index, pair in
+            LessonCourse(id: String(index), title: "课程", description: "",
+                         lessonCount: pair.0, completedCount: pair.1)
+        }
+        let history = courses.map { entry("opened-\($0.id)", courseId: $0.id, completed: true) }
+        for records in [history, []] {
+            XCTAssertEqual(LessonCatalogFilter.courses(courses, query: "", filter: .completed,
+                                                       history: records).map(\.id), ["2"])
+        }
+    }
+
+    func testServerCompletionDoesNotRequireMatchingHistoryVersionOrLocalCompletion() {
+        let lessons = [summary("remote", title: "远端完成", version: 2, completed: true),
+                       summary("local", title: "本机完成", version: 2)]
+        let history = [entry("remote", version: 1, completed: false),
+                       entry("local", version: 2, completed: true)]
+        // 同版本的本机 true 也不能盖过服务端 false；旧版本历史不会拦截服务端 true。
+        XCTAssertEqual(LessonCatalogFilter.lessons(lessons, courseTitle: "课程", query: "",
+                                                   filter: .completed, history: history).map(\.id), ["remote"])
     }
 
     /// 目录顺序与历史顺序不同，同时安排标题命中但没有历史、以及有历史但标题不命中的样本。
     private func sampleLessons() -> [LessonSummary] {
-        [summary("done", title: "Morning Coffee"), summary("learning", title: "Train Ride"),
+        // 完成状态显式放在目录对象上，防止测试意外继续依赖本机历史。
+        [summary("done", title: "Morning Coffee", completed: true), summary("learning", title: "Train Ride"),
          summary("unknown", title: "Coffee Shop"), summary("unopened", title: "Coffee Break")]
     }
 
@@ -182,7 +212,8 @@ final class LessonCatalogFilterTests: XCTestCase {
     private func sampleCourses() -> [LessonCourse] {
         [LessonCourse(id: "empty", title: "English Basics", description: ""),
          LessonCourse(id: "learning-course", title: "Travel Stories", description: ""),
-         LessonCourse(id: "done-course", title: "Daily English", description: ""),
+         // 已完成课程必须非空且计数相等，其他样本缺省为 0/0 的未完成课程。
+         LessonCourse(id: "done-course", title: "Daily English", description: "", lessonCount: 2, completedCount: 2),
          LessonCourse(id: "unknown-course", title: "English Stories", description: "")]
     }
 
@@ -193,10 +224,11 @@ final class LessonCatalogFilterTests: XCTestCase {
          entry("learning", courseId: "learning-course", completed: false)]
     }
 
-    /// 使用真实目录 DTO；版本默认与历史一致，仅在版本失效测试中有意制造差异。
-    private func summary(_ id: String, courseId: String = "course", title: String, version: Int = 1) -> LessonSummary {
+    /// 目录的 completed 与本机历史分别构造，便于覆盖两者相反时的服务端优先规则。
+    private func summary(_ id: String, courseId: String = "course", title: String,
+                         version: Int = 1, completed: Bool = false) -> LessonSummary {
         LessonSummary(id: id, courseId: courseId, title: title, currentVersion: version,
-                      updatedAt: "2026-12-08T00:00:00Z")
+                      updatedAt: "2026-12-08T00:00:00Z", completed: completed)
     }
 
     /// nil 表示无进度；true 和 false 分别构造已完成及学习中，让夹具经过正式状态转换 API。
