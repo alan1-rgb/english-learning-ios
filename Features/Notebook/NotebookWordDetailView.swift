@@ -11,44 +11,30 @@ struct NotebookWordDetailView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                // 必须读取可观察模型中的当前值，而非 sheet 打开时传入的单词副本。
-                // 仍在当前分类时同步新状态；移出分类时由模型置空 selectedWord，系统自动收起弹层。
-                if let word = model.selectedWord {
-                    Section {
-                        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                            Text(word.word)
-                                .font(.largeTitle.weight(.semibold))
-                                .textSelection(.enabled)
-                            HStack(spacing: Tokens.Spacing.sm) {
-                                Text(StudyText.readable(word.phonetic) ?? "暂无音标")
-                                    .foregroundStyle(Tokens.Colors.textSecondary)
-                                    .textSelection(.enabled)
-                                NotebookPronunciationButton(
-                                    word: word, pronunciation: pronunciation,
-                                    preferences: session.readingPreferences, identifierPrefix: "notebook.detail"
-                                )
-                            }
+            // 与词典详情共用 8 点区块间距，不再受分组 List 的大段留白和默认行高影响。
+            ScrollView {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    // 必须读取当前模型，而不是打开 sheet 时的副本，收藏和掌握才会立即同步。
+                    if let word = model.selectedWord {
+                        CompactWordDetailHeader(word: word.word, phonetic: word.phonetic) {
+                            NotebookPronunciationButton(
+                                word: word, pronunciation: pronunciation,
+                                preferences: session.readingPreferences, identifierPrefix: "notebook.detail"
+                            )
                             NotebookWordActions(word: word, model: model, identifierPrefix: "notebook.detail")
-                            if model.mutatingWordId == word.id {
-                                ProgressView("正在保存…")
-                            }
                         }
+                        if model.mutatingWordId == word.id { ProgressView("正在保存…") }
                         NotebookMutationFeedback(model: model)
-                        if model.isLoading {
-                            ProgressView("正在更新单词…")
-                        }
+                        if model.isLoading { ProgressView("正在更新单词…") }
                         if let notice = pronunciation.notice {
-                            Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textSecondary)
+                            Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
                         }
+                        // 两处详情共用内容组件，中文/英文释义、词形及未知原始数据全部保留。
+                        DictionaryWordContent(word: word.dictionaryWord)
                     }
-                    .listRowBackground(Tokens.Colors.card)
-                    // 释义、词形与词条信息沿用词典排版，避免两处对同一字段作出不同解释。
-                    DictionaryWordContent(word: word.dictionaryWord)
                 }
+                .padding(Tokens.Spacing.md)
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
             .background(Tokens.Colors.background)
             .foregroundStyle(Tokens.Colors.textPrimary)
             .tint(Tokens.Colors.primary)

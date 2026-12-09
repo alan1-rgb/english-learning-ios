@@ -82,8 +82,9 @@ final class StudyModel: ObservableObject {
     }
 
     var currentCard: StudyCard? { cards.indices.contains(currentIndex) ? cards[currentIndex] : nil }
-    // 详情读取、评分及待确认提交期间禁止浏览，避免下一张接收到上一张的回执。
-    var canNavigate: Bool { mode == .flashcard && canReload && isCurrentSession }
+    // 闪卡和未判定的拼写草稿都允许切词；resetCard 会清掉旧草稿，浏览本身不计分。
+    // canReload 同时检查首次答案、pending 和请求锁，判定开始后不能切走冻结中的成绩。
+    var canNavigate: Bool { canReload && isCurrentSession }
     var canGoPrevious: Bool { canNavigate && (currentIndex > 0 || lastCompletedCard != nil) }
     var canGoNext: Bool { canNavigate && currentIndex + 1 < cards.count }
     // 评分始终占据固定位置，学习模式翻面前只禁用按钮，避免翻面时卡片突然缩短。
@@ -114,7 +115,7 @@ final class StudyModel: ObservableObject {
     var canSubmitSpelling: Bool { mode == .spelling && isReady && spellingCheck != nil }
     var shownSpellingRatings: [StudyRating] { [.hard, .good, .easy] }
     var spellingPrompt: String? {
-        // 题面只读释义，不输出 word、音标或朗读按钮；空白译文也应继续尝试英文释义。
+        // 题面只读释义，不输出英文答案或音标；听发音由卡片单独控制，空白译文继续尝试释义。
         StudyText.readable(word?.translation) ?? StudyText.readable(word?.definition)
     }
     var spellingIntervalText: String {
@@ -278,6 +279,28 @@ final class StudyModel: ObservableObject {
                 errorMessage = "首次拼写尚未判定，请重试。重试会使用首次输入的答案。"
             }
         }
+    }
+
+    /// 页面使用的一步操作：先冻结并判定首次答案，只有首答正确才自动正式保存、进入下一词。
+    /// 保留 checkSpelling / submitSpelling 的手动接口，纠错和旧调用方仍可单独控制两个阶段。
+    func checkSpellingAndAdvance() async {
+        // 入口检查必须发生在 await 之前；第二次点击不能借第一轮的判定结果再发一次正式请求。
+        guard canCheckSpelling, let cardID = currentCard?.id else { return }
+        await checkSpelling()
+        // 404/409 可能在判定过程中刷新队列，取消或换会话也不能把旧操作续接到新卡片。
+        guard !Task.isCancelled, isCurrentSession, currentCard?.id == cardID,
+              spellingCheck?.correct == true else { return }
+        await submitSpelling()
+    }
+
+    /// 离开拼写页面只丢弃尚未冻结的草稿；收键盘不调用这里，因此重新聚焦仍能继续输入。
+    /// 首次答案及 pending 是成绩凭据，即使网络失败或正在提交也不能在视图消失时清掉。
+    func clearSpellingDraftOnLeave(cardID: String?) {
+        // 旧卡片的退出动画可能晚于新卡输入；只有离开的那张卡仍为当前卡时才允许清理。
+        guard mode == .spelling, let cardID = cardID, currentCard?.id == cardID else { return }
+        if firstAnswer == nil { answer = "" }
+        correction = ""
+        correctionCheck = nil
     }
 
     func checkCorrection() async {

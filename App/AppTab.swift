@@ -14,7 +14,8 @@ enum AppTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .home: return "首页"
-        case .study: return "学习"
+        // 仅更新用户看到的名称，保留 study 路由值，首页跳转和已有状态无需迁移。
+        case .study: return "单词"
         case .lessons: return "课文"
         case .chat: return "聊天"
         case .me: return "我的"

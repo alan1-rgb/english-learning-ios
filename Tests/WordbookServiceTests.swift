@@ -3,6 +3,30 @@ import XCTest
 @testable import EnglishLearning
 
 final class WordbookServiceTests: XCTestCase {
+    func testCompactSummaryJoinsLinesWithoutChangingOriginalText() throws {
+        // 列表折行只是展示处理；验证字面换行、真实换行和空段都被压紧，原始字段仍完整保留。
+        var fixture = wordbookWordFixture("101")
+        let translation = "  词语\\n\\n 单词\r\n 表达  "
+        fixture["translation"] = translation
+        let word = try JSONDecoder().decode(WordbookWord.self, from: JSONSerialization.data(withJSONObject: fixture))
+        XCTAssertEqual(word.compactSummary, "词语 · 单词 · 表达")
+        XCTAssertEqual(word.translation, translation)
+        // 原 summary 只解码字面转义，真实 CRLF 仍原样保留；紧凑展示不能顺手改动它。
+        XCTAssertEqual(word.summary, "词语\n\n 单词\r\n 表达")
+    }
+
+    func testCompactSummaryFallsBackToDefinitionAndMissingTextPlaceholder() throws {
+        // 中文释义为空时使用英文定义；中英文都没有时保留明确占位，不生成空白词条行。
+        var fixture = wordbookWordFixture("101")
+        fixture["translation"] = " \n "
+        fixture["definition"] = "first meaning\\nsecond meaning"
+        var word = try JSONDecoder().decode(WordbookWord.self, from: JSONSerialization.data(withJSONObject: fixture))
+        XCTAssertEqual(word.compactSummary, "first meaning · second meaning")
+        fixture["definition"] = NSNull()
+        word = try JSONDecoder().decode(WordbookWord.self, from: JSONSerialization.data(withJSONObject: fixture))
+        XCTAssertEqual(word.compactSummary, "暂无释义")
+    }
+
     func testBooksDecodeEveryFieldWithoutLosingLargeStringIDOrCount() async throws {
         // ID 超过 Double 的精确整数范围；必须从 JSON 字符串原样保留，不能先转浮点数。
         let id = "9223372036854775806"

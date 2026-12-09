@@ -4,11 +4,13 @@ import SwiftUI
 @MainActor
 struct DictionaryCollectionView: View {
     @ObservedObject var model: DictionaryCollectionModel
+    // 紧凑详情已在词头提供真实收藏状态，旧来源按钮可关闭，避免两处按钮各自保存一份状态。
+    var showsSourceFavorite = true
     @State private var showsBooks = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            if model.source != nil {
+            if showsSourceFavorite, model.source != nil {
                 Button {
                     Task { await model.collect() }
                 } label: {

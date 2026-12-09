@@ -49,17 +49,22 @@ struct NotebookView: View {
                         .foregroundStyle(Tokens.Colors.textTertiary)
                         .accessibilityIdentifier("notebook.empty")
                 }
-                if model.isLoading {
+                if let page = model.automaticPage {
+                    // 底部占位行也覆盖“空页仍有游标”，无需依赖最后一个单词出现。
+                    // 加载期间保持同一个视图身份，避免移除占位行取消它自己发起的请求。
                     ProgressView("正在加载单词…")
-                } else if let message = model.errorMessage {
+                        .frame(maxWidth: .infinity)
+                        .task(id: AutomaticLoadIdentity(page: page, isMutating: model.isMutating)) {
+                            await model.loadAutomatically(page)
+                        }
+                        .accessibilityIdentifier("notebook.pagination")
+                } else if model.isLoading {
+                    ProgressView("正在加载单词…")
+                }
+                if let message = model.errorMessage {
                     Text(message).foregroundStyle(Tokens.Colors.error)
                     Button("重试加载") { Task { await model.retry() } }
                         .disabled(model.isMutating)
-                } else if model.nextAfterId != nil {
-                    // 显式加载更多也能处理“空页但仍有游标”，不依赖最后一行是否出现在屏幕上。
-                    Button("加载更多") { Task { await model.loadMore() } }
-                        .disabled(model.isMutating || model.requiresRefresh)
-                        .accessibilityIdentifier("notebook.loadMore")
                 }
             } header: {
                 Text(model.filter.title)
@@ -92,30 +97,26 @@ struct NotebookView: View {
         .onChange(of: session.readingPreferences.pronunciationAccent) { _ in pronunciation.stop() }
     }
 
+    // 写入后的刷新会先返回分页结果、再结束写入；把写入状态纳入任务身份，解锁时重新检查触底。
+    private struct AutomaticLoadIdentity: Equatable {
+        let page: NotebookModel.AutomaticPage
+        let isMutating: Bool
+    }
+
     private var filters: some View {
-        // 三个等宽页签只显示标题；这里不展示计数，因为旧计数不能代表合并后的生词范围。
-        HStack(spacing: Tokens.Spacing.xs) {
+        // 原生分段控件提供连续的选择区域和系统辅助功能；模型仍统一处理异步切换与写入锁。
+        Picker("单词分类", selection: Binding(get: { model.filter }, set: { filter in
+            pronunciation.stop()
+            Task { await model.select(filter) }
+        })) {
             ForEach(NotebookFilter.allCases) { filter in
-                Button {
-                    pronunciation.stop()
-                    Task { await model.select(filter) }
-                } label: {
-                    Text(filter.title)
-                        .font(.subheadline)
-                        .padding(.vertical, Tokens.Spacing.sm)
-                        .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-                        .foregroundStyle(model.filter == filter ? Tokens.Colors.onPrimary : Tokens.Colors.primary)
-                        .background(model.filter == filter ? Tokens.Colors.primary : Tokens.Colors.surfaceBlue,
-                                    in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-                }
-                .buttonStyle(.plain)
-                .disabled(model.isMutating)
-                .accessibilityLabel(filter.title)
-                .accessibilityHint("显示\(filter.title)单词")
-                .accessibilityAddTraits(model.filter == filter ? .isSelected : [])
-                .accessibilityIdentifier("notebook.filter.\(filter.rawValue)")
+                Text(filter.title).tag(filter)
+                    .accessibilityIdentifier("notebook.filter.\(filter.rawValue)")
             }
         }
+        .pickerStyle(.segmented)
+        .disabled(model.isMutating)
+        .accessibilityIdentifier("notebook.filters")
     }
 
     private func row(_ word: NotebookWord) -> some View {
@@ -133,6 +134,9 @@ struct NotebookView: View {
                 }
             }
         }
+        // 上下只留 8 点内边距，常规单词保持两行；高度随长释义和辅助字号自然增长。
+        .listRowInsets(EdgeInsets(top: Tokens.Spacing.xs, leading: Tokens.Spacing.md,
+                                  bottom: Tokens.Spacing.xs, trailing: Tokens.Spacing.xs))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // 取消收藏只对已收藏单词出现；完整滑动不直接执行，减少浏览时误操作。
             if word.favorite {
@@ -165,11 +169,21 @@ struct NotebookView: View {
             pronunciation.stop()
             model.selectedWord = word
         } label: {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                Text(word.word).font(.headline)
-                Text(StudyText.readable(word.phonetic) ?? "暂无音标")
-                    .font(.subheadline).foregroundStyle(Tokens.Colors.textTertiary)
-                Text(word.summary).font(.body).lineLimit(2)
+            // 普通字号把单词与音标放在同一行；长词或辅助字号放不下时自动改成上下排，避免截断。
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xxs) {
+                        Text(word.word).font(.headline).fixedSize()
+                        phonetic(word).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                        Text(word.word).font(.headline)
+                        phonetic(word)
+                    }
+                }
+                Text(word.summary)
+                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 if model.mutatingWordId == word.id {
                     ProgressView().accessibilityLabel("正在保存 \(word.word)")
                 }
@@ -181,6 +195,13 @@ struct NotebookView: View {
         .accessibilityLabel("\(word.word)，\(word.summary)")
         .accessibilityHint("打开单词详情，查看音标、释义与词形变化")
         .accessibilityIdentifier("notebook.word.\(word.id)")
+    }
+
+    // 仅减小可见字号，不缩小右侧按钮的 44 点触摸范围；深浅外观均使用语义令牌。
+    private func phonetic(_ word: NotebookWord) -> some View {
+        Text(StudyText.readable(word.phonetic) ?? "暂无音标")
+            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .caption)
+            .foregroundStyle(Tokens.Colors.textTertiary)
     }
 
     private func wordControls(_ word: NotebookWord) -> some View {

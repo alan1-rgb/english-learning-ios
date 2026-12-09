@@ -1,4 +1,7 @@
 import Foundation
+// 布局测试直接测量真实 SwiftUI 内容，确保紧凑布局仍适应小屏和辅助字号。
+import SwiftUI
+import UIKit
 import XCTest
 @testable import EnglishLearning
 
@@ -59,6 +62,196 @@ final class DictionaryPresentationTests: XCTestCase {
         XCTAssertEqual(word.metadata.first?.value, "0")
         XCTAssertEqual(word.metadata[1], DictionaryField(title: "牛津词汇标记", value: "0"))
         XCTAssertEqual(word.sourceLabel, "custom")
+    }
+}
+
+/// 详情图标必须使用真实账号状态和既有写入协议，不能把本地切换图标当作保存成功。
+@MainActor
+final class DictionaryNotebookStateTests: XCTestCase {
+    func testStatusLookupPreservesOpaqueCursorAndLargeIDWithoutUsingNeighborState() async throws {
+        let id = "9223372036854775806"
+        let cursor = "0009223372036854775806:+/=&下一页"
+        let script = WordbookResponseScript([
+            try notebookPage(["9223372036854775807"], next: cursor), try notebookPage([]),
+            try notebookPage([]), try notebookPage([]),
+            try notebookRows([notebookWordFixture(id, status: .mastered, favorite: false)])
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = DictionaryNotebookStateModel(wordID: id, service: dictionaryTestService(harness))
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertFalse(model.favorite, "相邻收藏词不能误当作目标词的状态")
+        XCTAssertTrue(model.mastered)
+        XCTAssertEqual(try wordbookQuery(harness.requests[0])["afterId"], "0")
+        XCTAssertEqual(try wordbookQuery(harness.requests[1])["afterId"], cursor)
+        XCTAssertEqual(try wordbookQuery(harness.requests[4])["filter"], "mastered")
+        XCTAssertTrue(harness.requests.allSatisfy { $0.httpMethod == "GET" })
+        await model.markMastered()
+        XCTAssertEqual(harness.requests.count, 5, "已掌握状态不能重复写入")
+    }
+
+    func testFavoritePatchOnlyChangesFavoriteAndUnknownStateBlocksWrites() async throws {
+        let script = WordbookResponseScript([
+            MockHTTPResponse(statusCode: 503),
+            // 返回错词分类中的未收藏行即可确认状态，不需要伪造新词版本。
+            try notebookPage([]), try notebookRows([notebookWordFixture(favorite: false)]),
+            MockHTTPResponse(statusCode: 204), MockHTTPResponse(statusCode: 204)
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = DictionaryNotebookStateModel(wordID: "101", service: dictionaryTestService(harness))
+        await model.load()
+        XCTAssertFalse(model.hasLoaded)
+        await model.toggleFavorite()
+        await model.markMastered()
+        XCTAssertEqual(harness.requests.count, 1)
+        await model.load()
+        await model.toggleFavorite()
+        XCTAssertTrue(model.favorite)
+        await model.toggleFavorite()
+        XCTAssertFalse(model.favorite)
+        let patches = harness.requests.filter { $0.httpMethod == "PATCH" }
+        XCTAssertEqual(patches.count, 2)
+        for (index, request) in patches.enumerated() {
+            XCTAssertEqual(request.url?.path, "/api/v1/me/words/101")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBodyData(request)) as? [String: Any])
+            XCTAssertEqual(Set(body.keys), ["favorite"], "不清错词、不恢复状态、不提交正式复习")
+            XCTAssertEqual(body["favorite"] as? Bool, index == 0)
+        }
+    }
+
+    func testLessonFavoritePreservesOriginalSource() async throws {
+        let script = WordbookResponseScript([
+            try notebookPage([]), try notebookRows([notebookWordFixture(favorite: false)]),
+            MockHTTPResponse(statusCode: 204)
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = DictionaryNotebookStateModel(wordID: "101", service: dictionaryTestService(harness),
+                                                 source: DictionaryLessonSource(lessonId: "42", contentVersion: 3, sentenceIndex: 7))
+        await model.load()
+        await model.toggleFavorite()
+        XCTAssertTrue(model.favorite)
+        let request = try XCTUnwrap(harness.requests.last)
+        XCTAssertEqual(request.httpMethod, "PUT")
+        XCTAssertEqual(request.url?.path, "/api/v1/lessons/42/words/101")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBodyData(request)) as? [String: Int])
+        XCTAssertEqual(body, ["contentVersion": 3, "sentenceIndex": 7])
+    }
+
+    func testMasterConflictRequiresReloadAndUsesFreshNotebookVersion() async throws {
+        let script = WordbookResponseScript([
+            try notebookPage(["101"]), MockHTTPResponse(statusCode: 409),
+            try notebookPage(["101"], version: 20), try notebookStatus(.mastered, version: 21)
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = DictionaryNotebookStateModel(wordID: "101", service: dictionaryTestService(harness))
+        await model.load()
+        await model.markMastered()
+        XCTAssertFalse(model.hasLoaded)
+        XCTAssertFalse(model.mastered)
+        XCTAssertNotNil(model.errorMessage)
+        await model.markMastered()
+        await model.toggleFavorite()
+        XCTAssertEqual(harness.requests.count, 2, "版本冲突后必须人工刷新，不能自动重放写入")
+        await model.load()
+        await model.markMastered()
+        XCTAssertTrue(model.mastered)
+        XCTAssertTrue(model.favorite, "标记掌握不顺带取消收藏")
+        XCTAssertNil(model.errorMessage)
+        let writes = harness.requests.filter { $0.httpMethod == "PUT" }
+        XCTAssertEqual(writes.count, 2)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBodyData(writes[1])) as? [String: Any])
+        XCTAssertEqual(Set(body.keys), ["status", "expectedVersion"])
+        XCTAssertEqual(body["status"] as? String, "mastered")
+        XCTAssertEqual(body["expectedVersion"] as? Int, 20)
+        XCTAssertTrue(harness.requests.allSatisfy { $0.url?.path != "/api/v1/reviews" })
+    }
+
+    func testUnclassifiedWordUsesReadOnlyPreviewRatherThanGuessingZeroVersion() async throws {
+        // 活跃且没有标记的旧词可能不在四种分类中，预览返回的版本也可能不为零。
+        let script = WordbookResponseScript([
+            try notebookPage([]), try notebookPage([]), try notebookPage([]), try notebookPage([]),
+            try wordbookJSON(["wordId": "101", "version": 12, "ratings": [:] as [String: String]]),
+            try notebookStatus(.mastered, version: 13)
+        ])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = DictionaryNotebookStateModel(wordID: "101", service: dictionaryTestService(harness))
+        await model.load()
+        await model.markMastered()
+        XCTAssertTrue(model.mastered)
+        XCTAssertEqual(harness.requests[4].url?.path, "/api/v1/study/cards/101/preview")
+        XCTAssertEqual(harness.requests[4].httpMethod, "GET")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBodyData(harness.requests[5])) as? [String: Any])
+        XCTAssertEqual(body["expectedVersion"] as? Int, 12)
+    }
+
+    func testCyclicStateCursorDoesNotPretendWordIsUncollected() async throws {
+        // 与课文点词卡一致：未完整读取不能下“未收藏”的结论，也不允许操作未知状态。
+        let script = WordbookResponseScript([try notebookPage([], next: "same"), try notebookPage([], next: "same")])
+        let harness = try NetworkTestHarness(handler: script.handle)
+        let model = DictionaryNotebookStateModel(wordID: "101", service: dictionaryTestService(harness))
+        await model.load()
+        XCTAssertFalse(model.hasLoaded)
+        XCTAssertNotNil(model.errorMessage)
+        await model.toggleFavorite()
+        XCTAssertEqual(harness.requests.count, 2)
+    }
+
+    func testUnconfirmedSaveKeepsOldIconAndBlocksDuplicateClicks() async throws {
+        let gate = NotebookResponseGate(expectation(description: "暂扣词典收藏"))
+        defer { gate.release() }
+        let script = WordbookResponseScript([
+            try notebookPage([]), try notebookRows([notebookWordFixture(favorite: false)]),
+            MockHTTPResponse(statusCode: 503)
+        ])
+        let harness = try NetworkTestHarness { request in
+            let response = script.handle(request)
+            if request.httpMethod == "PATCH" { gate.wait() }
+            return response
+        }
+        let model = DictionaryNotebookStateModel(wordID: "101", service: dictionaryTestService(harness))
+        await model.load()
+        let saving = Task { await model.toggleFavorite() }
+        await fulfillment(of: [gate.started], timeout: 2)
+        XCTAssertFalse(model.favorite, "服务器回执到达前不能提前填充收藏图标")
+        await model.toggleFavorite()
+        await model.markMastered()
+        XCTAssertEqual(harness.requests.count, 3)
+        gate.release()
+        await saving.value
+        XCTAssertFalse(model.favorite)
+        XCTAssertFalse(model.hasLoaded)
+        XCTAssertNotNil(model.errorMessage)
+    }
+}
+
+/// 两处详情复用同一组件，直接测量真实组件高度，防止恢复为每行带大留白的分组列表。
+@MainActor
+final class DictionaryCompactLayoutTests: XCTestCase {
+    func testHeaderKeepsNormalPhoneticAndThreeActionsOnOneCompactRow() {
+        let header = CompactWordDetailHeader(word: "running", phonetic: "/ˈrʌnɪŋ/") {
+            ForEach(["speaker.wave.2.fill", "bookmark", "checkmark"], id: \.self) { symbol in
+                NotebookIconButton(symbol: symbol, label: symbol, hint: "", identifier: symbol, action: {})
+            }
+        }
+        let controller = UIHostingController(rootView: header.environment(\.dynamicTypeSize, .large))
+        let size = controller.sizeThatFits(in: CGSize(width: 343, height: 1_000))
+        XCTAssertLessThanOrEqual(size.width, 343)
+        XCTAssertGreaterThanOrEqual(size.height, 92, "大词与 44 点操作行都必须保留")
+        XCTAssertLessThan(size.height, 135, "常规音标与操作不能各自占据独立列表行")
+    }
+
+    func testContentExpandsForAccessibilityWithoutClippingDefinitions() throws {
+        let word = try JSONDecoder().decode(DictionaryWord.self, from: Data(dictionaryFullFixture.utf8))
+        let normal = UIHostingController(rootView: DictionaryWordContent(word: word)
+            .environment(\.dynamicTypeSize, .large).environment(\.colorScheme, .light))
+        let accessible = UIHostingController(rootView: DictionaryWordContent(word: word)
+            .environment(\.dynamicTypeSize, .accessibility3).environment(\.colorScheme, .dark))
+        let proposed = CGSize(width: 343, height: 10_000)
+        let normalSize = normal.sizeThatFits(in: proposed)
+        let accessibleSize = accessible.sizeThatFits(in: proposed)
+        XCTAssertLessThan(normalSize.height, 800, "常规释义、词形与元数据不能恢复为逐行 44 点的列表")
+        XCTAssertGreaterThan(accessibleSize.height, normalSize.height, "紧凑排版不能用固定高度裁切辅助字号")
+        XCTAssertLessThanOrEqual(accessibleSize.width, 343)
     }
 }
 
