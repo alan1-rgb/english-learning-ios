@@ -14,10 +14,17 @@ struct TTSService {
     @MainActor
     func prepare(text: String, started: @escaping () -> Void, done: @escaping () -> Void,
                  failed: @escaping () -> Void) -> any TTSPlaybackGroup {
+        prepareDiagnosed(text: text, started: started, done: done, failed: { _ in failed() })
+    }
+
+    /// 新的朗读入口保留错误类别，旧的词典调用仍可使用无参数失败回调。
+    @MainActor
+    func prepareDiagnosed(text: String, started: @escaping () -> Void, done: @escaping () -> Void,
+                          failed: @escaping (TTSFailure) -> Void) -> any TTSPlaybackGroup {
         TTSNetworkGroup(
             audio: TTSSystemAudio(),
             stream: { receive in try await client.streamSpeech(text: text, receive: receive) },
-            started: started, done: done, failed: failed
+            started: started, done: done, failed: {}, diagnosedFailure: failed
         )
     }
 }
@@ -33,12 +40,16 @@ final class TTSNetworkGroup: TTSPlaybackGroup {
     private var disposed = false
     private var requested = false
     private let failed: () -> Void
+    private let diagnosedFailure: ((TTSFailure) -> Void)?
 
     init(audio: any TTSStreamingAudio, stream: @escaping Stream,
          started: @escaping () -> Void, done: @escaping () -> Void, failed: @escaping () -> Void,
-         timeoutNanoseconds: UInt64 = 25_000_000_000) {
+         // 后端 Fish 高峰期可能接近 29 秒；客户端必须略高于后端 30 秒总时限。
+         timeoutNanoseconds: UInt64 = 35_000_000_000,
+         diagnosedFailure: ((TTSFailure) -> Void)? = nil) {
         self.audio = audio
         self.failed = failed
+        self.diagnosedFailure = diagnosedFailure
         audio.onStarted = { [weak self] in
             guard let self = self, !self.disposed, self.requested else { return }
             started()
@@ -47,7 +58,7 @@ final class TTSNetworkGroup: TTSPlaybackGroup {
             guard let self = self, !self.disposed, self.requested else { return }
             done()
         }
-        audio.onFailure = { [weak self] in self?.fail() }
+        audio.onFailure = { [weak self] in self?.fail(.audio) }
         // 不让 worker 闭包在 await 期间强持有 group；销毁 group 仍能取消挂起的下载。
         task = Task { [weak self, audio] in
             do {
@@ -61,7 +72,8 @@ final class TTSNetworkGroup: TTSPlaybackGroup {
                 try await audio.finish()
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.fail()
+                // 不能把 HTTP、超时与解码错误全部丢成一个无参数失败事件。
+                self?.fail(TTSFailure.classify(error))
             }
         }
         // URLSession 的 timeoutInterval 是无数据超时；另加总时限，避免慢流无限挂起。
@@ -69,7 +81,7 @@ final class TTSNetworkGroup: TTSPlaybackGroup {
         deadline = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: timeoutNanoseconds) }
             catch { return }
-            self?.fail()
+            self?.fail(.timeout)
         }
     }
 
@@ -89,10 +101,11 @@ final class TTSNetworkGroup: TTSPlaybackGroup {
         audio.dispose()
     }
 
-    private func fail() {
+    private func fail(_ failure: TTSFailure) {
         guard !disposed else { return }
         dispose()
-        failed()
+        if let diagnosedFailure = diagnosedFailure { diagnosedFailure(failure) }
+        else { failed() }
     }
 
     deinit {

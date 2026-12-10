@@ -36,6 +36,7 @@ final class TTSServiceTests: XCTestCase {
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "audio/mpeg, audio/wav")
+            XCTAssertEqual(request.timeoutInterval, 35, "客户端时限必须高于后端 Fish 30 秒总时限")
             // 同时检查键集合和值，防止把 voice、URL 或提供商配置混进公开协议。
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBodyData(request)) as? [String: String])
             XCTAssertEqual(body, ["text": text])
@@ -308,6 +309,32 @@ final class TTSNetworkGroupTests: XCTestCase {
         XCTAssertEqual(failureCount, 1)
         XCTAssertEqual(audio.disposeCount, 1)
         group.dispose()
+    }
+
+    /// 网络组必须把真实错误送进回落策略；只测试枚举转换无法发现回调途中丢失类别。
+    func testDiagnosedNetworkFailurePreservesCategoryAndDoesNotCallLegacyCallback() async {
+        let cases: [(Error, TTSFailure)] = [
+            (APIError.http(statusCode: 401, code: nil, message: nil), .unauthorized),
+            (APIError.http(statusCode: 503, code: nil, message: nil), .service),
+            (APIError.network(URLError(.timedOut)), .timeout),
+            (APIError.network(URLError(.notConnectedToInternet)), .network),
+            (APIError.invalidResponse, .audio),
+            (CancellationError(), .cancelled)
+        ]
+        for (error, expected) in cases {
+            let reported = expectation(description: "保留错误分类 \(expected)")
+            let audio = ServiceTestAudio()
+            let group = TTSNetworkGroup(audio: audio, stream: { _ in throw error },
+                                        started: {}, done: { XCTFail("失败不能算播完") },
+                                        failed: { XCTFail("不能重复调用旧失败入口") },
+                                        diagnosedFailure: { failure in
+                XCTAssertEqual(failure, expected)
+                reported.fulfill()
+            })
+            await fulfillment(of: [reported], timeout: 2)
+            XCTAssertEqual(audio.disposeCount, 1)
+            group.dispose()
+        }
     }
 
     func testInjectedTimeoutStopsAudioAndCancelsWaitingNetwork() async {

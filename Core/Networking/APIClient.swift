@@ -195,7 +195,8 @@ struct APIClient {
             path: "api/v1/tts/speech", method: .post, queryItems: [],
             body: JSONEncoder().encode(SpeechBody(text: text)), accept: "audio/mpeg, audio/wav"
         )
-        request.timeoutInterval = 25
+        // 后端 Fish 高峰期生成可能接近 29 秒；35 秒给后端 30 秒时限留出传输余量。
+        request.timeoutInterval = 35
         try checkSession()
         do {
             let (bytes, response) = try await session.bytes(for: request)

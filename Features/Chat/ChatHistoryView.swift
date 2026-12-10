@@ -156,8 +156,8 @@ struct ChatHistoryView: View {
             // 已取消的出现任务不能重新把离页视图标记为可见。
             guard !Task.isCancelled else { return }
             isVisible = true
-            // 只同步朗读预读配置；打开历史不会因为开关已开启而突然播放旧消息。
-            model.setAutoPlay(model.replyPreferences.autoPlay, lookAhead: session.readingPreferences.lookAhead)
+            // 页面打开时只同步预读参数；自动队列仍由本端发送流程创建。
+            model.readingLookAhead = session.readingPreferences.lookAhead
             if scenePhase == .active { await model.activate() }
         }
         .onDisappear {
@@ -191,8 +191,9 @@ struct ChatHistoryView: View {
             }
         }
         .onChange(of: model.voice.usesVoice) { usesVoice in inputFocused = !usesVoice && !showsImageMenu }
-        .onChange(of: session.readingPreferences.lookAhead) { value in
-            model.setAutoPlay(model.replyPreferences.autoPlay, lookAhead: value)
+        .onChange(of: session.readingPreferences.lookAhead) { lookAhead in
+            // 只更新下一轮的输入值，已经创建的朗读队列继续使用自己的快照。
+            model.readingLookAhead = lookAhead
         }
         // 浮层画在 RootTabView，才能连同底部胶囊导航一起覆盖；按钮留在原处追踪同一次触摸。
         .preference(key: ChatRecordingOverlaySourceKey.self,
@@ -229,13 +230,16 @@ struct ChatHistoryView: View {
             }
             .accessibilityLabel("回复语言：\(model.replyPreferences.language.title)")
             .accessibilityIdentifier("chat.replyLanguage")
-            Toggle("自动播放", isOn: Binding(
-                get: { model.replyPreferences.autoPlay },
-                set: { model.setAutoPlay($0, lookAhead: session.readingPreferences.lookAhead) }
-            ))
-            .toggleStyle(.switch)
-            .fixedSize()
-            .accessibilityIdentifier("chat.autoPlay")
+            // 顶栏开关直接持久化自动朗读偏好，发送时模型据此创建本轮队列。
+            Toggle(isOn: Binding(
+                get: { model.replyPreferences.autoReadReplies },
+                set: { model.replyPreferences.autoReadReplies = $0 }
+            )) {
+                Label("自动朗读回复", systemImage: "speaker.wave.2")
+            }
+            .toggleStyle(.button)
+            .labelStyle(.iconOnly)
+            .accessibilityIdentifier("chat.autoReadReplies")
             Button(action: newConversation) { Label("新会话", systemImage: "plus") }
                 .frame(minHeight: 44)
                 .disabled(!model.canEditResend || camera.isRequestingPermission)
@@ -395,6 +399,12 @@ private struct ChatTurnView: View {
                         Text(turn.failureMessage ?? "此轮 AI 回复失败，原消息已保留。")
                             .foregroundStyle(Tokens.Colors.textPrimary)
                     }
+                    if model.reading.turnID == turn.id && model.reading.isReading {
+                        // 朗读状态放在对应回复气泡内，避免页面底部输入区因状态按钮额外增高。
+                        Label("正在朗读", systemImage: "waveform")
+                            .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                            .foregroundStyle(Tokens.Colors.textSecondary)
+                    }
                     if !model.isSending && (turn.status == .failed || turn.status == .pending) {
                         Button(turn.idempotencyKey != nil ? "确认原发送结果" : "检查并重试") {
                             Task { await model.retry(id: turn.id) }
@@ -433,7 +443,7 @@ private struct ChatTurnView: View {
                     Image(systemName: isReading ? "stop.fill" : "speaker.wave.2")
                         .frame(width: 44, height: 36)
                 }
-                .disabled(!model.reading.configured || model.reading.isChecking || turn.reply.isEmpty)
+                .disabled(!model.reading.canRead || turn.reply.isEmpty)
                 .accessibilityLabel(isReading ? "停止朗读" : "朗读回复")
                 .accessibilityIdentifier("chat.read.\(turn.id)")
             }
