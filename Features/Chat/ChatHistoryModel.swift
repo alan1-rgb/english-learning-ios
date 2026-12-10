@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 
@@ -66,7 +67,7 @@ final class ChatHistoryModel: ObservableObject {
     /// 语音转写完成交接回合时仍处于 processing，所以共享门控不包含 voice.isBusy。
     private var canStartTurn: Bool {
         conversation != nil && !isLoading && !isSending && capabilities?.configured == true
-            && !isCheckingCapabilities && (turns.isEmpty || turns.last?.status == .done)
+            && !isCheckingCapabilities && (turns.isEmpty || turns.last?.status == .done || turns.last?.isTranscribing == true)
     }
     // 选图期间不启动自动发送语音，避免未明确确认的图片被另一种输入模式顺带发送。
     var canRecordVoice: Bool {
@@ -118,13 +119,27 @@ final class ChatHistoryModel: ObservableObject {
     private var audioObservation: AnyCancellable?
     private var audioTask: Task<Void, Never>?
     private var audioGeneration = UUID()
+    // 字典只保存真实毫秒数，不保存音频 Data 或文件；未知、损坏或下载失败的时长保持 nil。
+    @Published private(set) var audioDurationMs: [String: Int] = [:]
+    private var audioDurationOrder: [String] = []
+    private var audioDurationTasks: [String: (id: UUID, task: Task<Int?, Never>)] = [:]
+    private let readAudioDuration: (URL) async throws -> Int
+    private static let audioDurationCacheLimit = 256
 
     init(conversationId: String, service: ChatService, reading: ChatReadingModel? = nil,
          voice: ChatVoiceInputModel? = nil, synchronization: ChatConversationSync? = nil,
          replyPreferences: ChatReplyPreferences? = nil,
+         readAudioDuration: @escaping (URL) async throws -> Int = { url in
+             // AVURLAsset 只读取媒体信息，不创建播放器，也不会激活音频会话或自动发声。
+             let duration = try await AVURLAsset(url: url).load(.duration)
+             guard duration.seconds.isFinite, duration.seconds > 0,
+                   duration.seconds < Double(Int.max / 1_000) else { throw APIError.invalidResponse }
+             return Int(duration.seconds * 1_000)
+         },
          waitForVision: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 3_000_000_000) }) {
         // 可注入等待让 XCTest 精确推进后台刷新，不必实际等候提供商的几十秒探测。
         self.waitForVision = waitForVision
+        self.readAudioDuration = readAudioDuration
         self.replyPreferences = replyPreferences ?? .shared
         self.conversationId = conversationId
         self.service = service
@@ -137,9 +152,9 @@ final class ChatHistoryModel: ObservableObject {
         )
         self.images = ChatImageInputModel(service: service)
         self.reading = reading ?? ChatReadingModel(service: service.ttsService)
-        self.voice = voice ?? ChatVoiceInputModel(
-            recorder: LessonRecorder(directoryProvider: ChatRecordingFile.directory), service: service
-        )
+        // 默认聊天录音器提供本地实时转写预览；权限被拒时仍保留录音和服务器最终转写。
+        // XCTest 继续通过 voice 参数注入假录音器，不会触发麦克风或 Speech 权限。
+        self.voice = voice ?? ChatVoiceInputModel(recorder: ChatLiveRecorder(), service: service)
         // 子对象通知转发给页面；播放器和朗读能力的变化都能立即更新对应按钮。
         audioObservation = audio.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         readingObservation = self.reading.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
@@ -153,11 +168,42 @@ final class ChatHistoryModel: ObservableObject {
             if !enabled { self?.reading.stop() }
         }
         self.voice.canBegin = { [weak self] in self?.canRecordVoice == true }
-        self.voice.onWillRecord = { [weak self] in self?.stopAudio(); self?.reading.stop() }
+        self.voice.onWillRecord = { [weak self] in
+            self?.stopAudio()
+            self?.reading.stop()
+        }
         self.voice.onText = { [weak self] text in
             guard let self = self else { return }
             // 保留已有键盘草稿，追加识别结果；此回调绝不调用 send()。
             self.draft = self.draft.isEmpty ? text : self.draft + "\n" + text
+        }
+        self.voice.onRecordingSaved = { [weak self] recording in
+            guard let self = self, !self.turns.contains(where: { $0.recording === recording }) else { return }
+            var turn = ChatTurnState(text: "", key: UUID())
+            turn.recording = recording
+            turn.isTranscribing = true
+            turn.replyLanguage = self.replyPreferences.language
+            self.turns.append(turn)
+        }
+        self.voice.onRecordingDiscarded = { [weak self] in
+            self?.turns.removeAll { $0.isTranscribing }
+        }
+        self.voice.onConfirmText = { [weak self] text in
+            guard let self = self, self.canStartTurn, !self.images.isBusy,
+                  text.utf16.count <= self.maxTextLength else { return false }
+            // 确认文字使用独立快照，不覆盖用户在录音前已有的键盘草稿。
+            var turn = ChatTurnState(text: text, key: UUID())
+            turn.replyLanguage = self.replyPreferences.language
+            self.sendBaseline = Set(self.conversation?.turns.map(\.id) ?? [])
+            self.turns.append(turn)
+            self.isSending = true
+            self.activeTurnID = turn.id
+            let request = self.generation
+            self.voiceSendTask = Task { [weak self] in
+                guard let self = self, self.generation == request, !Task.isCancelled else { return }
+                await self.run(turn)
+            }
+            return true
         }
         self.voice.onVoice = { [weak self] text, recording, result in
             self?.enqueueVoice(text: text, recording: recording, result: result) == true
@@ -278,11 +324,23 @@ final class ChatHistoryModel: ObservableObject {
               let audioID = recording.audioID, !audioID.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf16.count <= maxTextLength else { return false }
-        var turn = ChatTurnState(text: text, key: UUID(), recording: recording, transcription: result)
-        // 语音自动交接与键盘发送使用同一语言偏好，并各自冻结在轮次中。
-        turn.replyLanguage = replyPreferences.language
+        var turn: ChatTurnState
+        if let index = turns.firstIndex(where: { $0.isTranscribing && $0.recording === recording }) {
+            // 原气泡保留 id，只回填文字和媒体引用；不会再插入第二个用户消息。
+            turn = turns[index]
+            turn.input = text
+            turn.localAudioID = audioID
+            turn.transcription = result
+            turn.isTranscribing = false
+            turns[index] = turn
+        } else {
+            turn = ChatTurnState(text: text, key: UUID(), recording: recording, transcription: result)
+            turn.replyLanguage = replyPreferences.language
+            turns.append(turn)
+        }
+        // 刚录完已知真实时长，回填后无需再下载音频才能显示秒数。
+        cacheAudioDuration(recording.durationMs, id: audioID)
         sendBaseline = Set(conversation?.turns.map(\.id) ?? [])
-        turns.append(turn)
         isSending = true
         activeTurnID = turn.id
         let request = generation
@@ -296,8 +354,18 @@ final class ChatHistoryModel: ObservableObject {
     }
 
     func retry(id: String) async {
-        guard let turn = turns.first(where: { $0.id == id }), canRetry(turn) else { return }
+        guard let turn = turns.first(where: { $0.id == id }) else { return }
+        if turn.isTranscribing { stopAudio(); await voice.retry()?.value; return }
+        guard canRetry(turn) else { return }
         await run(turn)
+    }
+
+    /// 只丢弃本机失败记录，不向服务器发送删除请求；正式历史仍可通过刷新恢复。
+    func discardFailedVoice(id: String) {
+        guard !isSending, let turn = turns.first(where: { $0.id == id }) else { return }
+        stopAudio()
+        if turn.isTranscribing { voice.discard() }
+        else if turn.status == .failed { turns.removeAll { $0.id == id } }
     }
 
     func toggleSuggestions(id: String) {
@@ -307,6 +375,7 @@ final class ChatHistoryModel: ObservableObject {
 
     func toggleReading(id: String, lookAhead: Bool) {
         guard !voice.isBusy else { return }
+        // 手动选择拥有最高优先级；后续 delta 仅追加到用户选中的现有队列。
         if reading.turnID == id, reading.isReading { reading.stop(); return }
         guard let turn = turns.first(where: { $0.id == id }),
               turn.status == .done || (isSending && activeTurnID == id) else { return }
@@ -394,8 +463,7 @@ final class ChatHistoryModel: ObservableObject {
                     }
                 case .reset:
                     parser = ChatStreamPreview()
-                    // reset 表示服务端放弃旧预览并重新生成：释放旧音频，只继续当前仍在读的这轮。
-                    // 用户手动停止、关闭开关或改读历史后 turnID 已不同，不能借 reset 恢复本轮自动播放。
+                    // reset 清除已排队的旧预览；仍绑定本轮的队列会继续接收重写后的新文本。
                     if reading.turnID == turn.id {
                         reading.start(turnID: turn.id, text: "", final: false, lookAhead: activeReadingLookAhead)
                     }
@@ -511,7 +579,7 @@ final class ChatHistoryModel: ObservableObject {
     }
 
     private func matchesUnconfirmed(_ turn: ChatTurn, local: ChatTurnState) -> Bool {
-        !sendBaseline.contains(turn.id) && turn.userText == local.input
+        !local.isTranscribing && !sendBaseline.contains(turn.id) && turn.userText == local.input
             && turn.audioId == local.localAudioID && turn.images.map(\.id) == local.localImages.map(\.id)
             && turn.replyLanguage == local.replyLanguage.rawValue
     }
@@ -561,6 +629,9 @@ final class ChatHistoryModel: ObservableObject {
         // 停止连接和退避等待，但保留已应用游标，返回会话或前台时携带 lastSeq 续传。
         synchronization.stop()
         generation = UUID()
+        // 时长请求和播放请求相互独立；离页统一取消，旧请求完成后也不能写入缓存。
+        audioDurationTasks.values.forEach { $0.task.cancel() }
+        audioDurationTasks.removeAll()
         // 离页或切账号时同时使能力请求失效，防止迟到结果重新开放旧页面的录音入口。
         capabilityGeneration = UUID()
         visionCapabilityTask?.cancel()
@@ -588,6 +659,75 @@ final class ChatHistoryModel: ObservableObject {
         isCheckingCapabilities = false
         stopAudio()
         reading.deactivate()
+    }
+
+    /// 历史语音行在 .task(id: audioID) 中调用。相同 ID 的并发请求共用一个任务；
+    /// 这里只读取时长，既不选择音频行也不创建播放器，失败时仍让界面显示“时长未知”。
+    func loadAudioDuration(id: String) async {
+        guard !Task.isCancelled, audioDurationMs[id] == nil else { return }
+        if let pending = audioDurationTasks[id] {
+            _ = await pending.task.value
+            return
+        }
+        let request = UUID()
+        let service = service
+        let readDuration = readAudioDuration
+        let task = Task<Int?, Never> {
+            do {
+                let fileURL = try await service.downloadAudio(id: id)
+                // 下载成功即建立 defer：读取失败、取消、离页等所有出口都删除这个临时文件。
+                defer { try? FileManager.default.removeItem(at: fileURL) }
+                try Task.checkCancellation()
+                let duration = try await readDuration(fileURL)
+                try Task.checkCancellation()
+                return duration > 0 ? duration : nil
+            } catch {
+                // 时长是辅助信息；读取失败不覆盖聊天错误，也不会阻止用户随后手动播放。
+                return nil
+            }
+        }
+        audioDurationTasks[id] = (request, task)
+        let duration = await task.value
+        guard audioDurationTasks[id]?.id == request else { return }
+        audioDurationTasks[id] = nil
+        if let duration = duration { cacheAudioDuration(duration, id: id) }
+    }
+
+    private func cacheAudioDuration(_ duration: Int, id: String) {
+        guard duration > 0 else { return }
+        // 即使用户连续查看大量历史，也只保留最近 256 个数字，完全不保留媒体文件。
+        audioDurationOrder.removeAll { $0 == id }
+        audioDurationOrder.append(id)
+        audioDurationMs[id] = duration
+        if audioDurationOrder.count > Self.audioDurationCacheLimit {
+            audioDurationMs[audioDurationOrder.removeFirst()] = nil
+        }
+    }
+
+    /// 转写前只有本机文件。播放器会删除它接管的文件，因此回放副本，绝不消耗重试所需的原件。
+    func toggleLocalRecording(id: String) {
+        guard !voice.isHolding, let recording = turns.first(where: { $0.id == id })?.recording else { return }
+        if selectedAudioId == id, audio.isReady { audio.togglePlayback(); return }
+        stopAudio()
+        reading.stop()
+        selectedAudioId = id
+        isLoadingAudio = true
+        let attempt = audioGeneration
+        audioTask = Task { [weak self] in
+            guard let self = self else { return }
+            let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+            do {
+                try FileManager.default.copyItem(at: recording.url, to: copy)
+                try Task.checkCancellation()
+                guard self.audioGeneration == attempt else { throw CancellationError() }
+                try await self.audio.prepare(fileURL: copy, positionMs: 0, playWhenReady: true)
+            } catch {
+                try? FileManager.default.removeItem(at: copy)
+                guard self.audioGeneration == attempt else { return }
+                self.audioErrorMessage = "录音暂时无法播放，请重试。"
+            }
+            if self.audioGeneration == attempt { self.isLoadingAudio = false }
+        }
     }
 
     func toggleAudio(id: String) {
@@ -618,6 +758,9 @@ final class ChatHistoryModel: ObservableObject {
                     return
                 }
                 try await self.audio.prepare(fileURL: fileURL, positionMs: 0, playWhenReady: true)
+                // 正式播放已经读取过真实时长，直接填同一份数字缓存，之后渲染历史无需再下载。
+                guard !Task.isCancelled, self.audioGeneration == generation else { return }
+                self.cacheAudioDuration(self.audio.durationMs, id: id)
             } catch {
                 guard self.audioGeneration == generation else { return }
                 self.audio.reset()
@@ -640,6 +783,7 @@ final class ChatHistoryModel: ObservableObject {
     }
 
     deinit {
+        audioDurationTasks.values.forEach { $0.task.cancel() }
         voiceSendTask?.cancel()
         audioTask?.cancel()
         streamTask?.cancel()

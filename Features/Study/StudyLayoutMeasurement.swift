@@ -26,6 +26,9 @@ private struct StudyMeasurementAnchor: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) { }
+    func updateUIView(_ uiView: UIView, context: Context) {
+        // 翻面时同一测量视图会从可见标识切到隐藏标识，必须同步更新，避免测试读到背面的旧坐标。
+        uiView.accessibilityIdentifier = "study.measure.\(identifier)"
+    }
 }
 #endif

@@ -11,14 +11,23 @@ struct ChatHistoryView: View {
     @State private var inputFocused = false
     @State private var pasteTask: Task<Void, Never>?
     @State private var pendingResendID: String?
+    @State private var showsImageMenu = false
+    @State private var showsScenarioDetails = false
+    @State private var dismissedNotice: String?
+    @Environment(\.dismiss) private var dismiss
     // 导航栈可能保留已离开的视图；前台通知只能恢复当前可见会话，不能复活旧订阅。
     @State private var isVisible = false
     private let service: ChatService
     private let switchScenario: () -> Void
+    private let newConversation: () -> Void
+    private let showHistory: () -> Void
 
-    init(model: ChatHistoryModel, service: ChatService, switchScenario: @escaping () -> Void) {
+    init(model: ChatHistoryModel, service: ChatService, switchScenario: @escaping () -> Void,
+         newConversation: @escaping () -> Void, showHistory: @escaping () -> Void) {
         self.service = service
         self.switchScenario = switchScenario
+        self.newConversation = newConversation
+        self.showHistory = showHistory
         _model = StateObject(wrappedValue: model)
     }
 
@@ -26,21 +35,31 @@ struct ChatHistoryView: View {
     private var historyContent: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                    if let conversation = model.conversation {
-                        scenarioHeader(conversation)
+                VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                    if model.conversation != nil {
                         if model.turns.isEmpty {
                             Text("对话已创建，发送一句话开始交流。")
                                 .foregroundStyle(Tokens.Colors.textSecondary)
                                 .frame(maxWidth: .infinity, alignment: .center)
                                 .padding(.vertical, Tokens.Spacing.xl)
                         }
-                        ForEach(model.turns) { turn in
-                            ChatTurnView(turn: turn, model: model, service: service,
-                                         lookAhead: session.readingPreferences.lookAhead,
-                                         editResend: { requestResend(turn.id) })
-                                .id(turn.id)
+                        LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                            ForEach(model.turns) { turn in
+                                ChatTurnView(turn: turn, model: model, service: service,
+                                             lookAhead: session.readingPreferences.lookAhead,
+                                             editResend: { requestResend(turn.id) })
+                                    .id(turn.id)
+                            }
                         }
+                    }
+                    // 选择器宿主常驻，消息本身仍惰性加载；滚动历史不会卸载正在显示的相册或相机。
+                    ChatImageInputView(model: model, camera: camera, service: service, showsSourceMenu: $showsImageMenu)
+                    if model.resendDraft != nil {
+                        HStack {
+                            Text("编辑文字重发 · 保留原录音")
+                            Button("移除录音") { model.removeResendAudio() }.disabled(model.isSending)
+                        }
+                        .speakerCard()
                     }
                     if let message = model.errorMessage {
                         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
@@ -77,46 +96,49 @@ struct ChatHistoryView: View {
         // 配合消息列表原有的 padding，让最后一条消息也能完整滚到输入栏上方。
         // 不忽略键盘安全区、不写死底部高度：键盘弹出或输入框增高时由 SwiftUI 重新布局。
         VStack(spacing: 0) {
+            compactToolbar
             historyContent
             composer
+        }
+        .overlay(alignment: .top) {
+            // 全局诊断不属于任何轮次，放在顶栏下方的浮层，不参与底栏高度计算。
+            if let notice = floatingNotice, notice != dismissedNotice {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top) {
+                        Text(notice)
+                        Spacer(minLength: 8)
+                        Button { dismissedNotice = notice } label: { Image(systemName: "xmark") }
+                            .accessibilityLabel("关闭提示")
+                    }
+                    if model.voice.permissionDenied {
+                        Link("前往设置开启麦克风", destination: URL(string: UIApplication.openSettingsURLString)!)
+                    }
+                    Button("重新检查服务") {
+                        Task { await model.refreshCapabilities(); await model.reading.refreshCapability() }
+                    }
+                }
+                .font(.system(size: 13))
+                .speakerCard()
+                .padding(.horizontal, 12)
+                .padding(.top, 44)
+            }
         }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-        .navigationTitle(model.conversation?.title ?? "对话历史")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button(action: switchScenario) {
-                    Label("切换场景", systemImage: "rectangle.2.swap")
+        // 自定义横向栏已经包含返回按钮；隐藏系统栏，避免额外占用一整行高度。
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showsScenarioDetails) {
+            if let conversation = model.conversation {
+                NavigationStack {
+                    ScrollView { scenarioHeader(conversation).padding() }
+                        .background(Tokens.Colors.background)
+                        .navigationTitle(conversation.title)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { Button("完成") { showsScenarioDetails = false } }
                 }
-                .disabled(model.conversation == nil || !model.canEditResend || camera.isRequestingPermission)
-                .accessibilityIdentifier("chat.switchScenario")
-                // 开关始终可操作，正在生成或朗读时也能立即关闭；偏好由模型持久化。
-                Toggle(isOn: Binding(
-                    get: { model.replyPreferences.autoReadReplies },
-                    set: { model.replyPreferences.autoReadReplies = $0 }
-                )) {
-                    Label("自动朗读回复", systemImage: "speaker.wave.2")
-                }
-                .toggleStyle(.button)
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("chat.autoReadReplies")
-                Menu {
-                    Picker("回复语言", selection: Binding(
-                        get: { model.replyPreferences.language },
-                        set: { model.replyPreferences.language = $0 }
-                    )) {
-                        ForEach(ChatReplyLanguage.allCases) { language in
-                            Text(language.title).tag(language)
-                        }
-                    }
-                } label: {
-                    Text(model.replyPreferences.language.title)
-                }
-                .accessibilityLabel("回复语言：\(model.replyPreferences.language.title)")
-                .accessibilityIdentifier("chat.replyLanguage")
+                .presentationDetents([.medium, .large])
             }
         }
         .confirmationDialog("替换当前输入草稿？", isPresented: Binding(
@@ -134,7 +156,7 @@ struct ChatHistoryView: View {
             // 已取消的出现任务不能重新把离页视图标记为可见。
             guard !Task.isCancelled else { return }
             isVisible = true
-            // 自动朗读和气泡中的手动朗读共用同一个前瞻偏好，开始一轮后由模型冻结。
+            // 页面打开时只同步预读参数；自动队列仍由本端发送流程创建。
             model.readingLookAhead = session.readingPreferences.lookAhead
             if scenePhase == .active { await model.activate() }
         }
@@ -168,59 +190,87 @@ struct ChatHistoryView: View {
                 }
             }
         }
-        .onChange(of: model.voice.usesVoice) { usesVoice in inputFocused = !usesVoice }
+        .onChange(of: model.voice.usesVoice) { usesVoice in inputFocused = !usesVoice && !showsImageMenu }
         .onChange(of: session.readingPreferences.lookAhead) { lookAhead in
             // 只更新下一轮的输入值，已经创建的朗读队列继续使用自己的快照。
             model.readingLookAhead = lookAhead
         }
+        // 浮层画在 RootTabView，才能连同底部胶囊导航一起覆盖；按钮留在原处追踪同一次触摸。
+        .preference(key: ChatRecordingOverlaySourceKey.self,
+                    value: isVisible && model.voice.showsOverlay ? ChatRecordingOverlaySource(model: model.voice) : nil)
+    }
+
+    private var compactToolbar: some View {
+        ChatCompactToolbar {
+            Button { dismiss() } label: { Label("返回", systemImage: "chevron.left") }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("chat.back")
+            Menu {
+                Button("选择场景", action: switchScenario)
+                    .disabled(model.conversation == nil || !model.canEditResend || camera.isRequestingPermission)
+                Button("当前场景与目标") { showsScenarioDetails = true }
+                    .disabled(model.conversation == nil)
+            } label: {
+                HStack(spacing: 4) { Text("场景选择"); Image(systemName: "chevron.down").font(.system(size: 9)) }
+                    .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("chat.switchScenario")
+            Menu {
+                Picker("回复语言", selection: Binding(
+                    get: { model.replyPreferences.language }, set: { model.replyPreferences.language = $0 }
+                )) {
+                    ForEach(ChatReplyLanguage.allCases) { language in Text(language.title).tag(language) }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(model.replyPreferences.language.title)
+                    Image(systemName: "chevron.down").font(.system(size: 9))
+                }
+                .frame(minHeight: 44)
+            }
+            .accessibilityLabel("回复语言：\(model.replyPreferences.language.title)")
+            .accessibilityIdentifier("chat.replyLanguage")
+            // 顶栏开关直接持久化自动朗读偏好，发送时模型据此创建本轮队列。
+            Toggle(isOn: Binding(
+                get: { model.replyPreferences.autoReadReplies },
+                set: { model.replyPreferences.autoReadReplies = $0 }
+            )) {
+                Label("自动朗读回复", systemImage: "speaker.wave.2")
+            }
+            .toggleStyle(.button)
+            .labelStyle(.iconOnly)
+            .accessibilityIdentifier("chat.autoReadReplies")
+            Button(action: newConversation) { Label("新会话", systemImage: "plus") }
+                .frame(minHeight: 44)
+                .disabled(!model.canEditResend || camera.isRequestingPermission)
+                .accessibilityIdentifier("chat.newConversation")
+            Button("历史", action: showHistory)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("chat.history")
+            NavigationLink {
+                SpeakingTasksView(service: SpeakingTasksService(client: service.client))
+                    .toolbar(.visible, for: .navigationBar)
+            } label: { Text("口语任务").frame(minHeight: 44) }
+                .accessibilityIdentifier("chat.speakingTasks")
+        }
+    }
+
+    private var floatingNotice: String? {
+        if model.voice.file == nil, let message = model.voice.message { return message }
+        if let message = model.reading.notice { return message }
+        if let message = model.syncNotice { return message }
+        if let message = model.capabilityMessage { return message }
+        if model.voice.usesVoice, let message = model.voiceCapabilityMessage { return message }
+        if model.draft.utf16.count > model.maxTextLength { return "消息过长，请缩短后发送。" }
+        return nil
     }
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            // 同步失败不遮住已读历史，重连提示与发送失败分别展示，避免误导用户重复发送。
-            if let notice = model.syncNotice {
-                Text(notice).foregroundStyle(Tokens.Colors.textSecondary)
-            }
-            // 语音模式在录音按钮下显示同一诊断，避免页面上下重复出现错误和重试按钮。
-            if !model.voice.usesVoice, let message = model.capabilityMessage {
-                ChatCapabilityNotice(message: message, isChecking: model.isCheckingCapabilities) {
-                    Task { await model.refreshCapabilities() }
-                }
-            }
-            if let notice = model.reading.notice {
-                HStack {
-                    Text(notice)
-                    Button("检查朗读") { Task { await model.reading.refreshCapability() } }
-                        .disabled(model.reading.isChecking)
-                }
-                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-            }
-            if !model.voice.usesVoice {
-                ChatImageInputView(model: model, camera: camera, service: service)
-                if let restored = model.resendDraft {
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
-                        HStack {
-                            Label("编辑文字重发 · 保留原录音", systemImage: "waveform")
-                            Spacer(minLength: 0)
-                            Button("移除录音") { model.removeResendAudio() }
-                                .disabled(model.isSending)
-                        }
-                        Text("修改文字后将发送为新消息，发音点评沿用原录音。")
-                        if !restored.suggestions.isEmpty {
-                            DisclosureGroup("原录音发音点评") {
-                                ChatSuggestionContent(suggestions: restored.suggestions)
-                            }
-                        }
-                    }
-                    .foregroundStyle(Tokens.Colors.textPrimary)
-                    .speakerCard()
-                    .accessibilityIdentifier("chat.resendDraft")
-                }
-            }
-            HStack(alignment: .bottom, spacing: Tokens.Spacing.sm) {
+            HStack(alignment: .bottom, spacing: 2) {
                 Button { model.voice.usesVoice.toggle() } label: {
                     Image(systemName: model.voice.usesVoice ? "keyboard" : "mic.fill")
-                        .font(.title3).frame(minWidth: 44, minHeight: 44)
+                        .font(.system(size: 20)).frame(width: 44, height: 45)
                 }
                 .disabled(model.voice.isBusy || model.voice.file != nil || !model.images.items.isEmpty
                           || model.images.isBusy || camera.isRequestingPermission || model.resendDraft != nil)
@@ -231,36 +281,37 @@ struct ChatHistoryView: View {
                 } else {
                     ChatComposerTextView(text: $model.draft, isFocused: $inputFocused,
                                          onPasteImages: pasteImages)
-                        // 输入框只负责接收系统粘贴动作，图片仍由相册共用的模型处理和上传。
-                        .speakerInputStyle(label: "消息")
+                        // 保留原生多行编辑、中文组词和图片粘贴，仅替换外层容器为胶囊。
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: ChatCompactLayout.composerHeight)
+                        .background(Tokens.Colors.card,
+                                    in: RoundedRectangle(cornerRadius: ChatCompactLayout.composerRadius))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: ChatCompactLayout.composerRadius)
+                                .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+                        }
+                }
+                    Button { inputFocused = false; model.voice.usesVoice = false; showsImageMenu = true } label: {
+                        Image(systemName: "photo").font(.system(size: 19)).frame(width: 44, height: 45)
+                    }
+                    .disabled(model.voice.isBusy || model.images.isBusy || camera.isRequestingPermission)
+                    .accessibilityLabel("添加图片")
+                    .accessibilityIdentifier("chat.images.add")
                     Button { Task { await model.send() } } label: {
                         Image(systemName: "arrow.up")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(model.canSend ? Tokens.Colors.onPrimary : Tokens.Colors.textSecondary)
+                            .frame(width: 36, height: 36)
+                            .background(model.canSend ? Tokens.Colors.primary : Tokens.Colors.card, in: Circle())
+                            .frame(width: 44, height: 45)
+                            .contentShape(Rectangle())
                     }
-                    // 实心背景由主按钮提供，避免再嵌套圆形实心图标；发送条件与动作保持不变。
-                    .buttonStyle(.appPrimary)
                     .disabled(!model.canSend || camera.isRequestingPermission)
                     .accessibilityLabel("发送消息")
                     .accessibilityIdentifier("chat.send")
-                }
             }
-            // 模型提供具体失败阶段；同一条提示也由 XCTest 验证，视图不再把所有失败压成一句话。
-            if model.voice.usesVoice, let message = model.voiceCapabilityMessage {
-                Text(message)
-                    .foregroundStyle(Tokens.Colors.textSecondary)
-                Button("检查语音服务") { Task { await model.refreshCapabilities() } }
-                    .disabled(model.isCheckingCapabilities)
-            }
-            if !model.voice.usesVoice, let message = model.voice.message {
-                Text(message).foregroundStyle(Tokens.Colors.textSecondary)
-            }
-            if model.draft.utf16.count > model.maxTextLength {
-                Text("消息过长，请缩短后发送（上限 \(model.maxTextLength) 字符，表情可能占多个字符）。")
-                    .foregroundStyle(Tokens.Colors.error)
-            }
-            if !model.isSending, let last = model.turns.last, last.status == .pending {
-                Text("上一轮仍在处理中。可下拉刷新，或点击该轮的「检查并重试」。")
-                    .foregroundStyle(Tokens.Colors.textSecondary)
-            }
+            .buttonStyle(.plain)
         }
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
         .padding(Tokens.Spacing.sm)
@@ -314,20 +365,19 @@ private struct ChatTurnView: View {
     let service: ChatService
     let lookAhead: Bool
     let editResend: () -> Void
-    // 折叠状态保存在轮次模型，增量和最终快照更新不会让建议自行展开。
-    private var showsSuggestions: Binding<Bool> {
-        Binding(get: { turn.showsSuggestions }, set: { _ in model.toggleSuggestions(id: turn.id) })
-    }
+    @State private var copied = false
+
+    private var isReading: Bool { model.reading.turnID == turn.id && model.reading.isReading }
 
     var body: some View {
         VStack(spacing: Tokens.Spacing.sm) {
-            if !turn.hidesUserMessage {
-                ChatUserBubble(message: turn.userMessage, model: model, service: service, editResend: editResend)
+            if !turn.hidesUserMessage || turn.status == .failed {
+                ChatUserBubble(turn: turn, model: model, service: service, editResend: editResend)
             }
+            if !turn.isTranscribing && turn.status != .failed {
             HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                    // 紧凑身份标签使用共享 Badge 形态；正文和建议仍保留原来的展示顺序。
-                    AppTag(title: "AI", systemImage: "sparkles", appearance: .filled)
+                    // AI 回复直接排在页面背景上；辅助操作位于正文下方，不再重复显示身份徽标。
                     if turn.hidesUserMessage {
                         Text("历史中已有相同内容的新消息，原发送结果仍待确认。")
                             .foregroundStyle(Tokens.Colors.textPrimary)
@@ -335,7 +385,7 @@ private struct ChatTurnView: View {
                     if turn.status == .pending && model.isSending {
                         ChatWaitingView()
                     } else if !turn.reply.isEmpty {
-                        Text(turn.reply).textSelection(.enabled)
+                        ChatInlineTimestampText(text: turn.reply, timestamp: turn.createdAt)
                     } else if turn.status == .pending {
                         Text("AI 回复处理中，下拉刷新可查看最新状态。")
                     } else if turn.status == .done {
@@ -362,61 +412,89 @@ private struct ChatTurnView: View {
                         .disabled(!model.canRetry(turn))
                         .accessibilityIdentifier("chat.retry.\(turn.id)")
                     }
-                    if turn.status == .done || turn.status == .streaming {
-                        Button {
-                            model.toggleReading(id: turn.id, lookAhead: lookAhead)
-                        } label: {
-                            Label(model.reading.turnID == turn.id && model.reading.isReading ? "停止朗读" : "朗读回复",
-                                  systemImage: model.reading.turnID == turn.id && model.reading.isReading ? "stop.fill" : "speaker.wave.2")
-                        }
-                        // 服务检查尚未完成时，本机朗读仍可用；由 canRead 统一判断实际可读能力。
-                        .disabled(!model.reading.canRead || turn.reply.isEmpty)
+                    if turn.reply.isEmpty {
+                        // DTO 只有轮次创建时间；两侧共用原始时间，不虚构 AI 完成时间。
+                        ChatInlineTimestampText(text: "", timestamp: turn.createdAt)
                     }
-                    if !turn.suggestions.isEmpty {
-                        DisclosureGroup(isExpanded: showsSuggestions) {
-                            ChatSuggestionContent(suggestions: turn.suggestions)
-                                .padding(.top, Tokens.Spacing.xs)
-                            if turn.audioID != nil {
-                                // 服务端未提供具体提供商字段，只声明建议的 AI 属性，不猜测回落路径。
-                                Text("AI 根据语音及对话生成的建议，仅供参考。")
-                                    .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                    .foregroundStyle(Tokens.Colors.textPrimary)
-                            }
-                        } label: {
-                            Text("表达建议")
-                                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+                    replyActions
+                    if !turn.suggestions.isEmpty && turn.showsSuggestions {
+                        ChatSuggestionContent(suggestions: turn.suggestions)
+                            .padding(.top, 4)
+                        if turn.audioID != nil {
+                            Text("AI 根据语音及对话生成的建议，仅供参考。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Tokens.Colors.textSecondary)
                         }
-                        .accessibilityIdentifier("chat.suggestions.\(turn.id)")
                     }
-                    // DTO 只有轮次创建时间，没有独立回复时间；两侧使用同一个原始时间，不虚构完成时间。
-                    ChatBubbleTimestamp(value: turn.createdAt)
                 }
-                // Speaker 灰色 Surface 对应 AI 内容，圆角继续使用既有 bubble=18。
-                // 辅助内容与正文均使用可读的 Speaker 主文字色，不沿用旧主题的三级文字色。
                 .foregroundStyle(Tokens.Colors.textPrimary)
-                .padding(Tokens.Spacing.md)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
-                Spacer(minLength: Tokens.Spacing.xxl)
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("AI 消息")
+            }
         }
+    }
+
+    private var replyActions: some View {
+        HStack(spacing: 0) {
+            if turn.status == .done || turn.status == .streaming {
+                Button { model.toggleReading(id: turn.id, lookAhead: lookAhead) } label: {
+                    Image(systemName: isReading ? "stop.fill" : "speaker.wave.2")
+                        .frame(width: 44, height: 36)
+                }
+                .disabled(!model.reading.canRead || turn.reply.isEmpty)
+                .accessibilityLabel(isReading ? "停止朗读" : "朗读回复")
+                .accessibilityIdentifier("chat.read.\(turn.id)")
+            }
+            if !turn.reply.isEmpty {
+                Button {
+                    UIPasteboard.general.string = turn.reply
+                    copied = true
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .frame(width: 44, height: 36)
+                }
+                .accessibilityLabel(copied ? "已复制回复" : "复制回复")
+                .accessibilityIdentifier("chat.copy.\(turn.id)")
+                .task(id: copied) {
+                    guard copied else { return }
+                    // 给复制成功留一个短暂反馈；视图离开时任务自动取消，不回写旧轮次。
+                    do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+                    copied = false
+                }
+            }
+            if !turn.suggestions.isEmpty {
+                Button { model.toggleSuggestions(id: turn.id) } label: {
+                    Circle().fill(turn.showsSuggestions ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                        .frame(width: 7, height: 7)
+                        .frame(width: 44, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(turn.showsSuggestions ? "收起表达建议" : "展开表达建议")
+                .accessibilityValue(turn.showsSuggestions ? "已展开" : "已收起")
+                .accessibilityIdentifier("chat.suggestions.\(turn.id)")
+            }
+        }
+        .font(.system(size: 14))
+        .foregroundStyle(Tokens.Colors.textSecondary)
+        .buttonStyle(.plain)
     }
 }
 
-/// 这个视图只接收用户展示模型，结构上不可能把 pronunciationFeedback 放进用户气泡。
+/// 用户气泡从轮次读取正文与发送状态；发音建议仍只在 AI 回复的建议区展示。
 @MainActor
 private struct ChatUserBubble: View {
-    let message: ChatUserMessage
+    let turn: ChatTurnState
+    private var message: ChatUserMessage { turn.userMessage }
+    private var failed: Bool { turn.status == .failed || (turn.isTranscribing && model.voice.phase == .failed) }
     @ObservedObject var model: ChatHistoryModel
     let service: ChatService
     let editResend: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Spacer(minLength: Tokens.Spacing.xxl)
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+        ChatTrailingBubbleLayout {
+            VStack(alignment: .leading, spacing: 4) {
                 if !message.images.isEmpty {
                     // 服务端返回多少张就展示多少张；5 张限制只用于新发送，不裁剪旧历史。
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Tokens.Spacing.xs),
@@ -428,51 +506,80 @@ private struct ChatUserBubble: View {
                         }
                     }
                 }
-                if let audioId = message.audioId {
-                    ChatHistoryAudioButton(audioId: audioId, model: model)
-                    // 操作只回填草稿；用户确认发送后才新增轮次，不修改这条历史。
-                    Button(action: editResend) {
-                        Label("编辑文字重发", systemImage: "square.and.pencil")
+                if turn.isTranscribing {
+                    HStack(spacing: 8) {
+                        Button { model.toggleLocalRecording(id: turn.id) } label: {
+                            Image(systemName: model.selectedAudioId == turn.id && model.audio.isPlaying ? "pause.fill" : "waveform")
+                                .font(.system(size: 14)).frame(width: 42, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.selectedAudioId == turn.id && model.isLoadingAudio)
+                        .accessibilityLabel("播放或暂停本机录音")
+                        Text("\((turn.recording?.durationMs ?? 0) / 1_000)″").font(.system(size: 11))
+                        Image(systemName: "square.and.pencil").font(.system(size: 12))
+                            .foregroundStyle(Tokens.Colors.textSecondary)
+                            .accessibilityLabel("转写完成后可编辑")
                     }
-                    .disabled(!model.canEditResend)
-                    .accessibilityIdentifier("chat.editResend.\(audioId)")
-                }
-                if !message.text.isEmpty {
-                    if message.audioId != nil {
-                        Text("语音转写")
-                            .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                            .foregroundStyle(Tokens.Colors.onPrimary)
+                    if !failed { Text("正在转写…").font(.system(size: 14)) }
+                    if model.selectedAudioId == turn.id, let error = model.audioErrorMessage {
+                        Text(error).font(.system(size: 12))
                     }
-                    Text(message.text).textSelection(.enabled)
+                } else if let audioId = message.audioId {
+                    HStack(spacing: 8) {
+                        ChatHistoryAudioButton(audioId: audioId, model: model,
+                                               foreground: failed ? Tokens.Colors.textPrimary : Tokens.Colors.onPrimary)
+                        // 图标只回填草稿；用户确认发送后才新增轮次，不修改原历史。
+                        Button(action: editResend) {
+                            Image(systemName: "square.and.pencil")
+                                .font(.system(size: 12))
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!model.canEditResend)
+                        .accessibilityLabel("编辑文字重发")
+                        .accessibilityIdentifier("chat.editResend.\(audioId)")
+                    }
                 }
-                ChatBubbleTimestamp(value: message.createdAt, color: Tokens.Colors.onPrimary)
+                if !turn.isTranscribing {
+                    ChatInlineTimestampText(text: message.text, timestamp: message.createdAt,
+                                            color: failed ? Tokens.Colors.textPrimary : Tokens.Colors.onPrimary)
+                }
+                if failed {
+                    // 失败属于原消息，提示与操作留在气泡内，绝不改变输入栏高度。
+                    Text("⚠ 发送失败").font(.system(size: 13, weight: .semibold))
+                    if turn.recording != nil {
+                        Text("网络连接中断，录音已保留在本机").font(.system(size: 12))
+                    }
+                    if let detail = turn.isTranscribing ? model.voice.message : turn.failureMessage {
+                        Text(detail).font(.system(size: 12))
+                    }
+                    HStack(spacing: 8) {
+                        Button("重新发送") { Task { await model.retry(id: turn.id) } }
+                            .disabled(turn.isTranscribing ? !model.voice.canRetry : !model.canRetry(turn))
+                        Button("丢弃") { model.discardFailedVoice(id: turn.id) }
+                            .disabled(model.isSending)
+                    }
+                    .font(.system(size: 12))
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                }
             }
             // Speaker Player 的蓝色消息面与白色前景映射到发送方；不再用透明度混出新底色。
             // 图片/音频加载圈和操作按钮也切成 onPrimary，避免蓝色控件消失在蓝底上。
-            .foregroundStyle(Tokens.Colors.onPrimary)
-            .tint(Tokens.Colors.onPrimary)
-            .progressViewStyle(AppProgressViewStyle(tint: Tokens.Colors.onPrimary))
-            .padding(Tokens.Spacing.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Tokens.Colors.primary,
-                        in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
+            .foregroundStyle(failed ? Tokens.Colors.textPrimary : Tokens.Colors.onPrimary)
+            .tint(failed ? Tokens.Colors.error : Tokens.Colors.onPrimary)
+            .progressViewStyle(AppProgressViewStyle(tint: failed ? Tokens.Colors.error : Tokens.Colors.onPrimary))
+            .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
+            .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
+            .background(failed ? Tokens.Colors.error.opacity(0.10) : Tokens.Colors.primary,
+                        in: RoundedRectangle(cornerRadius: 18))
+            .overlay {
+                if failed { RoundedRectangle(cornerRadius: 18).strokeBorder(Tokens.Colors.error.opacity(0.35), lineWidth: 1) }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("用户消息")
-    }
-}
-
-/// 时间属于气泡内部的次要内容；不再单独占据两条消息之间的时间分隔行。
-private struct ChatBubbleTimestamp: View {
-    let value: String
-    // 两侧背景不同，由发送方传入白色；AI 默认主文字色，避免旧三级文字色混入 Speaker 配色。
-    var color: Color = Tokens.Colors.textPrimary
-
-    var body: some View {
-        Text(ChatTimestamp.text(value))
-            .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-            .foregroundStyle(color)
-            .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
 

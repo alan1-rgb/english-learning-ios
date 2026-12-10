@@ -1,26 +1,25 @@
 import SwiftUI
 
-/// 生词本沿用 Study 的 NavigationStack，只向栈内推入页面，不增加新的底部 Tab。
+/// 词书管理只处理学习来源；收藏单词由独立生词本负责，进入此页不会额外请求收藏接口。
+/// 页面沿用上级 NavigationStack，词书详情与单词浏览都可逐级返回。
 @MainActor
 struct WordbookView: View {
     @StateObject private var model: WordbookListModel
-    // 课文收藏与词书成员是后端的不同资源；现有生词本页同时展示它们，收藏后可以直接读回。
-    @StateObject private var favorites: WordbookFavoritesModel
     @State private var showingCreate = false
     @State private var editingPriority: Wordbook?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(service: WordbookService) {
         _model = StateObject(wrappedValue: WordbookListModel(service: service))
-        _favorites = StateObject(wrappedValue: WordbookFavoritesModel(service: service))
     }
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
-                favoriteWords
+            // 卡片之间只保留 8pt 间隔；紧凑排版不缩小开关和按钮的触摸区域。
+            LazyVStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                 Text("选择新词来源，安排自己的词书。")
-                    .foregroundStyle(Tokens.Colors.textSecondary)
+                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
                 if let notice = model.notice { Text(notice).foregroundStyle(Tokens.Colors.primary) }
                 if let message = model.errorMessage {
                     WordbookErrorNotice(message: message) { await model.refresh() }
@@ -41,13 +40,13 @@ struct WordbookView: View {
                 }
                 ForEach(model.books) { book in bookCard(book) }
             }
-            .padding(Tokens.Spacing.xl)
+            .padding(Tokens.Spacing.md)
         }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-        .navigationTitle("生词本")
+        .navigationTitle("词书")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -56,13 +55,9 @@ struct WordbookView: View {
                     .accessibilityIdentifier("wordbook.create")
             }
         }
-        .refreshable {
-            await favorites.refresh()
-            await model.refresh()
-        }
+        .refreshable { await model.refresh() }
         .onAppear {
-            // 返回生词本重新读回服务端收藏，确保课文 sheet 中刚保存的单词立即可见。
-            Task { await favorites.refresh() }
+            // 返回管理页时只读回词书；词数仍采用服务器结果，不在界面中自行增减。
             Task { await model.refresh() }
         }
         .sheet(isPresented: $showingCreate) { WordbookCreateView(model: model) }
@@ -71,129 +66,161 @@ struct WordbookView: View {
         .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.savingBookId)
     }
 
-    private var favoriteWords: some View {
-        LearningContentSection("生词收藏") {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                if favorites.isLoading { ProgressView("正在读取收藏…") }
-                if favorites.hasLoaded && favorites.words.isEmpty {
-                    Text("暂无收藏，可在课文中点词并收藏到生词本。")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
-                }
-                ForEach(favorites.words) { word in
-                    NavigationLink {
-                        // 收藏列表继续打开同一个词典详情，不复制释义、发音和加入词书逻辑。
-                        DictionaryWordDetailView(wordID: word.id, service: DictionaryService(client: model.service.client))
-                    } label: {
-                        DictionaryResultRow(word: word)
-                    }
-                    .buttonStyle(.plain)
-                    Divider()
-                }
-                if let error = favorites.errorMessage {
-                    Text(error).foregroundStyle(Tokens.Colors.error)
-                    Button("重试读取收藏") {
-                        Task { await favorites.retry() }
-                    }
-                    .disabled(favorites.isLoading)
-                }
-                if favorites.nextAfterId != nil {
-                    Button("加载更多收藏") { Task { await favorites.loadNext() } }
-                        .disabled(favorites.isLoading)
-                }
-            }
-        }
-        .accessibilityIdentifier("wordbook.favorites")
-    }
-
     private func bookCard(_ book: Wordbook) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-            NavigationLink {
-                WordbookWordsView(book: book, service: model.service) {
-                    await model.refresh()
-                }
-            } label: {
-                HStack(alignment: .top, spacing: Tokens.Spacing.md) {
-                    WordbookCover()
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                        Text(book.name)
-                            .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .semibold)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
-                        Text("\(book.wordCount) 词")
-                            .foregroundStyle(Tokens.Colors.textSecondary)
-                        Label("浏览单词", systemImage: "chevron.right")
-                            .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                // 名称进入元数据详情；浏览单词保留独立入口，开关不会夹在导航链接内部。
+                NavigationLink {
+                    WordbookDetailView(bookID: book.id, model: model)
+                } label: {
+                    HStack(spacing: Tokens.Spacing.sm) {
+                        Image(systemName: "book.closed.fill")
+                            .foregroundStyle(Tokens.Colors.primary)
+                            .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                            .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                            Text(book.name)
+                                .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
+                            Text("\(book.wordCount) 词")
+                                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                                .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
+                        }
+                        Spacer(minLength: 0)
                     }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("查看词书来源、标签与设置")
+                .accessibilityIdentifier("wordbook.details.\(book.id)")
+                WordbookEnabledToggle(book: book, model: model)
+                    .labelsHidden()
+            }
+            // 正常字号并排显示两个操作；辅助功能大字号放不下时自动上下排列，避免压缩文字。
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Tokens.Spacing.md) {
+                    priorityButton(book)
                     Spacer(minLength: 0)
+                    browseLink(book)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 0) {
+                    priorityButton(book)
+                    browseLink(book)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("wordbook.open.\(book.id)")
-
-            Toggle(book.enabled ? "已启用" : "未启用", isOn: Binding(
-                get: { book.enabled },
-                set: { enabled in
-                    Task { await model.select(bookId: book.id, enabled: enabled, priority: book.newWordPriority) }
-                }
-            ))
-            .disabled(model.isBusy)
-            .accessibilityIdentifier("wordbook.enabled.\(book.id)")
-            Button {
-                editingPriority = book
-            } label: {
-                HStack {
-                    Text("新词优先级：\(book.newWordPriority)")
-                    Spacer()
-                    Image(systemName: "slider.horizontal.3")
-                }
-                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-            }
-            .disabled(model.isBusy)
-            .accessibilityIdentifier("wordbook.priority.\(book.id)")
+            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
             if model.savingBookId == book.id { ProgressView("正在保存选书设置…") }
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
-                Text("来源：\(metadata(book.source)) · 类型：\(metadata(book.type))")
-                Text("来源版本：\(metadata(book.sourceVersion))")
-                Text("标签：\(metadata(book.tags))")
-                // 同时提供 bookKey 与 ID 便于区分同名词书；这些是服务端原值，不自行生成。
-                Text("标识：\(metadata(book.bookKey))")
-                Text("ID：\(book.id)")
-            }
-            .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-            .foregroundStyle(Tokens.Colors.textSecondary)
-            .textSelection(.enabled)
         }
-        // 词书卡的信息和开关保持原结构，外壳统一为 Speaker 表面与 Tokens 的 16pt 留白。
-        .speakerCard()
+        // 管理卡只有两排操作，内边距缩为 8pt；保持相同 Speaker 表面与圆角。
+        .padding(Tokens.Spacing.xs)
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
     }
 
-    private func metadata(_ value: String?) -> String {
-        guard let value = value, !value.isEmpty else { return "未提供" }
-        return value
+    private func priorityButton(_ book: Wordbook) -> some View {
+        Button { editingPriority = book } label: {
+            Label("优先级 \(book.newWordPriority)", systemImage: "slider.horizontal.3")
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+        }
+        .disabled(model.isBusy)
+        .accessibilityLabel("新词优先级 \(book.newWordPriority)")
+        .accessibilityIdentifier("wordbook.priority.\(book.id)")
+    }
+
+    private func browseLink(_ book: Wordbook) -> some View {
+        NavigationLink {
+            WordbookWordsView(book: book, service: model.service) { await model.refresh() }
+        } label: {
+            Label("浏览单词", systemImage: "chevron.right")
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+        }
+        .accessibilityIdentifier("wordbook.open.\(book.id)")
     }
 }
 
-/// 参考图的前后层叠书封转为无版权图片的语义图标；使用现有主题色适配深色模式。
-private struct WordbookCover: View {
+/// 同一个开关在卡片和详情中复用；保存仍交给原模型，保留串行请求和失败回滚行为。
+@MainActor
+private struct WordbookEnabledToggle: View {
+    let book: Wordbook
+    @ObservedObject var model: WordbookListModel
+
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                .fill(Tokens.Colors.primary.opacity(0.18))
-                .rotationEffect(.degrees(-Tokens.Flashcard.rearAngle))
-                .offset(x: -4, y: 3)
-            RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                .fill(Tokens.Colors.primary.opacity(0.28))
-                .rotationEffect(.degrees(Tokens.Flashcard.rearAngle))
-                .offset(x: 4, y: 3)
-            RoundedRectangle(cornerRadius: Tokens.Radius.button).fill(Tokens.Colors.primary)
-            Image(systemName: "book.closed")
-                .font(.system(size: 28, weight: .medium))
-                .foregroundStyle(Tokens.Colors.onPrimary)
+        Toggle("启用词书", isOn: Binding(
+            get: { book.enabled },
+            set: { enabled in
+                Task { await model.select(bookId: book.id, enabled: enabled, priority: book.newWordPriority) }
+            }
+        ))
+        .disabled(model.isBusy)
+        .accessibilityLabel("启用\(book.name)")
+        .accessibilityIdentifier("wordbook.enabled.\(book.id)")
+    }
+}
+
+/// 只持有 ID 和列表模型，不复制一份词书状态；详情内保存或浏览加减词后会同步更新列表。
+@MainActor
+private struct WordbookDetailView: View {
+    let bookID: String
+    @ObservedObject var model: WordbookListModel
+    @State private var editingPriority: Wordbook?
+
+    var body: some View {
+        List {
+            if let book = model.books.first(where: { $0.id == bookID }) {
+                Section {
+                    Text(book.name)
+                        .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .semibold)
+                    Text("\(book.wordCount) 词")
+                    WordbookEnabledToggle(book: book, model: model)
+                    Button { editingPriority = book } label: {
+                        LabeledContent("新词优先级", value: String(book.newWordPriority))
+                    }
+                    .disabled(model.isBusy)
+                    NavigationLink("浏览单词") {
+                        WordbookWordsView(book: book, service: model.service) { await model.refresh() }
+                    }
+                    if model.savingBookId == book.id { ProgressView("正在保存选书设置…") }
+                }
+                .listRowBackground(Tokens.Colors.card)
+                Section("词书信息") {
+                    // 元数据展示完整原值，缺失时说明未提供；不把词书标签误当成单词筛选标签。
+                    metadata("来源", book.source)
+                    metadata("类型", book.type)
+                    metadata("标签", book.tags)
+                    metadata("标识", book.bookKey)
+                    metadata("来源版本", book.sourceVersion)
+                    metadata("ID", book.id)
+                }
+                .listRowBackground(Tokens.Colors.card)
+            } else {
+                Text("词书已不在当前列表中，请返回刷新。")
+            }
+            if let message = model.errorMessage {
+                WordbookErrorNotice(message: message) { await model.refresh() }
+            }
         }
-        .frame(width: 64, height: 82)
-        .padding(.horizontal, Tokens.Spacing.xs)
-        .accessibilityHidden(true)
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+        .navigationTitle("词书详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await model.refresh() }
+        .sheet(item: $editingPriority) { WordbookPriorityView(book: $0, model: model) }
+    }
+
+    private func metadata(_ title: String, _ value: String?) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+            Text(title)
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                // 使用动态主文字色降低透明度，兼顾浅色、深色表面的说明文字可读性。
+                .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
+            Text(value.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? "未提供")
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -224,7 +251,7 @@ private struct WordbookCreateView: View {
                     TextField("例如：工作中遇到的单词", text: $name)
                         .disabled(model.isCreating)
                     Text("请输入简短、便于辨认的词书名称。")
-                        .font(.footnote).foregroundStyle(Tokens.Colors.textSecondary)
+                        .font(.footnote).foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
                 }
                 if let message = model.errorMessage { Text(message) }
                 if model.isCreating { ProgressView("正在创建…") }
@@ -274,7 +301,7 @@ private struct WordbookPriorityView: View {
                         .keyboardType(.numberPad)
                         .disabled(model.isBusy)
                     Text("请输入 0–1000 的整数。优先级用于新词来源设置，复习仍按已有排期进行。")
-                        .font(.footnote).foregroundStyle(Tokens.Colors.textSecondary)
+                        .font(.footnote).foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
                 }
                 if let message = model.errorMessage { Text(message) }
                 if model.savingBookId != nil { ProgressView("正在保存…") }
@@ -287,9 +314,11 @@ private struct WordbookPriorityView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        guard let priority = priority else { return }
+                        // 表单打开期间列表可能刷新；保存时读取最新启用状态，避免旧快照覆盖新的开关值。
+                        guard let priority = priority,
+                              let current = model.books.first(where: { $0.id == book.id }) else { return }
                         Task {
-                            await model.select(bookId: book.id, enabled: book.enabled, priority: priority)
+                            await model.select(bookId: book.id, enabled: current.enabled, priority: priority)
                             if model.errorMessage == nil { dismiss() }
                         }
                     }

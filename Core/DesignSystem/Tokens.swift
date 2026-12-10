@@ -16,6 +16,10 @@ enum Tokens {
         static let textPrimary = adaptive(light: 0x131313, dark: 0xFFFFFF)
         static let textSecondary = adaptive(light: 0xD7D7D7, dark: 0x4C4C4C)
         static let onPrimary = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF)
+        // 播放器按钮底衬复用 Speaker 的深色 #131313，作为蓝底上的半透明叠层。
+        // 两种外观都需要深底衬白图标，因此这里不会随 textPrimary 在深色模式下变白。
+        static let playerControlsBackdrop = Color(uiColor: UIColor(textPrimary)
+            .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))).opacity(0.32)
         static let border = adaptive(light: 0xF2F2F2, dark: 0x393939)
         // 成功色按本次画布读数为 #38AD49，不能沿用旧调研中的 #3BAD49。
         static let success = adaptive(light: 0x38AD49, dark: 0x38AD49)
@@ -151,7 +155,8 @@ enum Tokens {
     enum TabBar {
         // 图形结构参考 tab-bar-18-133.png、tab-bar-133-295.png 的悬浮胶囊与滑动选中态。
         // 原稿只有图标；五个中文入口使用紧凑尺寸。46pt 是项目/选中胶囊的最小高度，
-        // 加上内外各一组 4pt 上下留白后，根底栏正常字号占高 62pt（不含 Home 安全区）。
+        // 加上内部上下各 4pt、外部仅顶部 4pt，根底栏正常字号占高 58pt（不含 Home 安全区）。
+        // 外部底距为零，使胶囊贴近安全区；仍由系统保留 Home 指示条空间。
         static let iconSize: CGFloat = 18
         static let minimumItemHeight: CGFloat = 46
         static let minimumTouchSize: CGFloat = 44

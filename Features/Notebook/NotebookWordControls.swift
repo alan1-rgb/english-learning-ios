@@ -70,8 +70,9 @@ struct NotebookWordActions: View {
             .disabled(!model.canMutate)
             .accessibilityValue(word.favorite ? "已收藏" : "未收藏")
 
+            // 掌握状态用实心图标表示，禁用后也能区分“已经掌握”和“暂时无法操作”。
             NotebookIconButton(
-                symbol: "checkmark",
+                symbol: word.status == .mastered ? "checkmark.circle.fill" : "checkmark",
                 label: word.status == .mastered ? "\(word.word) 已掌握" : "标记掌握 \(word.word)",
                 hint: word.status == .mastered ? "这个单词已经掌握" : "将这个单词移至已掌握",
                 identifier: "\(identifierPrefix).master.\(word.id)"

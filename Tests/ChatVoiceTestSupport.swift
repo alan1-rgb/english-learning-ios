@@ -20,7 +20,9 @@ func chatTranscriptionValue(status: String = "COMPLETED", text: String? = "I lik
 
 /// 每个测试有自己的录音目录和字节，失败与取消断言直接读取磁盘，不只检查布尔状态。
 @MainActor
-final class ChatVoiceTestRecorder: LessonRecordingDevice {
+final class ChatVoiceTestRecorder: LessonRecordingDevice, ChatLivePreviewRecording {
+    // 测试主动注入本地预览，与服务器最终结果故意不同，验证预览不会提前发送或写入草稿。
+    var onPreview: ((String, String?) -> Void)?
     var onUpdate: ((TimeInterval, Float) -> Void)?
     var onPlaybackFinished: (() -> Void)?
     var onFailure: ((String) -> Void)?

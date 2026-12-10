@@ -104,10 +104,17 @@ struct ChatView: View {
             }
             .navigationDestination(for: String.self) { id in
                 // 列表保存每个会话模型，返回再进入时仍能重放尚未确认的原请求。
-                ChatHistoryView(model: model.history(id: id), service: service) {
+                ChatHistoryView(model: model.history(id: id), service: service, switchScenario: {
                     switchingScenarioID = model.history(id: id).conversation?.scenarioId
                     showsCreation = true
-                }
+                }, newConversation: {
+                    // 新会话与切场景都复用创建页；普通新建不预选旧场景。
+                    switchingScenarioID = nil
+                    showsCreation = true
+                }, showHistory: {
+                    // 历史入口回到已有列表，不叠加另一套导航栈或加载相同会话两次。
+                    path = []
+                })
                 // 场景切换会在同一个导航层替换会话 ID；显式换身份，避免 StateObject 沿用旧历史。
                 .id(id)
             }

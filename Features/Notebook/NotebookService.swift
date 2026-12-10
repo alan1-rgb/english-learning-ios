@@ -18,19 +18,45 @@ struct NotebookService {
         ])
     }
 
+    /// 与课文点词卡保持同一读取规则：没有单词状态端点时，按原始分类和服务端游标寻找。
+    /// 收藏原始流包含已掌握词，不能套用页面的 contains 筛选；游标只原样回传，不从 ID 推算。
+    func wordState(id: String) async throws -> NotebookWord? {
+        try validateID(id)
+        for filter in NotebookQueryFilter.allCases {
+            var cursor = "0"
+            var seen: Set<String> = []
+            while seen.insert(cursor).inserted {
+                try Task.checkCancellation()
+                let page = try await words(filter: filter, afterId: cursor)
+                if let word = page.items.first(where: { $0.id == id }) { return word }
+                guard let next = page.nextAfterId else { break }
+                // 循环游标意味着尚未完整读取，必须报错，不能误报“该单词未收藏”。
+                guard !seen.contains(next) else { throw APIError.invalidResponse }
+                cursor = next
+            }
+        }
+        return nil
+    }
+
     func counts() async throws -> NotebookCounts {
         try await client.send(path: "api/v1/me/words/counts")
     }
 
     func updateStatus(word: NotebookWord, status: NotebookStatus) async throws -> NotebookStatusResponse {
+        try await updateStatus(wordId: word.id, expectedVersion: word.version, status: status)
+    }
+
+    /// 词典中尚未归类的词只能从只读预览取得版本；与列表状态写入仍共用同一个接口。
+    /// 调用方必须提供服务器返回的版本，不能因为词本未找到单词就猜测 version=0。
+    func updateStatus(wordId: String, expectedVersion: Int64, status: NotebookStatus) async throws -> NotebookStatusResponse {
         struct Body: Encodable {
             let status: NotebookStatus
             let expectedVersion: Int64
         }
-        try validateID(word.id)
+        try validateID(wordId)
         return try await client.send(
-            path: "api/v1/me/words/\(word.id)/status", method: .put,
-            body: Body(status: status, expectedVersion: word.version), keyEncodingStrategy: .useDefaultKeys
+            path: "api/v1/me/words/\(wordId)/status", method: .put,
+            body: Body(status: status, expectedVersion: expectedVersion), keyEncodingStrategy: .useDefaultKeys
         )
     }
 

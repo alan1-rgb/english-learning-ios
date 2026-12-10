@@ -19,8 +19,9 @@ final class RootTabLayoutTests: XCTestCase {
         let bar = try frame("layout.bar", in: window)
         XCTAssertEqual(footer.height, 80, accuracy: 1)
         XCTAssertLessThanOrEqual(footer.maxY, bar.minY + 1)
-        XCTAssertLessThanOrEqual(bar.maxY, window.bounds.maxY - window.safeAreaInsets.bottom + 1,
-                                 "底栏必须留在 Home 指示条安全区上方")
+        // 底栏应直接抵达安全区上沿，不能残留一段把整条菜单抬高的外部留白。
+        XCTAssertEqual(bar.maxY, window.bounds.maxY - window.safeAreaInsets.bottom, accuracy: 1,
+                       "底栏必须贴住 Home 指示条安全区上沿")
     }
 
     func testNotebookStylePageInsetStaysAboveTabBar() async throws {
@@ -64,6 +65,34 @@ final class RootTabLayoutTests: XCTestCase {
         }
         XCTAssertEqual(try frame("layout.footer", in: window).maxY,
                        try frame("layout.bar", in: window).minY, accuracy: 1)
+    }
+
+    func testReaderPushRemovesBarSpaceAndPopRestoresIt() async throws {
+        // 使用生产修饰器与真实 NavigationStack 推入/返回，覆盖视图缓存和偏好向上传递。
+        let route = ReaderLayoutRoute()
+        let controller = UIHostingController(rootView: ReaderLayoutFixture(route: route))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await waitUntil(window) { self.find("layout.bar", in: window) != nil }
+
+        route.showsReader = true
+        try await waitUntil(window) {
+            self.find("layout.bar", in: window) == nil &&
+                abs(((try? self.frame("layout.footer", in: window).maxY) ?? 0)
+                    - controller.view.safeAreaLayoutGuide.layoutFrame.maxY) < 1
+        }
+        XCTAssertNil(find("layout.bar", in: window))
+        XCTAssertEqual(try frame("layout.footer", in: window).maxY,
+                       controller.view.safeAreaLayoutGuide.layoutFrame.maxY, accuracy: 1,
+                       "阅读页播放器应到达安全区下沿，不能保留主菜单的空白")
+
+        route.showsReader = false
+        try await waitUntil(window) { self.find("layout.bar", in: window) != nil }
+        XCTAssertNotNil(find("layout.bar", in: window), "返回目录后必须恢复主菜单")
     }
 
     func testKeyboardVisibilityIgnoresOffscreenAndZeroHeightFrames() {
@@ -169,12 +198,45 @@ private struct LayoutFixture: View {
             }
             .toolbar(.hidden, for: .tabBar)
         } bar: {
-            LayoutProbe(identifier: "layout.bar").frame(height: 62)
+            // 与正式底栏一致：46pt 项目、8pt 内距和仅顶部 4pt 外距。
+            LayoutProbe(identifier: "layout.bar").frame(height: 58)
         }
     }
 
     private var footer: some View {
         LayoutProbe(identifier: "layout.footer").frame(height: 80)
+    }
+}
+
+/// 路由状态只供测试驱动真实 push/pop，不连接登录会话或网络。
+@MainActor
+private final class ReaderLayoutRoute: ObservableObject {
+    @Published var showsReader = false
+}
+
+private struct ReaderLayoutFixture: View {
+    @ObservedObject var route: ReaderLayoutRoute
+
+    var body: some View {
+        RootTabLayout {
+            TabView {
+                NavigationStack {
+                    Text("课程列表")
+                        .navigationDestination(isPresented: $route.showsReader) {
+                            VStack(spacing: 0) {
+                                ScrollView { Color.clear.frame(height: 1_200) }
+                                LayoutProbe(identifier: "layout.footer").frame(height: 80)
+                            }
+                            .modifier(LessonHidesRootTabBar())
+                        }
+                }
+                .tabItem { Label("课文", systemImage: "book") }
+                .toolbar(.hidden, for: .tabBar)
+            }
+            .toolbar(.hidden, for: .tabBar)
+        } bar: {
+            LayoutProbe(identifier: "layout.bar").frame(height: 62)
+        }
     }
 }
 

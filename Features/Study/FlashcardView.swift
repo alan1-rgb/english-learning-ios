@@ -87,7 +87,8 @@ private struct FlashcardFace: View {
     }
 }
 
-private struct CardFaceRotation: AnimatableModifier {
+/// 正式学习与自由练习共用同一逐帧翻面算法，转过 90° 后隐藏背向用户的一面，防止镜像文字。
+struct CardFaceRotation: AnimatableModifier {
     var angle: Double
     let reduceMotion: Bool
 

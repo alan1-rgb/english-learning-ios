@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// SwiftUI 持有消息和焦点状态，UITextView 负责系统键盘、中文组词以及原生编辑菜单。
-/// 外层继续使用 speakerInputStyle(label: "消息")；这里不重复添加边框、背景或留白。
+/// 外层使用紧凑胶囊容器；这里不重复添加标题、边框、背景或留白，保留完整原生编辑能力。
 @MainActor
 struct ChatComposerTextView: UIViewRepresentable {
     @Binding var text: String

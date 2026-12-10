@@ -10,13 +10,13 @@ enum ChatReplyLanguage: String, CaseIterable, Identifiable {
     var title: String { self == .english ? "仅英文" : "双语" }
 }
 
-/// 回复语言属于本机偏好，所有会话共享；初始化和测试均可注入独立的 UserDefaults。
+/// 回复语言与自动朗读属于本机偏好，所有会话共享；初始化和测试均可注入独立的 UserDefaults。
 /// 每轮发送另存语言快照，因此修改这里不会改变已发轮次及其失败重试的正文。
+/// 自动朗读开关只影响新发送的回合，不会让已加载的历史回复突然开始播放。
 @MainActor
 final class ChatReplyPreferences: ObservableObject {
     static let shared = ChatReplyPreferences()
     static let storageKey = "english-learning:chat:reply-language"
-
     @Published var language: ChatReplyLanguage {
         didSet { defaults.set(language.rawValue, forKey: Self.storageKey) }
     }

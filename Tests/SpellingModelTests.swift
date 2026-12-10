@@ -796,6 +796,213 @@ final class SpellingModelTests: XCTestCase {
         XCTAssertFalse(harness.requests.contains { $0.url?.path.hasSuffix("/preview") == true })
     }
 
+    // 自动页面流程与上面的手动接口分别测试：自动跳词不能改变 practice / 正式保存的网络协议。
+    func testAutomaticCorrectAnswerSavesGoodAndAdvancesWithOriginalAnswer() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = makeModel(harness)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        let original = "  WORD-101\n"
+        model.updateAnswer(original)
+        await model.checkSpellingAndAdvance()
+
+        XCTAssertEqual(server.practiceBodies.count, 1)
+        XCTAssertEqual(server.spellingBodies.count, 1)
+        let body = try object(XCTUnwrap(server.spellingBodies.first))
+        XCTAssertEqual(body["answer"] as? String, original)
+        XCTAssertEqual(body["rating"] as? String, "Good")
+        XCTAssertEqual(body["expectedVersion"] as? Int, 7)
+        XCTAssertEqual(model.completedCount, 1)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        XCTAssertEqual(model.lastCompletedCard?.result.firstCorrect, true)
+        XCTAssertTrue(server.reviewBodies.isEmpty)
+        assertInteractionReset(model)
+    }
+
+    func testAutomaticWrongAnswerWaitsForRatingAndCorrectionStillSavesAgain() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = makeModel(harness)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer("wrong")
+        await model.checkSpellingAndAdvance()
+        XCTAssertEqual(model.spellingCheck?.correct, false)
+        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertTrue(server.spellingBodies.isEmpty, "首错先展示正确拼写，让用户主动确认 Again")
+
+        model.updateCorrection("word-101")
+        await model.checkCorrection()
+        XCTAssertEqual(model.correctionCheck?.correct, true)
+        await model.checkSpellingAndAdvance()
+        XCTAssertTrue(server.spellingBodies.isEmpty, "纠错正确不能触发首答正确的自动跳词")
+        model.clearSpellingDraftOnLeave(cardID: "101")
+        XCTAssertEqual(model.correction, "")
+        XCTAssertNil(model.correctionCheck)
+        XCTAssertEqual(model.firstAnswer, "wrong")
+        XCTAssertEqual(model.spellingCheck?.correct, false)
+        await model.submitSpelling()
+        let body = try object(XCTUnwrap(server.spellingBodies.first))
+        XCTAssertEqual(body["rating"] as? String, "Again")
+        XCTAssertEqual(body["answer"] as? String, "wrong")
+        XCTAssertEqual(model.completedCount, 1)
+    }
+
+    func testAutomaticPracticeFailureKeepsFrozenAnswerAcrossLeavingAndRetries() async throws {
+        let server = try StudyMockServer()
+        server.practiceResponses = [MockHTTPResponse(statusCode: 503)]
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = makeModel(harness)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer(" WORD-101 ")
+        await model.checkSpellingAndAdvance()
+        XCTAssertNil(model.spellingCheck)
+        XCTAssertTrue(server.spellingBodies.isEmpty)
+        model.clearSpellingDraftOnLeave(cardID: "101")
+        model.updateAnswer("other")
+        XCTAssertEqual(model.firstAnswer, " WORD-101 ")
+        XCTAssertEqual(model.answer, " WORD-101 ")
+        XCTAssertTrue(model.canCheckSpelling)
+        await model.checkSpellingAndAdvance()
+
+        XCTAssertEqual(server.practiceBodies.count, 2)
+        XCTAssertEqual(try object(server.practiceBodies[0]) as NSDictionary,
+                       try object(server.practiceBodies[1]) as NSDictionary)
+        XCTAssertEqual(server.spellingBodies.count, 1)
+        XCTAssertEqual(model.completedCount, 1)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+    }
+
+    func testAutomaticFormalFailureAndLeavingPreservePendingUUIDAndGrade() async throws {
+        let server = try StudyMockServer()
+        server.spellingResponses = [MockHTTPResponse(statusCode: 503)]
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = makeModel(harness)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer("word-101")
+        await model.checkSpellingAndAdvance()
+        XCTAssertTrue(model.hasPendingReview)
+        XCTAssertEqual(model.completedCount, 0)
+        model.clearSpellingDraftOnLeave(cardID: "101")
+        XCTAssertEqual(model.firstAnswer, "word-101")
+        XCTAssertEqual(model.spellingCheck?.correct, true)
+        XCTAssertEqual(model.spellingRating, .good)
+        XCTAssertFalse(model.canEditAnswer)
+        await model.checkSpellingAndAdvance()
+        XCTAssertEqual(server.practiceBodies.count, 1)
+        XCTAssertEqual(server.spellingBodies.count, 1)
+        await model.retryReview()
+
+        try assertSameFormalRetry(server, harness)
+        XCTAssertFalse(model.hasPendingReview)
+        XCTAssertEqual(model.completedCount, 1)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+    }
+
+    func testLeavingClearsOnlyUnfrozenDraftAndKeepsQueue() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = makeModel(harness)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        // 很长的粘贴内容必须原样保留到显式离开；长度校验只阻止请求，不截断输入。
+        let original = String(repeating: "long-word ", count: 30)
+        model.updateAnswer(original)
+        XCTAssertEqual(model.answer, original)
+        XCTAssertFalse(model.canCheckSpelling)
+        let count = harness.requests.count
+        model.clearSpellingDraftOnLeave(cardID: "101")
+        XCTAssertEqual(model.answer, "")
+        XCTAssertNil(model.firstAnswer)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertEqual(model.cards.count, 2)
+        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertNotNil(model.preview)
+        XCTAssertEqual(harness.requests.count, count, "离开不会请求队列或产生评分")
+        XCTAssertTrue(model.canEditAnswer)
+    }
+
+    func testAutomaticInFlightPracticeIgnoresDoubleTapAndLeaveKeepsFrozenAnswer() async throws {
+        let started = expectation(description: "自动流程首次判定已经发出")
+        started.assertForOverFulfill = false
+        let server = try StudyMockServer()
+        server.practiceResponses = [MockHTTPResponse(keepsConnectionOpen: true)]
+        server.onPractice = { started.fulfill() }
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = makeModel(harness)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer("word-101")
+        let task = Task { await model.checkSpellingAndAdvance() }
+        defer { task.cancel() }
+        await fulfillment(of: [started], timeout: 2)
+        model.clearSpellingDraftOnLeave(cardID: "101")
+        await model.checkSpellingAndAdvance()
+        XCTAssertEqual(server.practiceBodies.count, 1)
+        XCTAssertEqual(model.firstAnswer, "word-101")
+        XCTAssertTrue(server.spellingBodies.isEmpty)
+        task.cancel()
+        await task.value
+        XCTAssertTrue(model.canCheckSpelling)
+        XCTAssertEqual(model.completedCount, 0)
+        await model.checkSpellingAndAdvance()
+        XCTAssertEqual(model.completedCount, 1)
+        XCTAssertEqual(server.spellingBodies.count, 1)
+    }
+
+    func testAutomaticPracticeConflictDoesNotSubmitReplacementCard() async throws {
+        let server = try StudyMockServer()
+        server.pages = [try StudyMockServer.queue(["101"]), try StudyMockServer.queue(["102"])]
+        server.practiceResponses = [MockHTTPResponse(statusCode: 409)]
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = makeModel(harness)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer("word-101")
+        await model.checkSpellingAndAdvance()
+        // 冲突会更换卡片；自动包装器必须结束旧动作，不能把原答案提交给替换后的词。
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        assertInteractionReset(model)
+        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertTrue(server.spellingBodies.isEmpty)
+        XCTAssertTrue(model.canEditAnswer)
+    }
+
+    func testSpellingNavigationClearsDraftWithoutScoringAndOldViewCannotClearNewDraft() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = makeModel(harness)
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer("unfinished")
+        XCTAssertTrue(model.canNavigate)
+        XCTAssertTrue(model.canGoNext)
+        await model.navigate(.next)
+        XCTAssertEqual(model.currentCard?.wordId, "102")
+        XCTAssertEqual(model.answer, "")
+        model.updateAnswer("new draft")
+        // 模拟旧卡 0.3 秒退出动画结束后才触发 onDisappear，新卡输入不能被旧视图清理。
+        model.clearSpellingDraftOnLeave(cardID: "101")
+        XCTAssertEqual(model.answer, "new draft")
+        XCTAssertTrue(model.canGoPrevious)
+        await model.navigate(.previous)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertEqual(model.answer, "")
+        XCTAssertEqual(model.completedCount, 0)
+        XCTAssertTrue(server.spellingBodies.isEmpty)
+        XCTAssertTrue(server.practiceBodies.isEmpty)
+        model.updateAnswer("wrong")
+        await model.checkSpellingAndAdvance()
+        XCTAssertFalse(model.canNavigate, "首次判定后必须先保存成绩，不能通过切词丢弃冻结答案")
+        await model.navigate(.next)
+        XCTAssertEqual(model.currentCard?.wordId, "101")
+        XCTAssertEqual(model.firstAnswer, "wrong")
+    }
+
     // 以下辅助方法仅合并重复的准备与断言；每个测试仍显式调用要验证的公开 API。
     private func makeModel(_ harness: NetworkTestHarness, context: SessionContext = SessionContext()) -> StudyModel {
         StudyModel(service: studyTestService(harness, context: context), sessionContext: context)

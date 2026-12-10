@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 根布局已扣除底栏高度；本页只分配剩余安全区，卡片伸缩，评分和导航始终留在屏内。
+/// 根布局已经扣除底栏和键盘；本页将紧凑顶栏、进度、伸缩卡片和评分按顺序排在安全区内。
 @MainActor
 struct StudyView: View {
     @ObservedObject var model: StudyModel
@@ -8,50 +8,54 @@ struct StudyView: View {
     @State private var showingHelp = false
     @State private var showingError = false
     @State private var isSpellingEditing = false
+    @State private var dismissKeyboardSignal = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: Tokens.Spacing.xs) {
-                // 键盘编辑期间暂收起模式行，为小屏输入和纠错留空间；收键盘即恢复双胶囊。
+            VStack(spacing: Tokens.Spacing.xxs) {
+                header
+                // 编辑时让出分段行的高度；这只改变布局，不重建模型，也不清除已输入的字母。
                 if !isSpellingEditing { modePickers }
                 progress
                 status
-                // GeometryReader 只获取中间剩余空间，不按屏宽推算卡高，也不引入滚动手势。
                 GeometryReader { geometry in
-                    cardContent(size: geometry.size)
+                    ZStack { cardContent(size: geometry.size) }
                         .frame(width: geometry.size.width, height: geometry.size.height)
+                        // 动画放在身份不变的容器上，新旧卡才会共同参加切词转场。
+                        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.currentCard?.id)
                 }
-                if model.showsRatings {
-                    if model.currentCard != nil {
-                        StudyRatingButtons(
-                            canRate: model.canRate,
-                            intervalText: { model.preview?.intervalText(for: $0) ?? "读取中…" },
-                            identifierPrefix: "study", compact: true
-                        ) { rating in
-                            Task { await model.rate(rating) }
-                        }
+                if model.showsRatings, model.currentCard != nil {
+                    StudyRatingButtons(
+                        canRate: model.canRate,
+                        intervalText: { model.preview?.intervalText(for: $0) ?? "读取中…" },
+                        identifierPrefix: "study", compact: true
+                    ) { rating in
+                        Task { await model.rate(rating) }
                     }
-                    cardNavigation
                 }
             }
             .designFont(Tokens.Typography.bodySize, relativeTo: .body)
             .padding(.horizontal, Tokens.Spacing.md)
-            .padding(.vertical, Tokens.Spacing.xs)
-            .background(Tokens.Colors.background)
-            .overlay(alignment: .topTrailing) {
-                // 自绘小气泡在 iOS 16 的窄屏也不会被系统自动升级为整屏 sheet。
-                if showingHelp { helpBubble.padding(Tokens.Spacing.md) }
+            .padding(.vertical, Tokens.Spacing.xxs)
+            .background {
+                // 只有卡片外的空白接收这个点击；TextField 自己的光标、选择和粘贴仍正常工作。
+                Tokens.Colors.background
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismissKeyboardSignal += 1 }
             }
-            .navigationTitle("学习")
+            .overlay(alignment: .topTrailing) {
+                if showingHelp { helpBubble.padding(Tokens.Spacing.sm) }
+            }
+            .navigationTitle("单词")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbar }
+            // 系统导航栏高度固定，根页使用 36pt 自绘标题行；推入的详情显式恢复系统返回栏。
+            .toolbar(.hidden, for: .navigationBar)
             .task(id: model.scope) { await model.loadIfNeeded() }
+            .onChange(of: model.currentCard?.id) { _ in isSpellingEditing = false }
+            .onChange(of: model.mode) { _ in isSpellingEditing = false }
             .sheet(isPresented: $showingPreviousCard) {
-                if let card = model.lastCompletedCard {
-                    // 已提交的结果可以直接回看；沉浸模式不再隐藏释义。
-                    StudyPreviousCardView(card: card)
-                }
+                if let card = model.lastCompletedCard { StudyPreviousCardView(card: card) }
             }
             .alert("学习提示", isPresented: $showingError) {
                 Button("知道了", role: .cancel) { }
@@ -61,9 +65,46 @@ struct StudyView: View {
         }
     }
 
+    private var header: some View {
+        HStack(spacing: Tokens.Spacing.xxs) {
+            Text("单词")
+                .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .semibold)
+            Spacer(minLength: Tokens.Spacing.xs)
+            NavigationLink {
+                GrammarView(service: model.grammarService).toolbar(.visible, for: .navigationBar)
+            } label: {
+                Image(systemName: "text.book.closed").frame(width: 44, height: 36)
+            }
+            .accessibilityLabel("语法")
+            .accessibilityIdentifier("study.grammar")
+            NavigationLink {
+                MatchingView(service: model.matchingService).toolbar(.visible, for: .navigationBar)
+            } label: {
+                Image(systemName: "square.grid.2x2").frame(width: 44, height: 36)
+            }
+            .accessibilityLabel("配对练习")
+            .accessibilityIdentifier("study.matching")
+            NavigationLink {
+                NotebookView(service: model.notebookService).toolbar(.visible, for: .navigationBar)
+            } label: {
+                Image(systemName: "bookmark").frame(width: 44, height: 36)
+            }
+            .accessibilityLabel("生词本")
+            .accessibilityIdentifier("study.notebook")
+            Button { showingHelp.toggle() } label: {
+                Image(systemName: "questionmark.circle").frame(width: 44, height: 36)
+            }
+            .accessibilityLabel(showingHelp ? "关闭操作说明" : "操作说明")
+            .accessibilityIdentifier("study.help")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Tokens.Colors.primary)
+        .studyMeasured("study.header")
+        .simultaneousGesture(TapGesture().onEnded { dismissKeyboardSignal += 1 })
+    }
+
     private var modePickers: some View {
         HStack(spacing: Tokens.Spacing.xs) {
-            // 两组胶囊并排：练习类型与展示方式分开选择，写入仍经过模型的提交锁校验。
             capsule {
                 ForEach(StudyModel.Mode.allCases, id: \.self) { mode in
                     segment(mode.rawValue, selected: model.mode == mode) { model.changeMode(mode) }
@@ -75,25 +116,27 @@ struct StudyView: View {
                 segment("学习", selected: !model.isImmersive) { model.setImmersive(false) }
                 segment("沉浸", selected: model.isImmersive) { model.setImmersive(true) }
             }
-            // 拼写始终先答后揭晓，不允许“沉浸”绕过首次答案保护；闪卡偏好会保留。
+            // 拼写始终先答后揭晓，沉浸不能绕过首次答案保护。
             .disabled(model.mode == .spelling)
             .accessibilityIdentifier("study.presentation")
         }
+        .studyMeasured("study.modes")
     }
 
     private func capsule<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0, content: content)
-            .padding(3)
+            .padding(2)
             .background(Tokens.Colors.card, in: Capsule())
     }
 
     private func segment(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .fontWeight(selected ? .semibold : .regular)
+                .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline,
+                            weight: selected ? .semibold : .regular)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
+                .frame(maxWidth: .infinity, minHeight: 32)
                 .background(selected ? Tokens.Colors.primary : .clear, in: Capsule())
                 .foregroundStyle(selected ? Tokens.Colors.onPrimary : Tokens.Colors.textPrimary)
         }
@@ -102,52 +145,68 @@ struct StudyView: View {
     }
 
     private var progress: some View {
-        VStack(spacing: Tokens.Spacing.xxs) {
-            HStack {
-                Text("本轮 \(model.completedCount)/\(model.totalCount)")
-                    .monospacedDigit()
-                    .accessibilityLabel("本轮已完成 \(model.completedCount)，共 \(model.totalCount) 张")
-                Spacer()
-                Menu {
-                    Picker("学习范围", selection: Binding(get: { model.scope }, set: { scope in
-                        Task { await model.load(scope: scope) }
-                    })) {
-                        ForEach(StudyModel.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .disabled(!model.canReload)
-                    Button {
-                        Task { await model.load(scope: model.scope) }
-                    } label: {
-                        Label("刷新卡片与间隔", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(!model.canReload)
-                    if model.lastCompletedCard != nil {
-                        // 拼写的“下一词”必须保存首次成绩；历史回看单独放菜单，避免变成跳题入口。
-                        Button("回看上一词") { showingPreviousCard = true }
-                    }
-                    Divider()
-                    // Wordbook 管理的是词书来源，与 Notebook 生词收藏分开命名，避免两个“生词本”。
-                    NavigationLink { WordbookView(service: model.wordbookService) } label: {
-                        Label("词书管理", systemImage: "books.vertical")
-                    }
-                    .accessibilityIdentifier("study.wordbook")
-                } label: {
-                    Label(model.scope.rawValue, systemImage: "chevron.down")
-                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                }
-                .accessibilityIdentifier("study.scope")
-            }
+        HStack(spacing: Tokens.Spacing.xs) {
+            // 左边只读已确认评分数，右边读队列剩余数；浏览切词不会改变这两个数字。
+            Text("\(model.completedCount)")
+                .monospacedDigit()
+                .accessibilityLabel("已学 \(model.completedCount) 词")
+                .studyMeasured("study.progress.learned")
             ProgressView(value: Double(model.completedCount), total: Double(max(1, model.totalCount)))
                 .tint(Tokens.Colors.primary)
+                .accessibilityLabel("学习进度")
+                .studyMeasured("study.progress.bar")
+            Text("\(max(0, model.totalCount - model.completedCount))")
+                .monospacedDigit()
+                .accessibilityLabel("剩余 \(max(0, model.totalCount - model.completedCount)) 词")
+                .studyMeasured("study.progress.remaining")
+            scopeMenu
+                .studyMeasured("study.progress.scope")
         }
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+        .foregroundStyle(Tokens.Colors.textPrimary)
         .accessibilityIdentifier("study.progress")
+        .simultaneousGesture(TapGesture().onEnded { dismissKeyboardSignal += 1 })
+    }
+
+    private var scopeMenu: some View {
+        Menu {
+            Picker("学习范围", selection: Binding(get: { model.scope }, set: { scope in
+                Task { await model.load(scope: scope) }
+            })) {
+                ForEach(StudyModel.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .disabled(!model.canReload)
+            Button {
+                Task { await model.load(scope: model.scope) }
+            } label: {
+                Label("刷新卡片与间隔", systemImage: "arrow.clockwise")
+            }
+            .disabled(!model.canReload)
+            if model.lastCompletedCard != nil {
+                Button("回看上一词") { showingPreviousCard = true }
+            }
+            Divider()
+            NavigationLink {
+                WordbookView(service: model.wordbookService).toolbar(.visible, for: .navigationBar)
+            } label: {
+                Label("词书", systemImage: "books.vertical")
+            }
+            .accessibilityIdentifier("study.wordbook")
+        } label: {
+            HStack(spacing: Tokens.Spacing.xxs) {
+                Text(model.scope.rawValue)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minHeight: 32)
+        }
+        .accessibilityIdentifier("study.scope")
     }
 
     @ViewBuilder private var status: some View {
         if let message = model.errorMessage {
             HStack {
-                // 长错误详情按需打开，避免网络错误把评分区挤到底栏下方。
                 Button { showingError = true } label: {
                     Label(message, systemImage: "exclamationmark.circle").lineLimit(1)
                 }
@@ -156,7 +215,11 @@ struct StudyView: View {
                 Button(model.hasPendingReview ? "重试原提交" : "重试") {
                     Task {
                         if model.hasPendingReview { await model.retryReview() }
-                        else if model.currentCard != nil { await model.retryCard() }
+                        else if model.mode == .spelling, model.firstAnswer != nil {
+                            // 已冻结拼写不允许刷新卡片；错误行应重试原判定或纠错，不能调用被锁住的刷新。
+                            if model.spellingCheck == nil { await model.checkSpellingAndAdvance() }
+                            else { await model.checkCorrection() }
+                        } else if model.currentCard != nil { await model.retryCard() }
                         else { await model.load(scope: model.scope) }
                     }
                 }
@@ -174,7 +237,10 @@ struct StudyView: View {
         if let card = model.currentCard {
             Group {
                 if model.mode == .spelling {
-                    SpellingCardView(model: model) { isSpellingEditing = $0 }
+                    SpellingCardView(model: model, dismissKeyboardSignal: dismissKeyboardSignal, navigate: navigate) {
+                        // 旧卡在转场末尾才离开，不能用它的回调覆盖新卡的键盘状态。
+                        if model.currentCard?.id == card.id { isSpellingEditing = $0 }
+                    }
                 } else {
                     StudyFlashcardView(
                         card: card, word: model.word, model: model, width: size.width,
@@ -183,8 +249,7 @@ struct StudyView: View {
                 }
             }
             .id(card.id)
-            .transition(reduceMotion ? .identity : .opacity)
-            .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: card.id)
+            .transition(reduceMotion ? .identity : .studyCardTurn(direction: model.navigationDirection))
         } else if model.isLoading {
             ProgressView("正在读取学习队列…")
         } else if model.isComplete {
@@ -202,26 +267,6 @@ struct StudyView: View {
         }
     }
 
-    private var cardNavigation: some View {
-        HStack(spacing: Tokens.Spacing.xs) {
-            Button { navigate(.previous) } label: {
-                Label("上一词", systemImage: "arrow.left")
-                    .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-            }
-            .disabled(!model.canGoPrevious)
-            .studyMeasured("study.previous")
-            Button { navigate(.next) } label: {
-                Label("下一词", systemImage: "arrow.right")
-                    .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-            }
-            .disabled(!model.canGoNext)
-            .studyMeasured("study.next")
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Tokens.Colors.primary)
-        .accessibilityHint("浏览待学卡，不提交评分；队列开头可回看最近已完成的词")
-    }
-
     private func navigate(_ direction: StudySwipeDirection) {
         guard model.canNavigate else { return }
         if direction == .previous, model.currentIndex == 0, model.lastCompletedCard != nil {
@@ -231,38 +276,11 @@ struct StudyView: View {
         }
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigationBarLeading) {
-            NavigationLink { GrammarView(service: model.grammarService) } label: {
-                Image(systemName: "text.book.closed").frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel("语法")
-            .accessibilityIdentifier("study.grammar")
-        }
-        ToolbarItemGroup(placement: .navigationBarTrailing) {
-            NavigationLink { MatchingView(service: model.matchingService) } label: {
-                Image(systemName: "square.grid.2x2").frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel("配对练习")
-            .accessibilityIdentifier("study.matching")
-            NavigationLink { NotebookView(service: model.notebookService) } label: {
-                Image(systemName: "bookmark").frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel("生词本")
-            .accessibilityIdentifier("study.notebook")
-            Button { showingHelp.toggle() } label: {
-                Image(systemName: "questionmark.circle").frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel(showingHelp ? "关闭操作说明" : "操作说明")
-            .accessibilityIdentifier("study.help")
-        }
-    }
-
     private var helpBubble: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Text("左右滑卡切词，点卡翻面。浏览不计分。")
-            Text("学习：先回忆再翻面。沉浸：直接看释义，进卡自动播放。")
-            Text("点音标播放或停止。拼写先检查答案，再保存成绩。")
+            Text("左右滑卡或点边缘箭头切词，浏览不计分。")
+            Text("学习：点单词和音标听发音，点下半区翻面；背面点卡听音，左上角翻回。")
+            Text("沉浸：直接看释义，整卡点按听音。拼写：答对保存后自动下一词，答错看答案再评分。")
             Button("知道了") { showingHelp = false }
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize)
         }
@@ -272,5 +290,30 @@ struct StudyView: View {
         .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
         .shadow(radius: 4)
         .accessibilityIdentifier("study.help.bubble")
+    }
+}
+
+/// 切词同时移动与绕 Y 轴转动，制造实体卡片翻入的透视；减少动态效果时调用方直接禁用转场。
+private struct StudyCardTurn: ViewModifier {
+    let angle: Double
+    let offset: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0),
+                              perspective: Tokens.Flashcard.perspective)
+            .offset(x: offset)
+            .opacity(angle == 0 ? 1 : 0)
+    }
+}
+
+private extension AnyTransition {
+    static func studyCardTurn(direction: StudySwipeDirection) -> AnyTransition {
+        let sign: Double = direction == .next ? 1 : -1
+        let identity = StudyCardTurn(angle: 0, offset: 0)
+        return .asymmetric(
+            insertion: .modifier(active: StudyCardTurn(angle: sign * -75, offset: CGFloat(sign * 90)), identity: identity),
+            removal: .modifier(active: StudyCardTurn(angle: sign * 75, offset: CGFloat(sign * -90)), identity: identity)
+        )
     }
 }

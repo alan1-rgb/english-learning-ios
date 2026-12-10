@@ -6,6 +6,10 @@ import UIKit
 struct ChatHoldToTalkButton: UIViewRepresentable {
     @ObservedObject var model: ChatVoiceInputModel
 
+    // SwiftUI 外框与 UIKit 固有尺寸共用同一个高度；圆角恰好是高度的一半，形成完整胶囊。
+    static let height: CGFloat = 45
+    static let cornerRadius: CGFloat = 22.5
+
     func makeUIView(context: Context) -> HoldControl {
         let control = HoldControl()
         control.model = model
@@ -21,23 +25,16 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
         // 开始录音后 canRecord 会变为 false；holding 时必须保持可用，否则 UIKit 会取消原触摸。
         uiView.isEnabled = model.isHolding || model.canRecord
         uiView.alpha = uiView.isEnabled ? 1 : 0.55
-        let title: String
-        switch model.phase {
-        case .permission: title = "等待麦克风权限…"
-        case .processing: title = "正在上传 / 转写…"
-        default:
-            switch model.gesture.state {
-            case .cancelZone: title = "松开取消"
-            case .transcribeZone: title = "松开转文字"
-            default: title = model.isHolding ? "松开发送，上滑选择" : "按住说话"
-            }
-        }
+        // 输入区保持两种简短文案，取消／转文字的松手结果由覆盖层说明。
+        // 权限等待时尚未真正录音，辅助功能值明确说明状态，避免把等待误认为已经收音。
+        let title = model.isHolding ? "松开 结束" : "按住 说话"
         uiView.titleLabel.text = title
         uiView.accessibilityLabel = title
+        uiView.accessibilityValue = model.phase == .permission ? "等待麦克风权限"
+            : (model.phase == .processing ? "正在上传录音或转写" : nil)
         uiView.accessibilityTraits = uiView.isEnabled ? [.button] : [.button, .notEnabled]
-        let color = model.gesture.state == .cancelZone ? Color.red : Tokens.Colors.primary
-        uiView.titleLabel.textColor = UIColor(color)
-        uiView.backgroundColor = UIColor(color.opacity(model.isHolding ? 0.18 : 0.10))
+        uiView.titleLabel.textColor = UIColor(Tokens.Colors.textPrimary)
+        uiView.backgroundColor = UIColor(model.isHolding ? Tokens.Colors.surfaceBlue : Tokens.Colors.card)
     }
 
     static func dismantleUIView(_ uiView: HoldControl, coordinator: ()) {
@@ -67,7 +64,8 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
             super.init(frame: frame)
             isMultipleTouchEnabled = false
             isExclusiveTouch = true
-            layer.cornerRadius = Tokens.Radius.button
+            // 圆角不随手指进入左／右目标而改变，触摸区域始终是原来的 45pt 胶囊。
+            layer.cornerRadius = ChatHoldToTalkButton.cornerRadius
             titleLabel.font = .preferredFont(forTextStyle: .headline)
             titleLabel.adjustsFontForContentSizeCategory = true
             titleLabel.textAlignment = .center
@@ -91,7 +89,7 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
         required init?(coder: NSCoder) { return nil }
 
         override var intrinsicContentSize: CGSize {
-            CGSize(width: UIView.noIntrinsicMetric, height: 52)
+            CGSize(width: UIView.noIntrinsicMetric, height: ChatHoldToTalkButton.height)
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {

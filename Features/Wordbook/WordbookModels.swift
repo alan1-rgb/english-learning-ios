@@ -36,6 +36,15 @@ struct WordbookWord: Decodable, Identifiable, Equatable {
 
     // 复用 W1 对字面 \n、\r\n 的转换，中文译文缺失时再展示英文释义。
     var summary: String { StudyText.readable(translation) ?? StudyText.readable(definition) ?? "暂无释义" }
+
+    /// 只给列表使用：把释义中的真实换行折成分隔符，避免短释义也撑出多行。
+    /// 不修改 translation、definition 或原有 summary，详情页仍能显示完整分段内容。
+    var compactSummary: String {
+        summary.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
 }
 
 struct WordbookPage: Decodable {

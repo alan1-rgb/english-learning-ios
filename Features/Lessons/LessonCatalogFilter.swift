@@ -1,6 +1,6 @@
 import Foundation
 
-/// 筛选仅依据此设备保存的历史快照；“已完成”不代表刚刚向服务器重新核验过。
+/// “打开过”只查看本机历史；“已完成”使用目录接口给出的当前用户状态，两者互不替代。
 enum LessonRecordFilter: String, CaseIterable, Identifiable {
     case all, opened, completed
     var id: String { rawValue }
@@ -12,11 +12,11 @@ enum LessonRecordFilter: String, CaseIterable, Identifiable {
         }
     }
 
-    func matches(_ entry: LessonHistoryEntry?) -> Bool {
+    func matches(opened: Bool, completed: Bool) -> Bool {
         switch self {
         case .all: return true
-        case .opened: return entry != nil
-        case .completed: return entry?.status == .completed
+        case .opened: return opened
+        case .completed: return completed
         }
     }
 }
@@ -27,10 +27,9 @@ enum LessonCatalogFilter {
                         filter: LessonRecordFilter, history: [LessonHistoryEntry]) -> [LessonSummary] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return lessons.filter { lesson in
-            let entry = history.first { $0.id == lesson.id && $0.courseId == lesson.courseId }
-            // 正文版本更新后，旧版的完成快照不能让新版课文出现在“已完成”中；打开记录仍有效。
-            let matchesVersion = filter != .completed || entry?.version == lesson.currentVersion
-            return filter.matches(entry) && matchesVersion && (query.isEmpty
+            let opened = history.contains { $0.id == lesson.id && $0.courseId == lesson.courseId }
+            // 历史即使显示旧版本已完成，也不能覆盖本次服务器返回的 completed。
+            return filter.matches(opened: opened, completed: lesson.completed) && (query.isEmpty
                 || courseTitle.localizedCaseInsensitiveContains(query)
                 || lesson.title.localizedCaseInsensitiveContains(query))
         }
@@ -40,10 +39,9 @@ enum LessonCatalogFilter {
                         filter: LessonRecordFilter, history: [LessonHistoryEntry]) -> [LessonCourse] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return courses.filter { course in
-            let matchesRecord = filter == .all || history.contains {
-                $0.courseId == course.id && filter.matches($0)
-            }
-            return matchesRecord && (query.isEmpty || course.title.localizedCaseInsensitiveContains(query))
+            let opened = history.contains { $0.courseId == course.id }
+            return filter.matches(opened: opened, completed: course.isCompleted)
+                && (query.isEmpty || course.title.localizedCaseInsensitiveContains(query))
         }
     }
 }
