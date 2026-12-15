@@ -11,6 +11,36 @@
 @media(max-width:1050px){#notes{display:none}}@media(max-width:760px){#studio{display:flex}main{width:100%}aside{position:fixed;inset:0 auto 0 0;width:236px;display:none;box-shadow:0 0 0 100vw #12233c66}aside.open{display:flex}.deskMenu{display:flex}header{padding:0 8px;height:48px}header .crumb{display:none}header select{max-width:110px}header .row{gap:4px}#board{padding:5px 0}}@media(max-width:540px){#device{padding:0;box-shadow:none;border-radius:0}#device:before,#device:after,.island,.status,.homebar,#size{display:none}.phone{border-radius:0}.dock{margin-bottom:max(8px,env(safe-area-inset-bottom))}#board{padding:0}.brand{padding-top:12px}.sheet,.player{padding-bottom:max(15px,env(safe-area-inset-bottom))}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 /* 容器的最小高度需要归零，否则手机切换到较矮的视口时会保留上一个屏幕的高度，导致底栏出屏。 */
 main,#board{min-height:0}#board{min-width:0;overflow:hidden}.flash>.row{flex:none}.reader .scroll{position:relative}#view>.pad.row{flex:none}.nav .icon{justify-self:center}.sheet>.row:first-of-type{min-height:44px}.seg{min-width:0}.phone.large .lessonCard .thumb{width:58px}.phone.large .lessonCard b{font-size:.92em}.phone.large .hero>.scene{width:53%}.phone.large .hero .metrics{gap:12px}.phone.large .metrics b{font-size:1.55em}.phone.large .seg button{font-size:.79em}.phone.large .item .eng{overflow-wrap:anywhere}.phone.large .chipgrid{grid-template-columns:1fr}.phone.large .chipgrid button{min-height:62px}.phone.large .chipgrid:has([data-a^="pair"]) {grid-template-columns:1fr 1fr}.pill.streak{font-size:13px}.large .quick button{font-size:15px}#notes .links{margin-top:14px}.phone .item .eng{overflow-wrap:anywhere}
+/* 为每句留出独立的 44px 点击区域，点四角星时不会触发查词或定位句子的操作。 */
+.sentence{position:relative;padding-right:44px}
+.sentence .sentenceTool{position:absolute;top:4px;right:0;display:grid;place-items:center;color:var(--accent)}
+.sentenceTool:hover,.sentence.now .sentenceTool{background:var(--paper);border:1px solid var(--line)}
+/* 四角星的可点区域保持 44px，内圈仅负责衬托图标。提示文字按整段换行，避免只剩一个字。 */
+.sentence.now .sentenceTool{border:4px solid var(--pale)}
+.reader .scroll>.row.pad{padding:0 8px;gap:4px;flex-wrap:wrap}
+.reader .scroll>.row.pad small{white-space:nowrap}
+.reader .toast{bottom:164px}
+.sentenceTabs{margin:14px 0}.sentenceTabs button{min-height:44px}
+/* 循环、选句、倍速放在进度条上方，下面五个位置固定，避免小屏和大字号时切课按钮被挤走。 */
+.player{padding:2px 14px 0;flex:none}.playerTop{gap:4px}.playerTop .link{min-width:44px}
+.playerTop .chosen{background:var(--pale);border-radius:14px}
+.transport{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:center;justify-items:center;padding:5px 0 2px}
+.transport .step{flex-direction:column;gap:2px;min-height:52px;width:100%;font-size:.76em;white-space:nowrap}
+@media(max-width:540px){.player{padding-bottom:max(12px,env(safe-area-inset-bottom))}}
+/* 图片按钮紧靠输入框，附件预览放在消息区底部，避免挤窄正在输入的文字。 */
+.compose .photoButton{background:var(--pale);color:var(--accent);border-radius:14px}
+.photoGrid{display:flex;gap:8px;flex-wrap:wrap}
+.photoGrid:not(:last-child){margin-bottom:8px}
+.photoThumb{width:80px;height:80px;background:var(--soft);border-radius:12px;overflow:hidden}
+.photoThumb img{width:100%;height:100%;object-fit:cover}
+/* 对话较短时用空白占满剩余高度，让待发图片靠近输入框。消息较多时仍随对话滚动。 */
+.scroll>.col:has(.photoDraft){min-height:calc(100% - 42px)}
+.photoDraft{margin-top:auto;background:var(--paper);padding:12px;border-radius:16px}
+.photoDraft .photoGrid{flex-wrap:nowrap;overflow-x:auto;padding:10px 4px 0 0}
+.photoSlot{position:relative;flex:none;display:flex}
+.removePhoto{position:absolute;right:-10px;top:-11px}
+.removePhoto svg{background:#111e34dd;border:2px solid white;color:white;border-radius:50%;padding:2px}
+.photoFull{width:100%;max-height:54vh;object-fit:contain;border-radius:12px;display:block}
 </style></head><body>
 <div id="studio"><aside><div class="brand row"><div class="logo" id="logo"></div><div><strong>English Learning</strong><small>iOS 交互原型</small></div></div><div id="directory"></div><footer class="row"><span style="width:7px;height:7px;background:#21aa7b;border-radius:100%"></span>本地演示 · 使用示例数据</footer></aside>
 <main><header class="row between"><div class="row"><button class="deskMenu" data-a="menu" aria-label="打开页面目录">☰</button><span class="crumb muted">页面预览　/</span><b id="title"></b></div><div class="row"><select id="size" aria-label="模拟屏幕尺寸"><option value="393,852">393 × 852</option><option value="375,667">375 × 667</option><option value="430,932">430 × 932</option></select><button data-a="scale" title="切换大字号" aria-label="切换大字号">Aa</button><button data-a="theme" title="切换深浅外观" aria-label="切换深浅外观"></button><button data-a="reset" title="重置演示" aria-label="重置演示"></button></div></header>
@@ -18,6 +48,11 @@ main,#board{min-height:0}#board{min-width:0;overflow:hidden}.flash>.row{flex:non
 <script>
 // 所有图形都内嵌在文件里，拷贝到离线设备也能使用。图标共用 24 单位的坐标系和圆角线条。
 const $=id=>document.getElementById(id), paths={home:'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1z',cards:'M7 7h13v14H7zM4 17H3V3h13v1M10 16l3.5-6 3.5 6m-5.5-2h4',book:'M12 6C9 3 5 3 2 4v15c3-1 7-1 10 2 3-3 7-3 10-2V4c-3-1-7-1-10 2v15',chat:'M20 12a8 8 0 0 1-8 7 13 13 0 0 1-4-.7L3 21l1-5A8 8 0 0 1 2 11a9 8 0 0 1 18-1zM7 11h.1m4 0h.1m4 0h.1',user:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2c0-7 16-7 16 0v2z',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',right:'m9 5 7 7-7 7',left:'m15 5-7 7 7 7',down:'m5 9 7 7 7-7',arrow:'M4 12h16m-6-6 6 6-6 6',up:'M12 20V4m-7 7 7-7 7 7',close:'m6 6 12 12M6 18 18 6',check:'m4 12 5 5L20 6',plus:'M3 12h18M12 3v18',gear:'M9 3l1-1h4l1 3 2 1 3-.5 2 3.5-2 2v2l2 2-2 3.5-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5L2 15l2-2v-2L2 9l2-3.5 3 .5 2-1zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',reset:'M3 4v6h6M3 10a9 9 0 1 1 2 8',moon:'M21 14A9 9 0 1 1 10 3a8 8 0 0 0 11 11z',sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2',flame:'M13 2C12 8 5 8 5 15a7 7 0 1 0 14 0c0-4-2-6-2-6l-2 3q2-6-2-10zM12 20q-4-1 0-6 4 5 0 6',play:'M6 4v16l14-8z',stop:'M6 6h12v12H6z',pause:'M6 4h4v16H6zm8 0h4v16h-4z',prev:'M5 5v14m14 0V5L8 12z',next:'M19 5v14M5 19V5l11 7z',volume:'M3 9v6h4l5 4V5L7 9zM16 8q4 4 0 8m3-11q7 7 0 14',mute:'M3 9v6h4l5 4V5L7 9zM16 9l6 6m0-6-6 6',listen:'M3 14v-2a9 9 0 1 1 18 0v2M3 13h4v7H5q-2 0-2-2zm18 0h-4v7h2q2 0 2-2z',mic:'M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1-6 0zM5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6',pen:'M4 16 16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4M13 21h8',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',save:'M5 4q0-1 1-1h12q1 0 1 1v17l-7-5-7 5z',more:'M4 12h.1m7.9 0h.1m7.9 0h.1',copy:'M9 9h12v12H9zM5 15H3V3h12v2',spark:'m10 5 2.5 6L19 14l-6.5 2L10 22l-2.5-6L2 14l5.5-3zM19 2v6m-3-3h6',bars:'M4 20v-7h3v7zm7 0V4h3v16zm7 0V9h3v11z',repeat:'M3 11V9q0-3 3-3h14m-3-3 3 3-3 3M21 13v2q0 3-3 3H4m3 3-3-3 3-3',list:'M8 6h13M8 12h13M8 18h13M3 6h.3M3 12h.3M3 18h.3',flip:'M3 12a9 9 0 0 1 15-6l3 3m0-6v6h-6M21 12a9 9 0 0 1-15 6l-3-3m0 6v-6h6',flag:'M5 22V3m0 1q3-2 7 0t8 0v10q-4 2-8 0t-7 0',eye:'M2 12Q12-4 22 12 12 28 2 12zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'};
+// 粗竖线代表课文边界，双三角代表句子。图形下方还有文字，方便第一次使用时辨认。
+Object.assign(paths,{
+ photo:'M5 3h14q3 0 3 3v12q0 3-3 3H5q-3 0-3-3V6q0-3 3-3zM2 17l6-6 5 5 4-4 5 5M17 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+ camera:'M2 8q0-2 2-2h4l2-3h4l2 3h4q2 0 2 2v10q0 2-2 2H4q-2 0-2-2zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+ rewind:'M11 5 2 12l9 7zM22 5l-9 7 9 7z',forward:'M2 5l9 7-9 7zM13 5l9 7-9 7z'});
 function I(name,size=21,fill=false){return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" stroke="currentColor" stroke-width="${name==='more'?3.6:1.85}" stroke-linecap="round" stroke-linejoin="round" fill="${fill?'currentColor':'none'}"><path d="${paths[name]}"/></svg>`}
 // 海岸插画按容器比例裁剪。灯塔、雪山和帆船分别用作不同课程的封面，避免依赖网络图片。
 function scene(type=0){let sky=['#c8e9ff','#ffdcad','#b1e4ed'][type],sea=['#529de9','#ef9168','#349aa7'][type],hill=['#2764ad','#a05c66','#257374'][type];return `<svg class="scene" aria-hidden="true" viewBox="0 0 240 186" preserveAspectRatio="xMidYMid slice"><rect width="240" height="186" fill="${sky}" opacity="${type?1:0}"/><circle cx="${type?132:150}" cy="63" r="${type?33:24}" fill="#fff0bd"/><path d="M35 63q0-9 12-8 10-22 27-3 13-1 17 11M192 48q5-10 14-9 12-20 23 0 14-4 17 9" fill="#fff" opacity=".78"/><path d="M0 117 38 77l22 17 42-36 30 31 43-17 65 39v43H0" fill="${sea}" opacity=".28"/><path d="M0 125 53 98l13 1 58-25 32 27 54-12 30 22v21H0" fill="${sea}" opacity=".49"/><path d="m91 68 11-10 12 13-11-5-5 4-1-4" fill="white"/><path d="M0 112h240v74H0z" fill="${sea}"/><path d="M0 112h240l-46 4H77l68 4-125 7 76 4-96 9z" fill="#d3f3ff" opacity=".65"/><path d="M57 144h56m-47-5h49m-30 10h39m-3-18h38M54 119h33" stroke="#fff" opacity=".78" stroke-width="2" stroke-linecap="round"/><path d="M94 129v-25l-14 25zm3 0v-19l8 19z" fill="white"/><path d="M78 131h30l-5 4H84z" fill="${hill}"/><path d="M132 119 159 98l37-7 44-10v105H100l45-16 33-24-58-6z" fill="${hill}"/><path d="m127 126 42-16 58-4-55 11-27 13 26 6-48 3z" fill="#12386a" opacity=".45"/><path d="M99 128q40-44 141-42v21q-81-7-141 21" fill="#49ab99"/><path d="M130 116q51-20 110-16v5q-50-5-110 11" fill="#ffdb92"/>
@@ -36,11 +71,11 @@ word:['单词详情','book','study','核心释义和发音放在首屏。收藏�
 notebook:['生词本','save','study','在生词、错词和已掌握之间切换。点击单词查看释义，勾选后移入已掌握。','查看错词|filter:1','打开词汇配对|go:match'],
 books:['词书管理','list','study','每本词书可以单独启用。点击名称可查看本次演示中的词汇。','打开第一本词书|book:0'],
 conversations:['对话列表','chat','conversations','选择场景，或从已有记录继续。各场景独立保留本次演示的聊天内容。','新建对话|scenes','进入口语任务|go:speaking'],
-chat:['AI 聊天','spark','conversations','尝试输入英文并发送。回复使用本地示例，语音按钮模拟转写。展开表达建议，可以将改写填入输入框。','展开表达建议|advice:0','模拟语音输入|voice','切换场景|scenes'],
+chat:['AI 聊天','spark','conversations','点输入框右侧的图片按钮，可从相册选图、拍照或试用示例图。图片只在本地预览，回复与语音转写使用示例数据。','添加图片|photos','展开表达建议|advice:0','模拟语音输入|voice','切换场景|scenes'],
 speaking:['口语任务','mic','conversations','先听情景例句，再将参考回答带到对应的对话练习。','选择对话场景|scenes'],
 courses:['我的课程','book','courses','每个课程封面对应一个主题。打开课程后选择课文，或直接继续上次阅读。','继续上次阅读|resume','查看课程目录|course:0'],
 catalog:['课程目录','list','courses','选择一篇短文。进度和收藏状态会保留在本次演示中。','阅读第一篇|firstLesson'],
-reader:['课文阅读','book','courses','点英文单词打开查词卡。播放器支持切句、倍速、循环和拖动，阅读偏好里可切换舒适排版。','查看查词卡|lookup:0','切换盲听|blind','打开阅读偏好|readingOptions'],
+reader:['课文阅读','book','courses','点词查释义，点每句右侧的四角星打开例句、听写、跟读或详解。播放器两端可直接切换同一课程的前后课。','查看查词卡|lookup:0','切换盲听|blind','打开阅读偏好|readingOptions'],
 dict:['逐句听写','listen','courses','播放当前句，输入答案后核对原文。点击提示可以查看首字母。','填入当前原句|fill','查看答案|dictCheck'],
 grammar:['语法练习','pen','home','从两个选项中选择答案，查看语法说明并继续下一题。','下一题|nextQuiz'],
 match:['词汇配对','grid','home','依次选择英文及对应的中文释义。全部配对后可重新练习。','重新配对|restartMatch'],
@@ -56,7 +91,7 @@ const courses=['海岸故事','山间日记','旅行英语'],lessons=['A Day by 
 const paragraphs=[['We arrived at the coast just before sunrise.','日出前，我们到达了海岸。'],['A gentle breeze was blowing from the sea.','一阵轻柔的微风从海面吹来。'],['In the distance, a white lighthouse stood on a hill.','远处，一座白色的灯塔矗立在山丘上。'],['The first light of day appeared on the horizon.','第一缕晨光出现在地平线上。'],['We walked along the beach and listened to the waves.','我们沿着海滩散步，听着海浪声。'],['It was a perfect day to explore the island.','这是探索小岛的好日子。']];
 const openings=[paragraphs[0],paragraphs[2],paragraphs[1],['We climbed the hills to see the sea.','我们翻过山丘去看海。'],paragraphs[3],['Our journey began in the mountains.','我们的旅程从群山间开始。'],paragraphs[5],['We took a little boat to the island.','我们乘小船前往小岛。'],['We stopped for coffee at a café near the coast.','我们在海边一家咖啡馆停下来喝咖啡。']];
 const conversations=[['旅行英语','聊聊上周末的旅行','Where did you go last weekend?','I go to the beach with my friends.','That sounds lovely! What did you enjoy most about the beach?','I went to the beach with my friends.','描述上周末的经历时，用 went 表达过去发生的动作。','I loved the sea breeze.','What did you see near the coast?'],['咖啡店点单','点一杯喜欢的饮品','What would you like to order?','I want a latte.','Of course! Would you like it hot or iced?','Could I have a latte, please?','点单时用 Could I have… 听起来更礼貌。','I’d like it iced, please.','Would you like anything else?'],['日常闲聊','分享早晨的习惯','How do you start your day?','I usually walking in the park.','A morning walk sounds nice. Do you go alone?','I usually walk in the park.','描述日常习惯用一般现在时，主语 I 后接动词原形。','I go with my dog.','How long do you usually walk?']];
-function initial(){return {page:'home',stack:[],saved:[1,2,4],mastered:[],errors:[],card:0,word:0,flip:false,immersive:false,scope:0,scored:[],spell:'',checked:false,query:'',filter:0,books:[true,true,false],book:null,dark:false,large:false,auto:false,conversation:0,chat:conversations.map(c=>[[c[3],c[4],c[5],c[6]]]),draft:'',tips:{},course:0,lesson:0,positions:[2,0,0,0,0,0,0,0,0],visited:[0],completed:[],bilingual:true,comfortable:false,blind:false,speed:1,repeat:false,dict:'',checkedDict:false,quiz:0,choice:-1,matched:[],pair:null,hist:0,period:0,sample:0,voice:false}}
+function initial(){return {page:'home',stack:[],saved:[1,2,4],mastered:[],errors:[],card:0,word:0,flip:false,immersive:false,scope:0,scored:[],spell:'',checked:false,query:'',filter:0,books:[true,true,false],book:null,dark:false,large:false,auto:false,conversation:0,chat:conversations.map(c=>[[c[3],c[4],c[5],c[6]]]),draft:'',photos:conversations.map(()=>[]),tips:{},course:0,lesson:0,positions:[2,0,0,0,0,0,0,0,0],visited:[0],completed:[],bilingual:true,comfortable:false,blind:false,speed:1,repeat:false,dict:'',checkedDict:false,quiz:0,choice:-1,matched:[],pair:null,hist:0,period:0,sample:0,voice:false}}
 let s=initial(),popup='',timer,playing=false,playingReply=-1,session=0;
 const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'), btn=(a,t,cl='',title='')=>`<button class="${cl}" data-a="${a}" ${title?`title="${title}" aria-label="${title}"`:''}>${t}</button>`,icon=(a,i,t,filled=false)=>btn(a,I(i,22,filled),'icon',t),tile=(name,tone=0)=>`<span class="tile" style="${['','background:#e2f7ed;color:#167552','background:#fff0df;color:#a34b0d','background:#f0eaff;color:#6943bd'][tone]}">${I(name,22)}</span>`;
 const label=(t,d='')=>`<span class="grow left"><b>${t}</b>${d?`<small class="caption">${d}</small>`:''}</span>`,item=(a,i,t,d='',tone=0,end=I('right',16))=>btn(a,(i?tile(i,tone):'')+label(t,d)+end,'item'),group=html=>`<div class="card group">${html}</div>`,section=(name,action='',text='全部')=>`<div class="section"><h2>${name}</h2>${action?btn(action,text+I('right',15),'link'):''}</div>`,scroll=html=>`<div class="scroll" id="scroll">${html}</div>`,nav=(title,end='')=>`<div class="nav">${icon('back','left','返回')}<strong>${title}</strong>${end}</div>`,head=(title,end='')=>`<div class="bighead row between"><h1>${title}</h1><div class="row" style="gap:1px">${end}</div></div>`,page=(t,html,end='')=>nav(t,end)+scroll(html),primary=(a,t)=>btn(a,t,'primary full'),secondary=(a,t)=>btn(a,t,'secondary full'),gap='<div class="gap"></div>',track=(p,title)=>`<div class="track grow" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="${title}" title="${title} ${p}%"><i style="width:${p}%"></i></div>`,seg=(names,n,a)=>`<div class="seg">${names.map((x,i)=>btn(a+':'+i,x,i===n?'chosen':'')).join('')}</div>`,toggle=(a,t,v,d='')=>item(a,'',t,d,0,`<span role="switch" aria-checked="${v}" class="switch ${v?'yes':''}"></span>`),empty=(i,t,d,a,l)=>`<div class="empty">${tile(i)}<b>${t}</b><p>${d}</p>${a?btn(a,l,'secondary'):''}</div>`,thumb=i=>`<div class="thumb">${scene(i)}</div>`;
@@ -86,14 +121,103 @@ function books(){return page('词书管理',`<p class="sub small">打开开关�
 </script>
 <script>
 // 聊天使用脚本示例，输入只留在当前网页的内存中。用户文字插入页面前需要转义，避免被当成网页代码。
-function conversationList(){return head('AI 聊天',icon('scenes','plus','新建对话'))+scroll(group(item('go:speaking','mic','口语任务','跟着情景例句练习',3))+section('最近对话','scenes','新建')+group(conversations.map((c,i)=>item('chat:'+i,'chat',c[0],esc(s.chat[i].at(-1)[0]),i)).join('')))}
-function chat(){let c=conversations[s.conversation];return `<div class="row between" style="padding:0 9px;gap:0">${icon('back','left','返回')}${btn('scenes',c[0]+I('down',15),'grow')}<div class="blue">${icon('auto',s.auto?'volume':'mute','自动朗读')+icon('chatMore','more','对话选项')}</div></div>`+scroll(`<div class="center small sub" style="margin:2px 0 15px">今天 09:41 · 情景练习</div><div class="col"><div class="message eng">${c[2]}</div>${s.chat[s.conversation].map(([q,r,better,why],i)=>`<div class="message mine eng">${esc(q)}</div><div class="message"><p class="eng">${r}</p>${s.showTranslation?`<p class="small sub" style="margin-top:6px">${[['听起来不错！你最喜欢海滩的哪一点？','你在海岸附近看到了什么？'],['当然！你想喝热的还是冰的？','还需要其他东西吗？'],['早上散步真不错。你一个人去吗？','你通常走多久？']][s.conversation][i===0?0:1]}</p>`:''}<div class="actions">${icon('say:'+i,playingReply===i?'stop':'volume','朗读回复')}${icon('copy:'+i,'copy','复制回复')}${btn('advice:'+i,I('spark',17)+'表达建议 '+I(s.tips[i]?'close':'down',14),'link')}</div>${s.tips[i]?`<div class="coach"><b class="blue">${i?'试试这样回答':'更自然的说法'}</b><p class="eng" style="margin:6px 0">${better}</p><p class="small sub">${why}</p>${btn('use:'+i,'填入输入框 '+I('arrow',16),'link')}</div>`:''}</div>`).join('')}</div>`)+`<div class="compose">${icon('voice','mic','模拟语音输入')}<textarea id="draft" rows="1" aria-label="英文消息" placeholder="用英语聊一聊…">${esc(s.draft)}</textarea>${btn('send',I('up'),'primary','发送消息')}</div>`}
+function conversationList(){return head('AI 聊天',icon('scenes','plus','新建对话'))+scroll(group(item('go:speaking','mic','口语任务','跟着情景例句练习',3))+section('最近对话','scenes','新建')+group(conversations.map((c,i)=>item('chat:'+i,'chat',c[0],esc(s.chat[i].at(-1)[0]||'[图片]'),i)).join('')))}
+// 每个场景保留自己的待发图片。选择照片后只在本地创建预览，点发送才会加入对话。
+const draftPhotos=()=>s.photos[s.conversation];
+function photoGrid(photos,turn){
+ if(!photos.length)return '';
+ return `<div class="photoGrid">${photos.map((src,j)=>{
+  const preview=btn(`previewPhoto:${turn}:${j}`,`<img src="${src}" alt="图片 ${j+1}">`,'photoThumb',`预览第 ${j+1} 张图片`);
+  if(turn!==-1)return preview;
+  return `<div class="photoSlot">${preview}${btn('removePhoto:'+j,I('close',24),'icon removePhoto',`移除第 ${j+1} 张图片`)}</div>`
+ }).join('')}</div>`
+}
+function photoDraft(){
+ const photos=draftPhotos();
+ return photos.length?`<div class="photoDraft"><small>待发送图片 · ${photos.length} / 5</small>${photoGrid(photos,-1)}</div>`:''
+}
+function photoMenu(){
+ if(draftPhotos().length>=5)return toast('每条消息最多 5 张图片，请先移除一张');
+ sheet('添加图片',item('album','photo','相册','从设备选择图片')+item('camera','camera','拍照','支持拍照的设备可直接打开相机',1)+item('samplePhoto','book','使用示例图','用海岸插画体验图片消息',3)+gap+'<p class="sub small">每条消息最多 5 张。图片仅在本页展示，不会上传。刷新页面后清空。</p>')
+}
+// 用浏览器的文件选择器访问用户主动选中的图片。移动设备支持 capture 时可直接使用后置相机。
+function pickPhotos(camera){
+ const input=document.createElement('input');input.type='file';input.accept='image/*';
+ if(camera)input.setAttribute('capture','environment');else input.multiple=true;
+ // 记住打开选择器时的会话，用户切换场景后再选完图片也不会误发到其他场景。
+ const target=draftPhotos();
+ input.onchange=()=>{if(target===draftPhotos())addPhotos([...input.files])};input.click()
+}
+async function addPhotos(files){
+ const target=draftPhotos();
+ if(files.length+target.length>5)return toast('每条消息最多 5 张图片，还可添加 '+(5-target.length)+' 张');
+ for(const file of files){
+  // 解码成功后才把临时地址写入草稿，避免损坏的文件留下一张空白缩略图。
+  const src=URL.createObjectURL(file),image=new Image();image.src=src;
+  try{await image.decode()}catch{URL.revokeObjectURL(src);toast('无法读取图片，请重新选择');continue}
+  // 图片解码可能晚于用户切换场景、重置或发送，旧任务不能向新草稿追加图片。
+  if(target!==draftPhotos()||target.length>=5){URL.revokeObjectURL(src);break}
+  target.push(src)
+ }
+ if(s.page==='chat'&&target===draftPhotos()){render();chatBottom()}
+}
+// 重置时释放本地图片占用的内存。已发送图片由对话记录持有，发送时不能提前释放。
+function clearPhotos(){
+ for(const photos of s.photos)photos.forEach(src=>URL.revokeObjectURL(src));
+ for(const log of s.chat)for(const turn of log)turn[4]?.forEach(src=>URL.revokeObjectURL(src))
+}
+function chat(){let c=conversations[s.conversation];return `<div class="row between" style="padding:0 9px;gap:0">${icon('back','left','返回')}${btn('scenes',c[0]+I('down',15),'grow')}<div class="blue">${icon('auto',s.auto?'volume':'mute','自动朗读')+icon('chatMore','more','对话选项')}</div></div>`+scroll(`<div class="center small sub" style="margin:2px 0 15px">今天 09:41 · 情景练习</div><div class="col"><div class="message eng">${c[2]}</div>${s.chat[s.conversation].map(([q,r,better,why,photos=[]],i)=>`<div class="message mine eng">${photoGrid(photos,i)}${esc(q)}</div><div class="message"><p class="eng">${r}</p>${s.showTranslation?`<p class="small sub" style="margin-top:6px">${photos.length?'你能用英语描述一下图片吗？':[['听起来不错！你最喜欢海滩的哪一点？','你在海岸附近看到了什么？'],['当然！你想喝热的还是冰的？','还需要其他东西吗？'],['早上散步真不错。你一个人去吗？','你通常走多久？']][s.conversation][i===0?0:1]}</p>`:''}<div class="actions">${icon('say:'+i,playingReply===i?'stop':'volume','朗读回复')}${icon('copy:'+i,'copy','复制回复')}${btn('advice:'+i,I('spark',17)+'表达建议 '+I(s.tips[i]?'close':'down',14),'link')}</div>${s.tips[i]?`<div class="coach"><b class="blue">${i?'试试这样回答':'更自然的说法'}</b><p class="eng" style="margin:6px 0">${better}</p><p class="small sub">${why}</p>${btn('use:'+i,'填入输入框 '+I('arrow',16),'link')}</div>`:''}</div>`).join('')}${photoDraft()}</div>`)+`<div class="compose">${icon('voice','mic','模拟语音输入')}<textarea id="draft" rows="1" aria-label="英文消息" placeholder="用英语聊一聊…">${esc(s.draft)}</textarea>${btn('photos',I('photo',23),'icon photoButton','添加图片')}${btn('send',I('up'),'primary','发送消息')}</div>`}
 function speaking(){return page('口语任务',`<p class="sub small">先听参考表达，再进入对应场景练习。</p>`+conversations.map((c,i)=>section(c[0])+`<div class="card col"><small>${c[1]}</small><b class="eng">${c[2]}</b><div class="row">${btn('sayExample:'+i,I('volume')+'参考回答','link')}${btn('role:'+i,'开始对话 '+I('arrow',18),'secondary grow')}</div></div>`).join(''))}
 function coursePage(){return head('我的课程',icon('go:history','clock','学习历史'))+scroll(resumeCard()+section('全部课程')+courses.map((t,i)=>btn('course:'+i,thumb(i)+label(t,`共 3 课 · ${['自然与海岸','山间的清晨','实用场景对话'][i]}`)+I('right',16),'lessonCard card')+gap).join(''))}
 function catalog(){return page(courses[s.course],`<div style="height:155px;overflow:hidden;border-radius:18px">${scene(s.course)}</div>`+section('课程目录')+group([0,1,2].map(i=>{let n=s.course*3+i;return item('read:'+n,s.completed.includes(n)?'check':'book',lessons[n],`第 ${i+1} 课 · ${s.completed.includes(n)?'已完成':s.positions[n]?'读至第 '+(s.positions[n]+1)+' 句':'未读'}`,i)}).join('')))}
 // 逐词拆分后保留标点和空格，点击单词显示卡片。示例词库之外的单词也能看到原句翻译和朗读入口。
 function sentenceWords(line,i){return line.split(/([a-zA-Z]+)/).map(t=>/[a-z]/i.test(t)?btn('token:'+i+':'+t,t):t).join('')}
-function reader(){let n=current(),list=lines();return nav(lessons[s.lesson],icon('readingOptions','more','阅读偏好'))+`<div class="toolrow">${btn('language',s.bilingual?'双语':'英文')}${btn('go:dict',I('listen',16)+'听写')}${btn('blind',s.blind?'退出盲听':'盲听')}${btn('comfort',s.comfortable?'紧凑':'舒适')}${btn('finish',s.completed.includes(s.lesson)?'已完成':'完成')}</div>`+scroll(s.blind?empty('listen','盲听中','暂停后可以重复播放当前句，或退出盲听查看原文。','blind','显示原文'):`<div class="row between pad"><small>第 ${s.lesson%3+1} 课 · ${courses[Math.floor(s.lesson/3)]}</small><small>点词查释义</small></div>${gap}${list.map(([line,cn],i)=>`<div id="line${i}" class="sentence ${n===i?'now':''}" data-a="jump:${i}" style="${s.comfortable?'font-size:1.12em;padding-block:18px':''}"><div class="eng">${sentenceWords(line,i)}</div>${s.bilingual?`<p>${cn}</p>`:''}</div>`).join('')}`)+`<div class="player"><div class="row between"><small>第 ${n+1} / 6 句</small>${btn('listLines',I('list',18)+' 选句','link')}</div><input type="range" id="seek" min="0" max="5" value="${n}" aria-label="选择句子"><div class="row between blue">${icon('repeat','repeat',s.repeat?'关闭循环':'开启循环')}${icon('jump:'+((n+5)%6),'prev','上一句',true)}${btn('play',I(playing?'pause':'play',27,true),'primary play',playing?'暂停':'播放')}${icon('jump:'+((n+1)%6),'next','下一句',true)}${btn('speed',s.speed+'×','icon small')}</div>${s.repeat?'<p class="center small">单句循环中</p>':''}</div>`}
+// 不同课文会把同一句话放在不同位置。用原句对象找到配套内容，不用句号序号去猜是哪条讲解。
+const lineNotes=new Map([
+ [paragraphs[0],['just before','We got home just before midnight.','我们在午夜前刚好到家。','just before 表示时间紧挨着某个时刻。这里指太阳升起前不久。']],
+ [paragraphs[1],['was blowing','A cool breeze was blowing through the window.','一阵凉风正从窗户吹进来。','was + 动词的 -ing 形式表示过去正在发生的动作，这里用来描写当时的海风。']],
+ [paragraphs[2],['in the distance','In the distance, a ship came into view.','远处，一艘船映入眼帘。','地点短语放在句首，先交代视线落在哪里。stood 在这里表示建筑物矗立在某处。']],
+ [paragraphs[3],['on the horizon','A sail appeared on the horizon.','地平线上出现了一面帆。','on the horizon 表示在地平线上，放在 appeared 后面说明出现的位置。']],
+ [paragraphs[4],['walked … and listened …','We sat by the lake and watched the birds.','我们坐在湖边观鸟。','and 连接两个共用主语 We 的动作，两处动词都使用一般过去时。']],
+ [paragraphs[5],['a perfect day to …','It was a perfect day to go sailing.','那天很适合去帆船航行。','to explore the island 修饰 day，说明这一天适合做什么。']],
+ [openings[3],['to see','We went outside to see the stars.','我们到外面去看星星。','这里的 to see 说明爬山的目的，意思是“为了看见”。']],
+ [openings[5],['began in','Our trip began in a small town.','我们的旅行从一座小镇开始。','began 是 begin 的过去式。in the mountains 说明旅程开始的地点。']],
+ [openings[7],['take a boat to','We took a boat to the village.','我们坐船去了村子。','took 是 take 的过去式。to 后接目的地，表示乘船去哪里。']],
+ [openings[8],['stop for','We stopped for lunch on the way home.','回家路上，我们停下来吃了午饭。','stop for 后接名词，表示暂时停下来吃、喝或做某件事。']]
+]);
+// 弹层单独记住所点的句子，切换选项不改变正文阅读进度。只有确认开始听写时才定位到目标句。
+function sentencePanel(i,tab=0,done=false){
+ if(s.blind)return;
+ stopAudio();render();
+ const target=lines()[i],[text,cn]=target,[phrase,example,translation,detail]=lineNotes.get(target);
+ const quote=(en,zh)=>`<div class="example"><p class="eng">${en}</p>${s.bilingual?`<p class="sub small">${zh}</p>`:''}</div>`;
+ const controls=seg(['例句','听写','跟读','详解'],tab,'sentenceTab:'+i);
+ let body;
+ if(tab===0)body=btn('hearLine:'+i+':example',I('volume',18)+' 朗读例句','link')+quote(example,translation);
+ if(tab===1)body=`<p class="sub small">听原句后写出英文，进入听写页后会隐藏原文。</p>`+gap+primary('lineDict:'+i,'开始本句听写');
+ if(tab===2)body=secondary('hearLine:'+i,I('volume',19)+' 听原句')+gap+primary('imitate:'+i,I('mic',19)+(done?'再练一次':'模拟跟读'))+gap+`<p class="sub small">${done?'示例转写结果 · '+text:'使用示例转写，不会开启麦克风。'}</p>`;
+ if(tab===3)body=`<b class="eng blue">${phrase}</b>${gap}<p>${detail}</p>`;
+ sheet(`第 ${i+1} 句 · 单句练习`,quote(text,cn)+`<div class="sentenceTabs">${controls}</div>`+body);
+}
+function player(n){
+ // 每门示例课程有三课，用课程内的下标判断边界，首尾禁用，不跨课程也不循环跳转。
+ const position=s.lesson%3,last=lines().length-1;
+ const step=(action,glyph,text,disabled)=>`<button class="step" data-a="${action}" ${disabled?'disabled':''}>${I(glyph,21,true)}${text}</button>`;
+ return `<div class="player"><div class="row playerTop blue">
+  <small class="grow">第 ${n+1} / ${last+1} 句</small>
+  ${btn('listLines',I('list',17)+'选句','link')}
+  ${btn('repeat',I('repeat',18)+(s.repeat?'单句':''),'link'+(s.repeat?' chosen':''),s.repeat?'关闭循环':'开启循环')}
+  ${btn('speed',s.speed+'×','link','朗读倍速')}
+ </div><input type="range" id="seek" min="0" max="${last}" value="${n}" aria-label="选择句子">
+ <div class="transport blue">
+  ${step('changeLesson:-1','prev','上一课',position===0)}
+  ${step('jump:'+(n-1),'rewind','上一句',n===0)}
+  ${btn('play',I(playing?'pause':'play',27,true),'primary play',playing?'暂停':'播放')}
+  ${step('jump:'+(n+1),'forward','下一句',n===last)}
+  ${step('changeLesson:1','next','下一课',position===2)}
+ </div></div>`
+}
+function reader(){let n=current(),list=lines();return nav(lessons[s.lesson],icon('readingOptions','more','阅读偏好'))+`<div class="toolrow">${btn('language',s.bilingual?'双语':'英文')}${btn('go:dict',I('listen',16)+'听写')}${btn('blind',s.blind?'退出盲听':'盲听')}${btn('comfort',s.comfortable?'紧凑':'舒适')}${btn('finish',s.completed.includes(s.lesson)?'已完成':'完成')}</div>`+scroll(s.blind?empty('listen','盲听中','暂停后可以重复播放当前句，或退出盲听查看原文。','blind','显示原文'):`<div class="row between pad"><small>第 ${s.lesson%3+1} 课 · ${courses[Math.floor(s.lesson/3)]}</small><small>点词查义 · ✦ 练习</small></div>${gap}${list.map(([line,cn],i)=>`<div id="line${i}" class="sentence ${n===i?'now':''}" data-a="jump:${i}" style="${s.comfortable?'font-size:1.12em;padding-block:18px':''}">${btn('sentence:'+i,I('spark',20),'icon sentenceTool',`第 ${i+1} 句单句功能`)}<div class="eng">${sentenceWords(line,i)}</div>${s.bilingual?`<p>${cn}</p>`:''}</div>`).join('')}`)+player(n)}
 const simplified=x=>x.toLowerCase().replace(/[^a-z ]/g,'').trim().replace(/\s+/g,' '),correct=()=>s.spell.trim().toLowerCase()===vocab[s.card][0];
 function dict(){let n=current(),p=lines()[n];return page('逐句听写',`<div class="card col"><div class="row between"><b class="eng">${lessons[s.lesson]}</b><small>${n+1} / 6</small></div>${track(Math.round((n+1)*100/6),'听写进度')}<div class="row between">${icon('jump:'+((n+5)%6),'prev','上一句')}${btn('dictPlay',I('volume',34),'primary','朗读当前句')}${icon('jump:'+((n+1)%6),'next','下一句')}</div><div class="row between">${btn('speed','倍速 '+s.speed+'×','link')}${btn('hint','首字母提示','link')}</div><textarea id="dict" class="answer eng" placeholder="输入听到的句子…" rows="4">${esc(s.dict)}</textarea>${s.checkedDict?`<b>${simplified(s.dict)===simplified(p[0])?'听写正确':'对照原句'}</b><p class="eng">${p[0]}</p><small>${p[1]}</small>${secondary('redo','再练一次')}${primary('jump:'+((n+1)%6),'下一句')}`:primary('dictCheck','核对答案')}</div>`)}
 const quizzes=[['We ___ to the beach yesterday.',['go','went'],1,'yesterday 表示过去的时间，go 的一般过去式是 went。'],['A gentle breeze ___ blowing.',['was','were'],0,'breeze 是单数，过去进行时使用 was。'],['I want ___ the island.',['to explore','exploring'],0,'want 后接动词不定式，表示想要做某事。']];
@@ -114,11 +238,21 @@ function toast(t){clearTimeout(timer);$('toast').innerHTML=`<div class="toast">$
 const tabs=[['home','首页'],['study','单词'],['conversations','聊天'],['courses','课文'],['me','我的']];
 function render(fresh=false){let key=s.page,[title,i,tab,desc,...actions]=pages[key],before=$('scroll')?.scrollTop||0,keys=Object.values(groups).flat();$('title').textContent=title;$('phone').className='phone'+(key==='reader'?' reader':'')+(s.dark?' dark':'')+(s.large?' large':'');$('notes').innerHTML=`<div class="index">${String(keys.indexOf(key)+1).padStart(2,'0')} / ${keys.length}　·　交互预览</div><h2>${title}</h2><p>${desc}</p><div class="links">${actions.map(x=>{let [t,a]=x.split('|');return btn(a,t+I('arrow',17))}).join('')}</div><div class="hint">点击手机内的控件体验流程<br>按 Esc 关闭弹层或返回上一页</div>`;
 let theme=document.querySelector('header [data-a=theme]');theme.innerHTML=I(s.dark?'sun':'moon',19);theme.classList.toggle('on',s.dark);document.querySelector('header [data-a=scale]').classList.toggle('on',s.large);document.querySelectorAll('#directory button').forEach(el=>el.classList.toggle('selected',el.dataset.a==='direct:'+key));
-$('app').innerHTML=`<div id="view">${screens[key]()}</div>`+(['reader','dict'].includes(key)?'':`<div class="dock">${tabs.map(([k,t])=>btn('tab:'+k,I(pages[k][1],22)+t,tab===k?'active':'')).join('')}</div>`);if($('scroll'))$('scroll').scrollTop=fresh?0:before;if(fresh&&key==='reader')centerLine();if(fresh&&key==='chat')chatBottom();fit()}
-function centerLine(){let line=$('line'+current());if(line)$('scroll').scrollTop=line.offsetTop-$('scroll').offsetTop-80}
+$('app').innerHTML=`<div id="view">${screens[key]()}</div>`+(['reader','dict'].includes(key)?'':`<div class="dock">${tabs.map(([k,t])=>btn('tab:'+k,I(pages[k][1],22)+t,tab===k?'active':'')).join('')}</div>`);fit();if($('scroll'))$('scroll').scrollTop=fresh?0:before;if(fresh&&key==='reader')centerLine();if(fresh&&key==='chat')chatBottom()}
+// 正文滚动区本身就是每句的定位容器。先按手机宽度排版，再用容器内的坐标计算滚动距离。
+// 剩余高度允许时居中展示当前句；长句超过一屏时从句首开始，保证右侧练习按钮可见。
+function centerLine(){
+ const line=$('line'+current()),area=$('scroll');
+ if(!line)return;
+ const space=Math.max(0,(area.clientHeight-line.offsetHeight)/2);
+ area.scrollTop=line.offsetTop-space
+}
+// 在字号或设备变化后重新定位，避免按原来宽屏的换行位置滚动。
+function resizePreview(){fit();if(s.page==='reader')centerLine()}
 function chatBottom(){if($('scroll'))$('scroll').scrollTop=$('scroll').scrollHeight}
 function sheet(t,html){popup=t;$('popup').innerHTML=`<div class="veil"><div class="sheet" role="dialog" aria-modal="true" aria-label="${t}"><div class="handle"></div><div class="row between"><h2>${t}</h2>${icon('dismiss','close','关闭')}</div>${html}</div></div>`}
-function closePanel(){popup='';$('popup').replaceChildren()}
+// 关闭单句面板也要停止它触发的朗读，避免声音和下一次播放重叠。
+function closePanel(){if(popup.endsWith('单句练习'))stopAudio();popup='';$('popup').replaceChildren()}
 function info(t,d){sheet(t,`<p class="sub">${d}</p>`+gap+primary('dismiss','知道了'))}
 function openPage(key,mode='push'){
  stopAudio();closePanel();document.querySelector('aside').classList.remove('open');$('toast').replaceChildren();
@@ -143,11 +277,11 @@ function newCard(id){stopAudio();s.card=id;s.flip=false;s.spell='';s.checked=fal
 function shiftCard(n){let ids=s.queue||vocab.map((w,i)=>i),pos=ids.indexOf(s.card);newCard(ids[(pos+n+ids.length)%ids.length]);render()}
 function chooseScene(){sheet('选择对话场景',conversations.map((c,i)=>item('chat:'+i,'chat',c[0],c[1],i)).join(''))}
 // 所有点击都从 data-a 读取动作名和参数。导航、弹层和局部状态分开处理，避免每个按钮单独注册监听器。
-function act(action){let [a,p,q]=action.split(':'),n=Number(p),inLookup=popup==='课文查词';closePanel();switch(a){
+function act(action){let [a,p,q]=action.split(':'),n=Number(p),inLookup=popup==='课文查词';if(a!=='hearLine')closePanel();switch(a){
 case 'menu':document.querySelector('aside').classList.toggle('open');return;
 case 'direct':case 'tab':return openPage(p,'direct');case 'go':return openPage(p);case 'back':return openPage(s.stack.pop()||'home','back');case 'dismiss':return;
 case 'reset':return sheet('重置演示？','<p class="sub">本次练习、收藏和显示设置将恢复示例值。</p>'+gap+primary('confirm','恢复初始状态')+secondary('dismiss','取消'));
-case 'confirm':s=initial();return openPage('home','direct');
+case 'confirm':clearPhotos();s=initial();return openPage('home','direct');
 case 'theme':s.dark=!s.dark;break;case 'scale':s.large=!s.large;break;
 case 'studyMenu':return sheet('单词工具',item('go:words','grid','单词中心')+item('go:search','search','查词')+item('go:books','book','词书管理')+item('go:match','grid','词汇配对')+item('go:grammar','pen','语法练习')+item('help','eye','操作说明'));
 case 'help':return info('操作说明','点卡片翻面，点音标听发音。左右滑动只浏览，不会记录成绩。翻面后点下方四个按钮之一来评分。');
@@ -169,11 +303,44 @@ case 'chatMore':return sheet('对话选项',item('scenes','chat','切换场景')
 case 'translate':s.showTranslation=!s.showTranslation;break;case 'auto':s.auto=!s.auto;toast(s.auto?'自动朗读已开启':'自动朗读已关闭');break;
 case 'voice':return sheet('模拟语音输入',`<div class="center col"><p class="sub small">使用示例转写，不会打开麦克风。</p><b class="eng">${conversations[s.conversation][7]}</b>${primary('transcribe','使用这段文字')}</div>`);
 case 'transcribe':s.draft=conversations[s.conversation][7];render();$('draft').focus();return;
-case 'send':{if(!s.draft.trim())return toast('输入英文，或用左侧话筒体验示例转写');let c=conversations[s.conversation],log=s.chat[s.conversation];log.push([s.draft.trim(),c[8],c[7],'这是场景参考句，演示中不进行实时语法分析。']);s.draft='';if(s.auto)sayReply(log.length-1);else render();chatBottom();return}
+case 'photos':return photoMenu();
+case 'album':case 'camera':return pickPhotos(a==='camera');
+case 'samplePhoto':{
+ // 内置插画和本地文件走同一条预览流程，方便在没有相册的桌面上演示。
+ const svg=scene(1).replace('<svg ','<svg xmlns="http://www.w3.org/2000/svg" ');
+ return addPhotos([new Blob([svg],{type:'image/svg+xml'})])
+}
+case 'previewPhoto':{
+ const photos=n===-1?draftPhotos():s.chat[s.conversation][n][4];
+ return sheet('图片预览',`<img class="photoFull" src="${photos[Number(q)]}" alt="图片预览">`)
+}
+case 'removePhoto':URL.revokeObjectURL(draftPhotos().splice(n,1)[0]);render();chatBottom();return;
+case 'send':{
+ const text=s.draft.trim(),photos=draftPhotos(),c=conversations[s.conversation],log=s.chat[s.conversation];
+ if(!text&&!photos.length)return toast('请输入文字或添加图片');
+ // 允许单发图片。示例回复请学习者描述图片，不会分析本地图片内容。
+ if(photos.length)log.push([text,'Can you describe the picture in English?','In this picture, I can see …','用这句话开头，接着说出图片中的事物。',photos]);
+ else log.push([text,c[8],c[7],'这是场景参考句，演示中不进行实时语法分析。']);
+ s.photos[s.conversation]=[];s.draft='';if(s.auto)sayReply(log.length-1);else render();chatBottom();return}
 case 'say':return sayReply(n);case 'copy':{let text=s.chat[s.conversation][n][1];if(!navigator.clipboard)return info('复制回复',text);navigator.clipboard.writeText(text).then(()=>toast('已复制回复'),()=>info('长按选择文字复制',text));return}
 case 'advice':s.tips[n]=!s.tips[n];render();if(s.tips[n])document.querySelectorAll('.message:not(.mine)')[n+1].scrollIntoView({block:'nearest'});return;
 case 'use':s.draft=s.chat[s.conversation][n][2];render();$('draft').focus();$('draft').style.height=$('draft').scrollHeight+'px';return;
 case 'course':s.course=n;return openPage('catalog');case 'firstLesson':return readLesson(s.course*3);case 'read':return readLesson(n);case 'listen':return readLesson(s.lesson,true);case 'resume':return readLesson(s.lesson);
+case 'changeLesson':{
+ // 复用目录的进课逻辑，停止上一课的声音、恢复本课进度，并保留当前盲听状态。
+ const target=s.lesson+n;
+ if(Math.floor(target/3)===Math.floor(s.lesson/3))readLesson(target,s.blind);
+ return
+}
+case 'sentence':return sentencePanel(n);
+case 'sentenceTab':return sentencePanel(n,Number(q));
+case 'imitate':return sentencePanel(n,2,true);
+case 'hearLine':{
+ const target=lines()[n];stopAudio();speak(q==='example'?lineNotes.get(target)[1]:target[0],null,s.speed);return
+}
+case 'lineDict':
+ if(n!==current()){s.dict='';s.checkedDict=false}
+ s.positions[s.lesson]=n;return openPage('dict');
 case 'token':return lookup(vocab.findIndex(w=>w[0]===q.toLowerCase()),q,n);case 'lookup':return lookup(n);
 case 'readingOptions':return sheet('阅读偏好',toggle('comfort','舒适排版',s.comfortable)+toggle('language','显示翻译',s.bilingual)+toggle('blind','盲听',s.blind)+toggle('repeat','单句循环',s.repeat)+item('speed','','朗读倍速',s.speed+'×')+item('go:settings','gear','更多设置'));
 case 'comfort':s.comfortable=!s.comfortable;break;case 'language':s.bilingual=!s.bilingual;break;case 'blind':s.blind=!s.blind;break;case 'repeat':s.repeat=!s.repeat;toast(s.repeat?'单句循环已开启':'已恢复顺序播放');break;
@@ -189,13 +356,19 @@ case 'hist':s.hist=n;break;case 'range':s.period=n;break;case 'period':s.period=
 case 'offline':return info('离线内容','本原型内置 8 个示例单词和 9 篇课文片段。浏览时无需联网，发音取决于本机语音。');case 'import':return info('导入提示','正式课程通过 Web 端导入，随后可在手机课程目录中查看。原型使用本地示例。');
 case 'sample':s.sample=n;break;case 'retry':s.sample=0;{let ref=s;setTimeout(()=>{if(s===ref&&s.page==='states'&&s.sample===0){s.sample=3;render()}},750)}break;
 default:console.warn('未知动作',action);return
-}render();if(['blind','language','comfort'].includes(a))centerLine()}
+}render();if(['blind','language','comfort','scale'].includes(a))centerLine()}
 // 用委托监听处理重新生成的按钮。水平方向滑动超过阈值后，忽略紧跟着的点击，避免同一次操作同时切词和翻面。
 let drag=null,skipUntil=0;document.addEventListener('pointerdown',e=>{drag=e.target.closest('#flash')&&!e.target.closest('input')?[e.clientX,e.clientY]:null});document.addEventListener('pointerup',e=>{if(!drag)return;let dx=e.clientX-drag[0],dy=e.clientY-drag[1];drag=null;if(Math.abs(dx)>54&&Math.abs(dx)>Math.abs(dy)*1.5){skipUntil=performance.now()+240;shiftCard(dx<0?1:-1)}});
 document.addEventListener('click',e=>{if(performance.now()<skipUntil)return;if(e.target.classList.contains('veil'))return closePanel();let node=e.target.closest('[data-a]');if(document.querySelector('aside.open')&&!e.target.closest('aside')){document.querySelector('aside').classList.remove('open');return}if(node)act(node.dataset.a)});
+// 只有在聊天输入框里主动粘贴图片时才读取剪贴板，普通文字仍交给浏览器处理。
+document.addEventListener('paste',e=>{
+ if(e.target.id!=='draft')return;
+ const images=[...e.clipboardData.files].filter(file=>file.type.startsWith('image/'));
+ if(images.length){e.preventDefault();addPhotos(images)}
+});
 document.addEventListener('input',e=>{let el=e.target,id=el.id;if(['query','spell','draft','dict'].includes(id))s[id]=el.value;if(id==='query')$('results').innerHTML=results();if(id==='draft'){el.style.height='auto';el.style.height=el.scrollHeight+'px'}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(popup)return closePanel();if(s.page!=='home')act('back')}if(e.key==='Enter'&&!e.shiftKey&&['spell','draft'].includes(e.target.id)){e.preventDefault();act(e.target.id==='spell'?'checkSpell':'send')}});
-document.addEventListener('change',e=>{if(e.target.id==='seek')act('jump:'+e.target.value);if(e.target.id==='size')fit()});
-$('logo').innerHTML=I('book',25);document.querySelector('header [data-a=reset]').innerHTML=I('reset',18);$('directory').innerHTML=Object.entries(groups).map(([t,keys])=>`<h3>${t}</h3>`+keys.map(k=>btn('direct:'+k,I(pages[k][1],18)+pages[k][0])).join('')).join('');window.addEventListener('resize',fit);window.speechSynthesis?.getVoices();const start=location.hash.slice(1);openPage(Object.hasOwn(pages,start)?start:'home','direct');
+document.addEventListener('change',e=>{if(e.target.id==='seek')act('jump:'+e.target.value);if(e.target.id==='size')resizePreview()});
+$('logo').innerHTML=I('book',25);document.querySelector('header [data-a=reset]').innerHTML=I('reset',18);$('directory').innerHTML=Object.entries(groups).map(([t,keys])=>`<h3>${t}</h3>`+keys.map(k=>btn('direct:'+k,I(pages[k][1],18)+pages[k][0])).join('')).join('');window.addEventListener('resize',resizePreview);window.speechSynthesis?.getVoices();const start=location.hash.slice(1);openPage(Object.hasOwn(pages,start)?start:'home','direct');
 </script>
 </body></html>
