@@ -1,83 +1,117 @@
 import SwiftUI
 
-/// sheet 挂在整个句子列表上，并直接观察两个子模型；单句滚出屏幕不会销毁弹层。
-/// 关闭只清理弹层自己的请求和朗读，不调用课文的 suspend、选句或滚动方法。
+/// 四个标签共用外层面板。只使用点击星标时的目标句，正文的播放进度可以与练习不同。
 @MainActor
-struct LessonSentenceSheets: ViewModifier {
-    @ObservedObject var examples: ExamplesModel
-    @ObservedObject var explanation: LessonExplanationModel
-    let onWillRead: () -> Void
+struct LessonPracticeContent: View {
+    @ObservedObject var model: LessonModel
+    @ObservedObject var panels: LessonReaderPanels
+    let lesson: LessonDetail
+    let index: Int
+    let service: LessonsService
+    let language: LessonReadingLanguage
+    let dictate: () -> Void
 
-    func body(content: Content) -> some View {
-        content
-            .sheet(isPresented: Binding(
-                get: { examples.target != nil },
-                set: { if !$0 { examples.close() } }
-            )) {
-                LessonExamplesSheet(model: examples, onWillRead: onWillRead)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
+    var body: some View {
+        let sentence = lesson.sentences[index]
+        VStack(alignment: .leading, spacing: 0) {
+            LessonQuote(english: sentence.text, translation: sentence.translation, language: language)
+                .accessibilityIdentifier("lesson.practice.sentence")
+            LessonSentenceActionTabs(selectedTab: panels.actions.selectedTab, sentenceIndex: index) {
+                panels.select($0, model: model)
             }
-            .sheet(isPresented: Binding(
-                get: { explanation.target != nil },
-                set: { if !$0 { explanation.close() } }
-            )) {
-                LessonExplanationView(model: explanation)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
+            switch panels.actions.selectedTab {
+            case .examples:
+                LessonExamplesContent(model: model.examples,
+                                      target: .sentence(lessonId: lesson.id, contentVersion: lesson.version,
+                                                        sentenceIndex: index),
+                                      language: language, onWillRead: { model.suspend() })
+            case .dictation:
+                Text("听原句后写出英文，进入听写页后会隐藏原文。")
+                    .font(.footnote).padding(.bottom, 14)
+                Button("开始本句听写", action: dictate)
+                    .buttonStyle(.appPrimary)
+                    .disabled(!model.isActive || !(1...100).contains(lesson.version) || index >= 200)
+                    .accessibilityIdentifier("lesson.dictation.confirm")
+            case .speaking:
+                LessonSpeakingView(model: model.speaking, lesson: lesson, service: service) {
+                    panels.close(model: model)
+                }
+                .onChange(of: model.speaking.target) { target in
+                    // 跟读的“下一句”只切换练习目标，标题和引用也要随它更新。
+                    if let target = target { panels.followSpeaking(target, lesson: lesson) }
+                }
+            case .explanation:
+                LessonExplanationView(model: model.explanation)
             }
+        }
     }
 }
 
-/// 课文例句只在用户点 Tab 后出现；出现即请求，成功时只展示英文、译文和逐条朗读。
-/// 单词详情仍使用原来的 ExamplesEntryView，这里不改变其他页面的获取流程。
+/// 练习与查词共用同一种引用排版。仅译文时缺失内容给出提示，不偷偷回显英文。
+struct LessonQuote: View {
+    let english: String
+    let translation: String
+    let language: LessonReadingLanguage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if language != .translation { Text(verbatim: english).textSelection(.enabled) }
+            if language != .english, !translation.isEmpty || language == .translation {
+                Text(verbatim: translation.isEmpty ? "暂无译文" : translation)
+                    .font(.footnote).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14).background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: 15))
+    }
+}
+
+/// 直接观察例句模型，能力检查完成后再打开目标。重绘不会重复调用 open 清掉在途请求。
 @MainActor
-struct LessonExamplesSheet: View {
+struct LessonExamplesContent: View {
     @ObservedObject var model: ExamplesModel
+    let target: ExamplesTarget
+    let language: LessonReadingLanguage
     let onWillRead: () -> Void
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
-                    if model.isGenerating || (model.response == nil && model.generationError == nil) {
-                        ProgressView("正在加载例句…")
-                            .accessibilityIdentifier("lesson.examples.loading")
-                    } else if let message = failureMessage {
-                        Text(verbatim: message)
-                            .accessibilityIdentifier("examples.error")
-                        Button("重试") { Task { await model.generate() } }
-                            .buttonStyle(.appSecondary)
-                            .accessibilityIdentifier("lesson.examples.retry")
-                    } else if let response = model.response {
-                        // 数组索引区分内容恰好相同的两条例句，保留服务端给定的顺序。
-                        ForEach(Array(response.examples.enumerated()), id: \.offset) { index, example in
-                            LessonExampleRow(model: model, reading: model.reading,
-                                             example: example, index: index, onWillRead: onWillRead)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Tokens.Spacing.lg)
-            }
-            .navigationTitle("例句")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭") { model.close() }
-                        .accessibilityIdentifier("lesson.examples.close")
+        VStack(alignment: .leading, spacing: 8) {
+            if let message = target.validationMessage {
+                Text(message).foregroundStyle(Tokens.Colors.error)
+            } else if !model.canOpen {
+                ExamplesCapabilityView(model: model)
+            } else {
+                results.task(id: target) {
+                    // 切标签会移除这棵子树，同时关闭模型，旧任务不能重新打开上一句。
+                    guard !Task.isCancelled else { return }
+                    if model.target != target { model.open(target) }
+                    // open 会清理旧的朗读能力，必须等它完成再查询，避免刚查到的能力被重置。
+                    async let capability: Void = model.reading.refreshCapability()
+                    await model.generateIfNeeded(for: target)
+                    await capability
                 }
             }
-            .background(Tokens.Colors.background)
         }
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
-        // task 随 sheet 消失自动取消；模型继续负责取消真正的网络请求和拦截迟到响应。
-        .task(id: model.target) {
-            if let target = model.target { await model.generateIfNeeded(for: target) }
-        }
-        .task { await model.reading.refreshCapability() }
         .accessibilityIdentifier("lesson.examples.panel")
+    }
+
+    @ViewBuilder private var results: some View {
+        if model.target != target || model.isGenerating || (model.response == nil && model.generationError == nil) {
+            ProgressView("正在加载例句…")
+                .accessibilityIdentifier("lesson.examples.loading")
+        } else if let message = failureMessage {
+            Text(verbatim: message)
+                .accessibilityIdentifier("examples.error")
+            Button("重试") { Task { await model.generate() } }
+                .buttonStyle(.appSecondary)
+                .accessibilityIdentifier("lesson.examples.retry")
+        } else if let response = model.response {
+            // 数组索引区分内容恰好相同的两条例句，保留服务端给定的顺序。
+            ForEach(Array(response.examples.enumerated()), id: \.offset) { index, example in
+                LessonExampleRow(model: model, reading: model.reading,
+                                 example: example, index: index, language: language, onWillRead: onWillRead)
+            }
+        }
     }
 
     private var failureMessage: String? {
@@ -98,17 +132,13 @@ private struct LessonExampleRow: View {
     @ObservedObject var reading: TTSReadingModel
     let example: AIExample
     let index: Int
+    let language: LessonReadingLanguage
     let onWillRead: () -> Void
 
     private var isReading: Bool { reading.isReading && reading.currentSentenceIndex == index }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            // 使用纯文本避免将服务返回的内容解释成 Markdown 链接。
-            Text(verbatim: example.text).textSelection(.enabled)
-            Text(verbatim: example.translation)
-                .foregroundStyle(Tokens.Colors.textSecondary)
-                .textSelection(.enabled)
             Button {
                 if isReading { reading.stop() }
                 else {
@@ -116,7 +146,7 @@ private struct LessonExampleRow: View {
                     model.readExample(at: index)
                 }
             } label: {
-                Label(isReading ? "停止朗读" : "朗读例句 \(index + 1)",
+                Label(isReading ? "停止朗读" : "朗读例句",
                       systemImage: isReading ? "stop.fill" : "speaker.wave.2")
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
             }
@@ -125,6 +155,7 @@ private struct LessonExampleRow: View {
             // 不在每条例句下重复服务状态说明；不可用原因保留为辅助功能提示。
             // 播放失败时原按钮仍可再次朗读，能力检查失败则在重新打开 sheet 时重新查询。
             .accessibilityHint(reading.notice ?? "")
+            LessonQuote(english: example.text, translation: example.translation, language: language)
         }
     }
 }
