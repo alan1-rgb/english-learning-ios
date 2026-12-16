@@ -13,7 +13,8 @@ struct LessonLookupDismissShape: Shape {
     let selectionRect: CGRect
     func path(in rect: CGRect) -> Path {
         var path = Path(rect)
-        path.addRect(selectionRect.insetBy(dx: -22, dy: -22))
+        // 只有实际选区需要给手柄留孔。其他面板必须拦截整个页面，包括左上角返回按钮。
+        if !selectionRect.isEmpty { path.addRect(selectionRect.insetBy(dx: -22, dy: -22)) }
         return path
     }
 }

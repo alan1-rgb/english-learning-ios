@@ -13,7 +13,7 @@ final class LessonLookupTests: XCTestCase {
         XCTAssertEqual(LessonLookupWord.words(in: "café cafe\u{301}").map(\.text), ["café", "cafe\u{301}"])
     }
 
-    func testTapPlaysAndLongPressSelectsWithoutPlaying() throws {
+    func testWordAndSentenceTapsAreExclusiveAndLongPressStillSelects() throws {
         var selected: [LessonLookupWord] = []
         var plays = 0
         let text = makeText(language: .bilingual, select: { plays += 1 }, lookup: { selected.append($0) })
@@ -24,12 +24,33 @@ final class LessonLookupTests: XCTestCase {
                                 as? UILongPressGestureRecognizer)
         XCTAssertEqual(hold.minimumPressDuration, 0.2)
         XCTAssertEqual(hold.allowableMovement, 10)
-        coordinator.selectSentence()
-        XCTAssertEqual(plays, 1)
-        XCTAssertTrue(selected.isEmpty, "点词与点句共享播放入口，不触发查词")
+        // 用真实排版后的字形中心驱动生产短按入口，验证标点和译文不会被当成相邻单词。
+        view.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+        view.attributedText = text.attributedText
+        view.layoutIfNeeded()
+        func tap(_ offset: Int) {
+            let glyph = view.layoutManager.glyphIndexForCharacter(at: offset)
+            let rect = view.layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1),
+                                                       in: view.textContainer)
+            coordinator.handleTap(at: CGPoint(x: rect.midX, y: rect.midY), in: view)
+        }
+        tap(1)
+        XCTAssertEqual(selected.map(\.text), ["Hello"])
+        XCTAssertEqual(plays, 0)
+        tap(5)
+        tap(15)
+        coordinator.handleTap(at: CGPoint(x: 280, y: 10), in: view)
+        XCTAssertEqual(plays, 3)
+        var closed = false
+        coordinator.parent.lookupIsPresented = true
+        coordinator.parent.closeLookup = { closed = true }
+        tap(8)
+        XCTAssertTrue(closed)
+        XCTAssertEqual(selected.count, 1)
+        coordinator.parent.lookupIsPresented = false
         XCTAssertTrue(coordinator.beginSelection(at: 8, in: view))
-        XCTAssertEqual(selected.map(\.text), ["world"])
-        XCTAssertEqual(plays, 1, "长按只选择英文，不调用播放入口")
+        XCTAssertEqual(selected.map(\.text), ["Hello", "world"])
+        XCTAssertEqual(plays, 3, "长按只选择英文，不调用播放入口")
         XCTAssertFalse(coordinator.beginSelection(at: 5, in: view), "标点不能触发查词")
         XCTAssertFalse(coordinator.beginSelection(at: 15, in: view), "中文译文不能触发查词")
     }
@@ -58,31 +79,24 @@ final class LessonLookupTests: XCTestCase {
         XCTAssertFalse(text.makeCoordinator().beginSelection(at: 0, in: LessonSelectionTextView()))
     }
 
-    func testCompactLineHeightAndBilingualParagraphBreak() throws {
-        // 真正检查 TextKit 收到的段落样式：双语换行、单语无额外空行，两种文字都采用 1.35 倍行高。
-        // 换行在英文末尾追加，不能改变查词使用的英文 UTF-16 下标。
+    func testReadingLineHeightAndBilingualParagraphBreak() throws {
+        // 检查 TextKit 实际使用的两套段落属性，双语间距只能出现一次。
         for language in LessonReadingLanguage.allCases {
             let content = makeText(language: language).attributedText
-            var styledLength = 0
-            content.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: content.length)) { value, range, _ in
-                let paragraph = value as? NSParagraphStyle
-                XCTAssertEqual(paragraph?.minimumLineHeight, 21.6)
-                XCTAssertEqual(paragraph?.maximumLineHeight, 0, "不限制字体所需的最大高度，避免中文或大字号裁切")
-                styledLength += paragraph == nil ? 0 : range.length
+            if language != .translation {
+                let style = try XCTUnwrap(content.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                XCTAssertEqual(style.minimumLineHeight, 26.88, accuracy: 0.01)
+                XCTAssertEqual(style.paragraphSpacing, language == .bilingual ? 4 : 0)
+                XCTAssertEqual(style.maximumLineHeight, 0)
             }
-            XCTAssertEqual(styledLength, content.length, "英文、小字译文和分隔换行都应使用同一段落样式")
+            if language != .english {
+                let style = try XCTUnwrap(content.attribute(.paragraphStyle, at: content.length - 1,
+                                                            effectiveRange: nil) as? NSParagraphStyle)
+                XCTAssertEqual(style.minimumLineHeight, 20.88, accuracy: 0.01)
+                XCTAssertEqual(style.maximumLineHeight, 0)
+            }
             XCTAssertEqual(content.string.contains("\n"), language == .bilingual)
         }
-
-        // 缺译文的提示也需要同一行高，而不是因为没有英文就退回 UIKit 默认的紧密行距。
-        let sentence = LessonSentence(text: "Secret answer.", translation: "", startMs: nil, endMs: nil)
-        let content = LessonInteractiveText(
-            presentation: LessonSentencePresentation(sentence: sentence, language: .translation),
-            index: 0, englishSize: 16, translationSize: 14, selectSentence: {}, lookup: { _ in }
-        ).attributedText
-        let paragraph = try XCTUnwrap(content.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
-        XCTAssertEqual(paragraph.minimumLineHeight, 21.6)
-        XCTAssertEqual(content.string, "1. 暂无译文")
     }
 
     func testBilingualTextMeasuresTwoCompactLinesAndSingleLanguageOneLine() {
@@ -94,8 +108,8 @@ final class LessonLookupTests: XCTestCase {
             view.attributedText = makeText(language: language).attributedText
             view.layoutIfNeeded()
             let size = view.sizeThatFits(CGSize(width: 320, height: 1000))
-            XCTAssertEqual(size.height, language == .bilingual ? 43.2 : 21.6, accuracy: 1,
-                           "双语换行但不增加段落空白，单语不保留译文的占位")
+            XCTAssertEqual(size.height, language == .bilingual ? 51.76 : (language == .english ? 26.88 : 20.88), accuracy: 1,
+                           "双语段间留 4pt，单语不保留译文的占位")
             XCTAssertEqual(view.textContainerInset, .zero, "行外留白不能变成文本内部偏移，否则手柄和命中位置需要额外换算")
             XCTAssertFalse(view.isScrollEnabled)
         }
@@ -103,12 +117,12 @@ final class LessonLookupTests: XCTestCase {
 
     func testScaledLineHeightAndLargerFontAreNotClipped() throws {
         // 模拟外层 ScaledMetric 传入放大后的字号和行高，保证 TextKit 也收到相同目标值。
-        // 再把字体放得比目标行高更高，确认最小行高不是强制裁切文字的固定高度。
+        // 检查字号放大时，行高也按比例增加，不限制最大高度。
         for englishSize in [CGFloat(32), CGFloat(64)] {
-            let text = makeText(language: .english, englishSize: englishSize, lineHeight: 48)
+            let text = makeText(language: .english, englishSize: englishSize)
             let paragraph = try XCTUnwrap(text.attributedText.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
                                          as? NSParagraphStyle)
-            XCTAssertEqual(paragraph.minimumLineHeight, 48)
+            XCTAssertEqual(paragraph.minimumLineHeight, englishSize * 1.5)
             XCTAssertEqual(paragraph.maximumLineHeight, 0)
             let view = LessonSelectionTextView()
             view.frame = CGRect(x: 0, y: 0, width: 1000, height: 300)
@@ -218,8 +232,8 @@ final class LessonLookupTests: XCTestCase {
         let secondGlyph = manager.glyphIndexForCharacter(at: 7)
         let firstLine = manager.lineFragmentRect(forGlyphAt: firstGlyph, effectiveRange: nil)
         let secondLine = manager.lineFragmentRect(forGlyphAt: secondGlyph, effectiveRange: nil)
-        XCTAssertEqual(firstLine.height, 21.6, accuracy: 1)
-        XCTAssertEqual(secondLine.minY - firstLine.minY, 21.6, accuracy: 1,
+        XCTAssertEqual(firstLine.height, 26.88, accuracy: 1)
+        XCTAssertEqual(secondLine.minY - firstLine.minY, 26.88, accuracy: 1,
                        "最小行高应真正拉开相邻英文行，而不只是增高外层视图")
 
         // 用第二行的真实字形中心进行命中，再调用生产长按的选词入口；应选中 world 而不是上一行。
@@ -237,7 +251,7 @@ final class LessonLookupTests: XCTestCase {
         manager.enumerateEnclosingRects(forGlyphRange: selectedGlyphs, withinSelectedGlyphRange: selectedGlyphs,
                                         in: view.textContainer) { rect, _ in expectedRects.append(rect) }
         XCTAssertFalse(expectedRects.isEmpty)
-        // 21.6pt 是小数行高；CALayer 的 frame 由 position 和 bounds 换算，浮点加减不能用 == 比较。
+        // 26.88pt 是小数行高；CALayer 的 frame 由 position 和 bounds 换算，浮点加减不能用 == 比较。
         // 容差仅 0.001pt，远小于一个屏幕像素：实际错行或可见的偏移仍会失败，并输出矩形便于定位。
         let actualRects = (view.layer.sublayers ?? []).filter { $0.backgroundColor != nil }.map(\.frame)
         for rect in expectedRects {
@@ -277,12 +291,12 @@ final class LessonLookupTests: XCTestCase {
     }
 
     // 默认使用生产字号；允许传入放大的字号和行高，复用同一夹具检查辅助大字体。
-    private func makeText(language: LessonReadingLanguage, englishSize: CGFloat = 16, lineHeight: CGFloat = 21.6,
+    private func makeText(language: LessonReadingLanguage, englishSize: CGFloat = 17.92,
                           select: @escaping () -> Void = {},
                           lookup: @escaping (LessonLookupWord) -> Void = { _ in }) -> LessonInteractiveText {
         let sentence = LessonSentence(text: "Hello, world!", translation: "你好，世界！", startMs: nil, endMs: nil)
         return LessonInteractiveText(presentation: LessonSentencePresentation(sentence: sentence, language: language),
-                                     index: 0, englishSize: englishSize, translationSize: 14, lineHeight: lineHeight,
+                                     index: 0, englishSize: englishSize, translationSize: 14.4,
                                      selectSentence: select, lookup: lookup)
     }
 }

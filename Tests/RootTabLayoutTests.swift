@@ -90,6 +90,17 @@ final class RootTabLayoutTests: XCTestCase {
                        controller.view.safeAreaLayoutGuide.layoutFrame.maxY, accuracy: 1,
                        "阅读页播放器应到达安全区下沿，不能保留主菜单的空白")
 
+        // 听写也请求隐藏底栏。返回正文后，要等听写探针消失并确认播放器仍贴着安全区。
+        route.showsDictation = true
+        try await waitUntil(window) {
+            self.find("layout.dictation", in: window) != nil && self.find("layout.bar", in: window) == nil
+        }
+        route.showsDictation = false
+        try await waitUntil(window) {
+            self.find("layout.dictation", in: window) == nil && self.find("layout.bar", in: window) == nil &&
+                abs(((try? self.frame("layout.footer", in: window).maxY) ?? 0)
+                    - controller.view.safeAreaLayoutGuide.layoutFrame.maxY) < 1
+        }
         route.showsReader = false
         try await waitUntil(window) { self.find("layout.bar", in: window) != nil }
         XCTAssertNotNil(find("layout.bar", in: window), "返回目录后必须恢复主菜单")
@@ -212,6 +223,7 @@ private struct LayoutFixture: View {
 @MainActor
 private final class ReaderLayoutRoute: ObservableObject {
     @Published var showsReader = false
+    @Published var showsDictation = false
 }
 
 private struct ReaderLayoutFixture: View {
@@ -228,6 +240,9 @@ private struct ReaderLayoutFixture: View {
                                 LayoutProbe(identifier: "layout.footer").frame(height: 80)
                             }
                             .modifier(LessonHidesRootTabBar())
+                            .navigationDestination(isPresented: $route.showsDictation) {
+                                LayoutProbe(identifier: "layout.dictation").modifier(LessonHidesRootTabBar())
+                            }
                         }
                 }
                 .tabItem { Label("课文", systemImage: "book") }

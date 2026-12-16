@@ -51,6 +51,9 @@ struct LessonsService {
     /// 课文查词直接复用词典服务，保留鉴权、词形还原以及切换账号后的请求隔离。
     var dictionaryService: DictionaryService { DictionaryService(client: client) }
 
+    // 从阅读偏好进入设置时复用同一个客户端，确保请求仍属于打开课文时的账号。
+    var settingsService: SettingsService { SettingsService(client: client) }
+
     /// 关联语法详情沿用课文绑定的登录会话，旧课文页不能借用新账号的 token。
     var grammarService: GrammarService { GrammarService(client: client) }
 

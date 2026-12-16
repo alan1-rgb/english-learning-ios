@@ -1,24 +1,26 @@
 import SwiftUI
 import UIKit
 
-/// 点词和点句使用同一播放入口；只有按住 200ms 才选择英文并显示释义卡。
+/// 短按英文词查义，短按标点、译文或行尾空白选句。长按仍可通过手柄扩大选区。
 struct LessonSentenceText: View {
     let presentation: LessonSentencePresentation
     let index: Int
+    let comfortable: Bool
+    let largeText: Bool
     var selectedWord: LessonLookupWord? = nil
+    var lookupIsPresented = false
     let selectSentence: () -> Void
     let lookup: (LessonLookupWord) -> Void
-    @ScaledMetric(relativeTo: .body) private var englishSize = Tokens.Typography.bodyTextMedium.size
-    @ScaledMetric(relativeTo: .footnote) private var translationSize = Tokens.Typography.bodyTextSmall.size
-    // 目标行高取正文字号的 1.35 倍（默认 21.6pt），表示整行高度而非额外插入的空白。
-    // 与字号一起随 Dynamic Type 缩放，长英文、译文自然换行时仍保持紧凑且不会裁字。
-    @ScaledMetric(relativeTo: .body) private var lineHeight = Tokens.Typography.bodyTextMedium.size * 1.35
+    let closeLookup: () -> Void
+    @ScaledMetric(relativeTo: .body) private var baseSize: CGFloat = 16
 
     var body: some View {
-        LessonInteractiveText(presentation: presentation, index: index, englishSize: englishSize,
-                              translationSize: translationSize, lineHeight: lineHeight, selectedWord: selectedWord,
-                              selectSentence: selectSentence, lookup: lookup)
-            .frame(minHeight: lineHeight, alignment: .leading)
+        // 大字号与舒适排版可以叠加。先计算句块的字号，再分别按原型比例缩放两种文字。
+        let size = baseSize * (largeText ? 20.0 / 16 : 1) * (comfortable ? 1.12 : 1)
+        LessonInteractiveText(presentation: presentation, index: index,
+                              englishSize: size * 1.12, translationSize: size * 0.9,
+                              selectedWord: selectedWord, lookupIsPresented: lookupIsPresented,
+                              selectSentence: selectSentence, lookup: lookup, closeLookup: closeLookup)
     }
 }
 
@@ -28,11 +30,12 @@ struct LessonInteractiveText: UIViewRepresentable {
     let index: Int
     let englishSize: CGFloat
     let translationSize: CGFloat
-    // 将外层缩放后的目标行高交给 TextKit，才能同时影响自然换行、测高和选区几何位置。
-    var lineHeight: CGFloat = Tokens.Typography.bodyTextMedium.size * 1.35
     var selectedWord: LessonLookupWord? = nil
+    var lookupIsPresented = false
     let selectSentence: () -> Void
     let lookup: (LessonLookupWord) -> Void
+
+    var closeLookup: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -67,30 +70,26 @@ struct LessonInteractiveText: UIViewRepresentable {
     var attributedText: NSAttributedString {
         let result = NSMutableAttributedString(string: "")
         let english = presentation.english ?? ""
+        // 段落只指定最小高度，让大字和中文回退字体可以继续撑高。换行跟在英文后，
+        // 因此 UTF-16 字符位置和查词用的原始英文保持一致。
+        let translation = presentation.translation ?? presentation.placeholder
         if !english.isEmpty {
-            result.append(NSAttributedString(string: english, attributes: [
-                .font: UIFont.systemFont(ofSize: englishSize),
-                .foregroundColor: UIColor(Tokens.Colors.textPrimary),
-                .kern: Tokens.Typography.bodyTextMedium.letterSpacing
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = englishSize * 1.5
+            style.paragraphSpacing = translation == nil ? 0 : 4
+            result.append(NSAttributedString(string: english + (translation == nil ? "" : "\n"), attributes: [
+                .font: UIFont.systemFont(ofSize: englishSize), .paragraphStyle: style,
+                .foregroundColor: UIColor(Tokens.Colors.textPrimary)
             ]))
         }
-        if let translation = presentation.translation ?? presentation.placeholder {
-            // 换行只追加在完整英文之后，英文起点与 UTF-16 下标不变，长按查词仍命中原词。
-            let separator = english.isEmpty ? "" : "\n"
+        if let translation = translation {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = translationSize * 1.45
             let text = presentation.placeholder == nil ? translation : "\(index + 1). \(translation)"
-            result.append(NSAttributedString(string: separator + text, attributes: [
-                .font: UIFont.systemFont(ofSize: translationSize),
-                .foregroundColor: UIColor(Tokens.Colors.textTertiary),
-                .kern: Tokens.Typography.bodyTextSmall.letterSpacing
+            result.append(NSAttributedString(string: text, attributes: [
+                .font: UIFont.systemFont(ofSize: translationSize), .paragraphStyle: style,
+                .foregroundColor: UIColor(Tokens.Colors.textPrimary).withAlphaComponent(0.75)
             ]))
-        }
-        // 英文和译文各起一行，共用紧凑的最小行高，不额外叠加段前或段后间距。
-        // 只设最小值、不设最大值：中文回退字体、重音符号及辅助大字号可按实际需要撑高。
-        // 首句也走同一逻辑，不把 Lesson 2 / 第2课之类的内容另行放大成标题。
-        if result.length > 0 {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.minimumLineHeight = lineHeight
-            result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
         }
         return result
     }
@@ -111,7 +110,7 @@ struct LessonInteractiveText: UIViewRepresentable {
             hold.allowableMovement = 10
             hold.delegate = self
             view.addGestureRecognizer(hold)
-            let tap = UITapGestureRecognizer(target: self, action: #selector(selectSentence))
+            let tap = UITapGestureRecognizer(target: self, action: #selector(didTap(_:)))
             tap.delegate = self
             tap.require(toFail: hold)
             view.addGestureRecognizer(tap)
@@ -121,7 +120,30 @@ struct LessonInteractiveText: UIViewRepresentable {
                                                                            selector: #selector(accessibleLookup))]
         }
 
-        @objc func selectSentence() { parent.selectSentence() }
+        @objc private func didTap(_ gesture: UITapGestureRecognizer) {
+            guard let view = textView else { return }
+            handleTap(at: gesture.location(in: view), in: view)
+        }
+
+        func handleTap(at point: CGPoint, in view: LessonSelectionTextView) {
+            // 遮罩为拖动手柄留出了空洞。这里的第二次短按只关卡，不能穿透到正文开播。
+            if parent.lookupIsPresented { parent.closeLookup(); return }
+            if let offset = view.character(at: point, exact: true), let english = parent.presentation.english {
+                // 原型短按按连续英文字母切分；长按仍用包含缩写、连字符的完整词规则。
+                let source = english as NSString
+                let letters = NSCharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                if offset < source.length, letters.characterIsMember(source.character(at: offset)) {
+                    var start = offset
+                    var end = offset + 1
+                    while start > 0, letters.characterIsMember(source.character(at: start - 1)) { start -= 1 }
+                    while end < source.length, letters.characterIsMember(source.character(at: end)) { end += 1 }
+                    let range = NSRange(location: start, length: end - start)
+                    parent.lookup(LessonLookupWord(range: range, text: source.substring(with: range)))
+                    return
+                }
+            }
+            parent.selectSentence()
+        }
 
         @objc func accessibleLookup() -> Bool {
             guard let view = textView, let word = LessonLookupWord.words(in: parent.presentation.english ?? "").first else { return false }
@@ -129,7 +151,7 @@ struct LessonInteractiveText: UIViewRepresentable {
         }
 
         @objc func longPress(_ gesture: UILongPressGestureRecognizer) {
-            guard gesture.state == .began, let view = textView,
+            guard !parent.lookupIsPresented, gesture.state == .began, let view = textView,
                   let character = view.character(at: gesture.location(in: view), exact: true) else { return }
             _ = beginSelection(at: character, in: view)
         }

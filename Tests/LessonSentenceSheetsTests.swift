@@ -4,15 +4,15 @@ import UIKit
 import XCTest
 @testable import EnglishLearning
 
-/// S7：挂载生产 modifier，验证系统 sheet 与例句请求之间的真实连接。
+/// 挂载阅读页实际使用的面板及内容，观察请求、取消和切句是否保持同步。
 /// 网络使用进程内 URLProtocol；不访问真实 AI、账号或扬声器。本文件需要 iOS XCTest 宿主运行。
 @MainActor
 final class LessonSentenceSheetsTests: XCTestCase {
-    func testExamplesSheetAutomaticallyLoadsCachedResultWithOnlyLargeDetent() async throws {
+    func testExamplesSheetAutomaticallyLoadsCachedResultInReaderPanel() async throws {
         try await assertAutomaticExamples(cached: true)
     }
 
-    func testExamplesSheetAutomaticallyLoadsFreshResultWithOnlyLargeDetent() async throws {
+    func testExamplesSheetAutomaticallyLoadsFreshResultInReaderPanel() async throws {
         try await assertAutomaticExamples(cached: false)
     }
 
@@ -25,14 +25,13 @@ final class LessonSentenceSheetsTests: XCTestCase {
         let explanation = unusedExplanation()
         await examples.refreshCapability()
         let target = sentenceTarget()
-        let (window, controller) = try host(examples, explanation, harness: harness)
+        let (window, _) = try host(examples, explanation, harness: harness)
         examples.open(target)
 
         try await waitUntil("自动请求失败后显示错误", in: window) {
-            examples.generationError != nil && !examples.isGenerating && self.presentedSheet(controller) != nil
+            examples.generationError != nil && !examples.isGenerating && self.presentedPanel(window) != nil
         }
-        let presented = try XCTUnwrap(presentedSheet(controller))
-        try assertLargeDismissibleSheet(presented)
+        let presented = try XCTUnwrap(presentedPanel(window))
         XCTAssertEqual(examples.target, target, "失败后必须保留当前句，用户才能原地重试")
         XCTAssertNil(examples.response)
         XCTAssertTrue(examples.canGenerate)
@@ -42,7 +41,7 @@ final class LessonSentenceSheetsTests: XCTestCase {
         await examples.generateIfNeeded(for: target)
         await examples.generateIfNeeded(for: target)
         XCTAssertEqual(exampleRequests(harness).count, 1, "已有失败时自动入口不能再次 POST")
-        XCTAssertTrue(presentedSheet(controller) === presented, "错误状态更新不应关闭再重开 sheet")
+        XCTAssertTrue(presentedPanel(window) === presented, "错误状态更新不应关闭再重开 sheet")
 
         // 这是重试按钮调用的生产方法；自动任务与用户明确重试必须具有不同的行为。
         await examples.generate()
@@ -53,14 +52,14 @@ final class LessonSentenceSheetsTests: XCTestCase {
         XCTAssertEqual(requests.count, 2)
         for request in requests { try assertSentenceSource(request, version: 4, index: 0) }
         examples.close()
-        try await waitUntil("失败重试测试的 sheet 已关闭", in: window) {
-            controller.presentedViewController == nil
+        try await waitUntil("失败重试测试的 面板 已关闭", in: window) {
+            self.presentedPanel(window) == nil
         }
     }
 
     func testDismissingPendingExamplesCancelsRequestAndReopeningAutomaticallyFetchesAgain() async throws {
         let started = expectation(description: "sheet 自动发起的例句请求已经开始")
-        let stopped = expectation(description: "关闭 sheet 后挂起的网络请求被取消")
+        let stopped = expectation(description: "关闭 面板 后挂起的网络请求被取消")
         let script = SentenceSheetsHTTP([
             MockHTTPResponse(keepsConnectionOpen: true, onStop: { stopped.fulfill() }),
             sentenceSheetsExamples(cached: false)
@@ -73,23 +72,23 @@ final class LessonSentenceSheetsTests: XCTestCase {
         let examples = makeExamples(harness)
         await examples.refreshCapability()
         let target = sentenceTarget()
-        let (window, controller) = try host(examples, unusedExplanation(), harness: harness)
+        let (window, fixture) = try host(examples, unusedExplanation(), harness: harness)
         examples.open(target)
         // 先等待 UIKit 完成呈现，再等待网络事件；模拟器首次挂载和动画耗时不应算进请求的 3 秒预算。
-        // 请求仍必须由生产 sheet 的 task 自动发起，测试不会手动调用 generate 绕过界面接线。
-        try await waitUntil("挂起请求对应的例句 sheet 已呈现", in: window) {
-            self.presentedSheet(controller) != nil
+        // 请求仍必须由生产 面板 的 task 自动发起，测试不会手动调用 generate 绕过界面接线。
+        try await waitUntil("挂起请求对应的例句 面板 已呈现", in: window) {
+            self.presentedPanel(window) != nil
         }
         await fulfillment(of: [started], timeout: 3)
         XCTAssertTrue(examples.isGenerating)
         await examples.generateIfNeeded(for: target)
         XCTAssertEqual(exampleRequests(harness).count, 1, "正在请求时重复 task 不能创建第二条连接")
 
-        // 不直接调用 model.close：让生产 sheet 的 Binding 收到系统关闭回调，才能检测漏接 close() 的回归。
-        try await dismissThroughPresentationDelegate(controller)
+        // 使用和关闭按钮相同的回调，确保挂起的连接收到取消事件。
+        fixture.close()
         await fulfillment(of: [stopped], timeout: 3)
-        try await waitUntil("系统关闭已清空例句目标", in: window) {
-            examples.target == nil && controller.presentedViewController == nil
+        try await waitUntil("面板关闭已清空例句目标", in: window) {
+            examples.target == nil && self.presentedPanel(window) == nil
         }
         XCTAssertFalse(examples.isGenerating)
         XCTAssertNil(examples.response)
@@ -98,15 +97,15 @@ final class LessonSentenceSheetsTests: XCTestCase {
         // 再次打开同一句也必须自动请求；上次关闭不能留下阻止新任务的 busy、错误或结果状态。
         examples.open(target)
         try await waitUntil("重新打开后自动取得例句", in: window) {
-            examples.response?.status == "ready" && self.presentedSheet(controller) != nil
+            examples.response?.status == "ready" && self.presentedPanel(window) != nil
         }
         XCTAssertEqual(examples.target, target)
         let requests = exampleRequests(harness)
         XCTAssertEqual(requests.count, 2)
         for request in requests { try assertSentenceSource(request, version: 4, index: 0) }
         examples.close()
-        try await waitUntil("重新打开的 sheet 已关闭", in: window) {
-            controller.presentedViewController == nil
+        try await waitUntil("重新打开的 面板 已关闭", in: window) {
+            self.presentedPanel(window) == nil
         }
     }
 
@@ -126,16 +125,16 @@ final class LessonSentenceSheetsTests: XCTestCase {
         await examples.refreshCapability()
         let oldTarget = sentenceTarget()
         let newTarget = sentenceTarget(version: 5, index: 1)
-        let (window, controller) = try host(examples, unusedExplanation(), harness: harness)
+        let (window, _) = try host(examples, unusedExplanation(), harness: harness)
         examples.open(oldTarget)
         // 把“视图已经呈现”和“自动请求已经开始”分成两个可观察条件，避免冷启动挤占网络等待时间。
         // 仍检查原请求开始、被取消和新句请求的完整链路，不跳过任何请求生命周期断言。
-        try await waitUntil("切句前 sheet 已呈现", in: window) {
-            self.presentedSheet(controller) != nil
+        try await waitUntil("切句前 面板 已呈现", in: window) {
+            self.presentedPanel(window) != nil
         }
         await fulfillment(of: [started], timeout: 3)
 
-        // 不先关闭 UIKit sheet，直接改变生产模型目标，覆盖 .task(id: target) 的重新执行。
+        // 不先关闭 面板，直接改变生产模型目标，覆盖 .task(id: target) 的重新执行。
         examples.open(newTarget)
         try await waitUntil("新版第二句已经自动取得结果", in: window) {
             examples.target == newTarget && examples.response?.status == "ready" && !examples.isGenerating
@@ -152,8 +151,8 @@ final class LessonSentenceSheetsTests: XCTestCase {
         try assertSentenceSource(try XCTUnwrap(requests.first), version: 4, index: 0)
         try assertSentenceSource(try XCTUnwrap(requests.last), version: 5, index: 1)
         examples.close()
-        try await waitUntil("切句测试的 sheet 已关闭", in: window) {
-            controller.presentedViewController == nil
+        try await waitUntil("切句测试的 面板 已关闭", in: window) {
+            self.presentedPanel(window) == nil
         }
     }
 
@@ -185,7 +184,7 @@ final class LessonSentenceSheetsTests: XCTestCase {
         XCTAssertEqual(exampleRequests(harness).count, 1, "关闭后迟到的 task 不能恢复请求")
     }
 
-    func testExplanationUsesLargeDismissibleSheetAndSystemCloseCancelsPendingStream() async throws {
+    func testExplanationPanelCloseCancelsPendingStream() async throws {
         let script = SentenceSheetsHTTP([])
         let harness = try NetworkTestHarness(handler: script.handle)
         let examples = makeExamples(harness)
@@ -197,18 +196,17 @@ final class LessonSentenceSheetsTests: XCTestCase {
             return targets.count == 1 ? first.connection : second.connection
         }
         let target = explanationTarget()
-        let (window, controller) = try host(examples, explanation, harness: harness)
+        let (window, fixture) = try host(examples, explanation, harness: harness)
         explanation.open(target)
-        try await waitUntil("详解 sheet 已呈现", in: window) {
-            self.presentedSheet(controller) != nil
+        try await waitUntil("详解 面板 已呈现", in: window) {
+            self.presentedPanel(window) != nil
         }
-        try assertLargeDismissibleSheet(try XCTUnwrap(presentedSheet(controller)))
         XCTAssertTrue(explanation.isGenerating)
         XCTAssertEqual(targets, [target], "结果视图出现时不能重复启动 open 已发起的 SSE")
 
-        try await dismissThroughPresentationDelegate(controller)
-        try await waitUntil("系统关闭已取消详解流", in: window) {
-            explanation.target == nil && first.cancelled && controller.presentedViewController == nil
+        fixture.close()
+        try await waitUntil("面板关闭已取消详解流", in: window) {
+            explanation.target == nil && first.cancelled && self.presentedPanel(window) == nil
         }
         XCTAssertFalse(explanation.isGenerating)
         XCTAssertNil(explanation.content)
@@ -218,18 +216,18 @@ final class LessonSentenceSheetsTests: XCTestCase {
         explanation.open(target)
         second.complete()
         try await waitUntil("重开详解后结果可见", in: window) {
-            explanation.content?.status == "ready" && self.presentedSheet(controller) != nil
+            explanation.content?.status == "ready" && self.presentedPanel(window) != nil
         }
         XCTAssertEqual(targets, [target, target])
         XCTAssertEqual(explanation.content?.explanation?.structure, "主谓结构。")
         XCTAssertEqual(explanation.content?.cached, true)
         explanation.close()
-        try await waitUntil("详解结果关闭后系统 sheet 消失", in: window) {
-            controller.presentedViewController == nil
+        try await waitUntil("详解结果关闭后面板 消失", in: window) {
+            self.presentedPanel(window) == nil
         }
     }
 
-    func testOpeningAndClosingBothSheetsPreservesLessonTTSAndReaderPosition() async throws {
+    func testStarAndWordStopTTSAndPracticeKeepsReaderPosition() async throws {
         let script = SentenceSheetsHTTP([sentenceSheetsExamples(cached: true)])
         let harness = try NetworkTestHarness { request in
             switch request.url?.path {
@@ -266,42 +264,64 @@ final class LessonSentenceSheetsTests: XCTestCase {
         reading.read(sentences: [(index: 0, text: "First.")], lookAhead: false)
         XCTAssertTrue(reading.isReading)
         let index = lessonModel.currentSentenceIndex
-        let highlight = lessonModel.highlightedSentenceIndex
         let position = lessonModel.positionMs
         let group = try XCTUnwrap(groups.first)
-        let (window, controller) = try host(
-            lessonModel.examples, lessonModel.explanation, harness: harness,
-            onWillRead: { reading.stop() }
-        )
+        let panels = LessonReaderPanels()
+        let star = LessonSentencePracticeButton(index: 1, current: false) {
+            panels.practice(1, model: lessonModel)
+        }
+        // 测试生产按钮标签在两种状态和辅助大字号下的实际尺寸，不能只看图标宽度。
+        for current in [false, true] {
+            let button = LessonSentencePracticeButton(index: 1, current: current, action: star.action)
+            let size = UIHostingController(rootView: button.dynamicTypeSize(.accessibility3))
+                .sizeThatFits(in: CGSize(width: 320, height: 200))
+            XCTAssertEqual(size.width, 44, accuracy: 0.5)
+            XCTAssertEqual(size.height, 44, accuracy: 0.5)
+        }
+        star.action()
+        XCTAssertFalse(reading.isReading)
+        XCTAssertTrue(group.disposed)
+        XCTAssertNil(reading.currentSentenceIndex)
+        XCTAssertEqual(panels.title, "第 2 句 · 单句练习")
+        XCTAssertEqual(panels.actions.selectedTab, .examples)
+        var dictations = 0
+        let content = LessonPracticeContent(model: lessonModel, panels: panels, lesson: lesson, index: 1,
+                                            service: service, language: .bilingual, dictate: { dictations += 1 })
+        let window = try makeWindow(AnyView(content))
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitUntil("例句结果已经自动加载", in: window) { lessonModel.examples.response != nil }
+        XCTAssertEqual(lessonModel.examples.target, sentenceTarget(index: 1))
+        XCTAssertEqual(exampleRequests(harness).count, 1)
+        panels.select(.dictation, model: lessonModel)
+        XCTAssertEqual(dictations, 0, "切到听写不能自动进入听写页")
+        XCTAssertNil(lessonModel.examples.target)
+        panels.select(.explanation, model: lessonModel)
+        try await waitUntil("详解结果已经自动加载", in: window) { lessonModel.explanation.content != nil }
+        XCTAssertEqual(lessonModel.explanation.target?.sentenceIndex, 1)
+        // 在同一次主线程操作中验证跟读目标与关闭，不触发麦克风权限或真实录音。
+        panels.select(.speaking, model: lessonModel)
+        XCTAssertNil(lessonModel.explanation.target)
+        XCTAssertEqual(lessonModel.speaking.target?.sentenceIndex, 1)
+        panels.close(model: lessonModel)
+        XCTAssertNil(lessonModel.speaking.target)
+        XCTAssertNil(panels.active)
+        XCTAssertNil(panels.index)
+        XCTAssertEqual(panels.actions.selectedTab, .examples)
+        window.isHidden = true
+        window.rootViewController = nil
 
-        // 正文朗读第一句时查看第二句，开关结果 sheet 不应被当成“朗读例句”的音频切换操作。
-        lessonModel.examples.open(sentenceTarget(index: 1))
-        try await waitUntil("例句结果已经自动加载", in: window) {
-            lessonModel.examples.response != nil && self.presentedSheet(controller) != nil
-        }
-        assertReaderUnchanged()
-        lessonModel.examples.close()
-        try await waitUntil("例句 sheet 已关闭", in: window) { controller.presentedViewController == nil }
-        assertReaderUnchanged()
-        lessonModel.explanation.open(LessonExplanationTarget(lesson: lesson, index: 1))
-        try await waitUntil("详解结果已经自动加载", in: window) {
-            lessonModel.explanation.content != nil && self.presentedSheet(controller) != nil
-        }
-        assertReaderUnchanged()
-        lessonModel.explanation.close()
-        try await waitUntil("详解 sheet 已关闭", in: window) { controller.presentedViewController == nil }
-        assertReaderUnchanged()
-
-        // 集中核对同一组可观察状态，避免只验证索引，却漏掉朗读被意外停止或播放器被释放。
-        func assertReaderUnchanged(file: StaticString = #filePath, line: UInt = #line) {
-            XCTAssertTrue(reading.isReading, file: file, line: line)
-            XCTAssertFalse(group.disposed, file: file, line: line)
-            XCTAssertEqual(groups.count, 1, file: file, line: line)
-            XCTAssertEqual(reading.currentSentenceIndex, 0, file: file, line: line)
-            XCTAssertEqual(lessonModel.currentSentenceIndex, index, file: file, line: line)
-            XCTAssertEqual(lessonModel.highlightedSentenceIndex, highlight, file: file, line: line)
-            XCTAssertEqual(lessonModel.positionMs, position, file: file, line: line)
-        }
+        reading.read(sentences: [(index: 0, text: "First.")], lookAhead: false)
+        XCTAssertTrue(reading.isReading)
+        let word = try XCTUnwrap(LessonLookupWord.words(in: lesson.sentences[1].text).first)
+        let selection = LessonLookupSelection(sentenceIndex: 1, word: word)
+        panels.lookUp(selection, model: lessonModel)
+        XCTAssertEqual(panels.lookup, selection)
+        XCTAssertFalse(reading.isReading)
+        XCTAssertTrue(try XCTUnwrap(groups.last).disposed)
+        panels.close(model: lessonModel)
+        XCTAssertEqual(lessonModel.currentSentenceIndex, index)
+        XCTAssertEqual(lessonModel.positionMs, position)
+        XCTAssertEqual(groups.count, 2, "关闭后不能自动恢复朗读")
     }
 
     private func assertAutomaticExamples(cached: Bool) async throws {
@@ -311,15 +331,14 @@ final class LessonSentenceSheetsTests: XCTestCase {
         await examples.refreshCapability()
         let target = sentenceTarget()
         examples.open(target)
-        XCTAssertTrue(exampleRequests(harness).isEmpty, "尚未挂载 sheet 时 open 不得自行请求")
+        XCTAssertTrue(exampleRequests(harness).isEmpty, "尚未挂载 面板 时 open 不得自行请求")
         var readCallbacks = 0
-        let (window, controller) = try host(examples, unusedExplanation(), harness: harness,
+        let (window, _) = try host(examples, unusedExplanation(), harness: harness,
                                             onWillRead: { readCallbacks += 1 })
-        // 只打开目标，没有调用 generate；结果只能来自生产 modifier 中的自动任务。
-        try await waitUntil("例句 sheet 自动请求完成", in: window) {
-            examples.response != nil && !examples.isGenerating && self.presentedSheet(controller) != nil
+        // 只打开目标，没有调用 generate；结果只能来自生产内容视图 中的自动任务。
+        try await waitUntil("例句 面板 自动请求完成", in: window) {
+            examples.response != nil && !examples.isGenerating && self.presentedPanel(window) != nil
         }
-        try assertLargeDismissibleSheet(try XCTUnwrap(presentedSheet(controller)))
         let response = try XCTUnwrap(examples.response)
         XCTAssertEqual(response.status, "ready")
         XCTAssertEqual(response.cached, cached)
@@ -331,8 +350,8 @@ final class LessonSentenceSheetsTests: XCTestCase {
         XCTAssertEqual(requests.count, 1, "已有结果时重新执行 task 不能重复获取")
         try assertSentenceSource(try XCTUnwrap(requests.first), version: 4, index: 0)
         examples.close()
-        try await waitUntil("模型关闭后例句 sheet 消失", in: window) {
-            controller.presentedViewController == nil
+        try await waitUntil("模型关闭后例句 面板 消失", in: window) {
+            self.presentedPanel(window) == nil
         }
         XCTAssertEqual(readCallbacks, 0)
     }
@@ -380,62 +399,69 @@ final class LessonSentenceSheetsTests: XCTestCase {
 
     private func host(_ examples: ExamplesModel, _ explanation: LessonExplanationModel,
                       harness: NetworkTestHarness, onWillRead: @escaping () -> Void = {}) throws
-        -> (UIWindow, UIHostingController<AnyView>) {
-        // 唯一的 sheet 实现来自生产 modifier；测试不复制 .sheet、Binding 或自动 task。
-        let content = Color.clear
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(LessonSentenceSheets(examples: examples, explanation: explanation, onWillRead: onWillRead))
-        let controller = UIHostingController(rootView: AnyView(content))
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        // 即使断言抛错也要拆除窗口、取消任务，并保证取消发生时网络夹具仍然存活。
+        -> (UIWindow, PanelFixture) {
+        // 仅为独立的网络脚本提供目标，自动请求仍由生产 LessonExamplesContent 的 task 发起。
+        let fixture = PanelFixture(examples: examples, explanation: explanation, onWillRead: onWillRead)
+        let window = try makeWindow(AnyView(fixture))
         addTeardownBlock { @MainActor in
-            controller.dismiss(animated: false)
-            examples.close()
-            explanation.close()
+            fixture.close()
             window.isHidden = true
             window.rootViewController = nil
             withExtendedLifetime(harness) {}
         }
-        return (window, controller)
+        return (window, fixture)
     }
 
-    private func presentedSheet(_ controller: UIViewController) -> UIViewController? {
-        // 此辅助方法只判断“呈现完成，可以读取配置”。判断关闭完成时要直接检查
-        // controller.presentedViewController == nil，不能把仍在关闭动画中的弹层误当成已经移除。
-        guard let presented = controller.presentedViewController,
-              !presented.isBeingPresented, !presented.isBeingDismissed,
-              presented.viewIfLoaded?.window != nil else { return nil }
-        return presented
+    private func makeWindow(_ content: AnyView) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
+        window.rootViewController = UIHostingController(rootView: content)
+        window.makeKeyAndVisible()
+        return window
     }
 
-    private func assertLargeDismissibleSheet(_ presented: UIViewController,
-                                            file: StaticString = #filePath, line: UInt = #line) throws {
-        // 检查 UIKit 实际拿到的配置，避免只确认 SwiftUI 源码里“写了 large”却没有作用到外层 sheet。
-        let presentation = try XCTUnwrap(presented.presentationController as? UISheetPresentationController,
-                                        "必须由系统 sheet 呈现", file: file, line: line)
-        XCTAssertEqual(presentation.detents.map(\.identifier), [.large], file: file, line: line)
-        XCTAssertTrue(presentation.prefersGrabberVisible, file: file, line: line)
-        XCTAssertFalse(presented.isModalInPresentation, "不能禁用下滑关闭", file: file, line: line)
-        XCTAssertNotEqual(presentation.delegate?.presentationControllerShouldDismiss?(presentation), false,
-                          "呈现代理不能拒绝交互式关闭", file: file, line: line)
-    }
-
-    private func dismissThroughPresentationDelegate(_ controller: UIViewController) async throws {
-        let presented = try XCTUnwrap(presentedSheet(controller))
-        try assertLargeDismissibleSheet(presented)
-        let presentation = try XCTUnwrap(presented.presentationController)
-        let delegate = try XCTUnwrap(presentation.delegate, "SwiftUI 必须接收系统关闭并更新 Binding")
-        // UIKit 的程序化 dismiss 不保证发送交互式关闭回调，因此显式调用系统公开代理协议。
-        // 这覆盖下滑关闭的 Binding/清理路径，不冒充 XCUITest 中真实手指的拖动手势。
-        delegate.presentationControllerWillDismiss?(presentation)
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            presented.dismiss(animated: false) { continuation.resume() }
+    // 通过测试内容里的透明测量点判断面板是否真正挂载，不依赖私有 SwiftUI 类名。
+    private func presentedPanel(_ window: UIWindow) -> UIView? {
+        func find(_ view: UIView) -> UIView? {
+            if view is PanelProbe.Marker, view.bounds.width > 0 { return view }
+            for child in view.subviews {
+                if let marker = find(child) { return marker }
+            }
+            return nil
         }
-        delegate.presentationControllerDidDismiss?(presentation)
+        return find(window)
+    }
+
+    @MainActor
+    private struct PanelFixture: View {
+        @ObservedObject var examples: ExamplesModel
+        @ObservedObject var explanation: LessonExplanationModel
+        let onWillRead: () -> Void
+
+        var body: some View {
+            if examples.target != nil || explanation.target != nil {
+                LessonPanelFrame(title: "单句练习", selectionRect: .zero, close: close, reveal: { _ in }) {
+                    if let target = examples.target {
+                        LessonExamplesContent(model: examples, target: target, language: .bilingual, onWillRead: onWillRead)
+                    } else {
+                        LessonExplanationView(model: explanation)
+                    }
+                    PanelProbe().frame(height: 1).allowsHitTesting(false)
+                }
+            }
+        }
+
+        func close() {
+            examples.close()
+            explanation.close()
+        }
+    }
+
+    private struct PanelProbe: UIViewRepresentable {
+        final class Marker: UIView {}
+        func makeUIView(context: Context) -> Marker { Marker() }
+        func updateUIView(_ uiView: Marker, context: Context) {}
     }
 
     private func waitUntil(_ message: String, in window: UIWindow,

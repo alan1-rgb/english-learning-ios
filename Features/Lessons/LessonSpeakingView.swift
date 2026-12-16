@@ -10,10 +10,11 @@ struct LessonSpeakingView: View {
     let lesson: LessonDetail
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
-    @State private var detent: PresentationDetent = .medium
+    let finish: () -> Void
     @State private var showsDetails = false
 
-    init(model: LessonSpeakingModel, lesson: LessonDetail, service: LessonsService) {
+    init(model: LessonSpeakingModel, lesson: LessonDetail, service: LessonsService, finish: @escaping () -> Void) {
+        self.finish = finish
         self.model = model
         self.lesson = lesson
         _reference = StateObject(wrappedValue: LessonSpeakingReferenceModel(lesson: lesson, service: service))
@@ -27,48 +28,16 @@ struct LessonSpeakingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            HStack {
-                Text("逐句跟读").fontWeight(.semibold)
-                if let target = model.target {
-                    Text("第 \(target.sentenceIndex + 1) / \(lesson.sentences.count) 句")
-                        .foregroundStyle(Tokens.Colors.textSecondary)
-                }
-                Spacer()
-                Button("关闭") {
-                    reference.stop()
-                    model.close()
-                }
-                .accessibilityIdentifier("lesson.speaking.close")
-            }
+            // 练习面板统一显示标题、原句和关闭按钮。跟读继续持有自己的播放器和真实录音模型。
             stepIndicator
-            // medium 是首次打开的高度；内容过长可以内部滚动或上拉到 large，避免小屏与大字被裁掉。
-            ScrollView {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                    if let target = model.target {
-                        stepContent(target: target)
-                    }
-                    if let message = model.message {
-                        Text(message).foregroundStyle(Tokens.Colors.textSecondary)
-                            .accessibilityIdentifier("lesson.speaking.message")
-                    }
-                    if let message = reference.message {
-                        Text(message).foregroundStyle(Tokens.Colors.textSecondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, Tokens.Spacing.xs)
+            if let target = model.target { stepContent(target: target) }
+            if let message = model.message {
+                Text(message).accessibilityIdentifier("lesson.speaking.message")
             }
-            // 默认只有一行；说明和历史共用折叠入口，不和当前步骤争夺半屏空间。
+            if let message = reference.message { Text(message).foregroundStyle(Tokens.Colors.error) }
             DisclosureGroup(isExpanded: $showsDetails) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                        Text(LessonSpeakingModel.comparisonNotice)
-                            .foregroundStyle(Tokens.Colors.textSecondary)
-                        if let target = model.target { historySection(target: target) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 180)
+                Text(LessonSpeakingModel.comparisonNotice)
+                if let target = model.target { historySection(target: target) }
             } label: {
                 Text("说明与本句历史记录")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
@@ -79,8 +48,6 @@ struct LessonSpeakingView: View {
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
-        .presentationDetents([.medium, .large], selection: $detent)
-        .presentationDragIndicator(.visible)
         .onAppear {
             // 历史属于整课，切句不取消正在执行的读取；模型会过滤出本句的记录。
             Task { await model.refreshHistory() }
@@ -93,9 +60,8 @@ struct LessonSpeakingView: View {
             if phase != .active { reference.stop() }
         }
         .onDisappear {
-            // 覆盖下滑、关闭按钮和父页面离开三种路径；close 可重复调用，先停录再封存草稿。
+            // 录音草稿由面板切换和关闭逻辑统一保存，这里只释放本视图的原句播放器。
             reference.deactivate()
-            model.close()
         }
         .accessibilityIdentifier("lesson.speaking.panel")
     }
@@ -105,7 +71,7 @@ struct LessonSpeakingView: View {
             ForEach(SpeakingStep.allCases, id: \.rawValue) { step in
                 Text("\(step.rawValue) \(step.title)")
                     .fontWeight(model.step == step ? .semibold : .regular)
-                    .foregroundStyle(model.step == step ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                    .foregroundStyle(model.step == step ? Tokens.Colors.primary : Tokens.Colors.textPrimary)
                     .frame(maxWidth: .infinity)
                     .accessibilityAddTraits(model.step == step ? .isSelected : [])
             }
@@ -119,7 +85,6 @@ struct LessonSpeakingView: View {
     private func stepContent(target: SpeakingTarget) -> some View {
         switch model.step {
         case .listen:
-            Text(target.text).textSelection(.enabled)
             referenceButton(target: target)
             Button("开始练习") {
                 reference.stop()
@@ -161,7 +126,7 @@ struct LessonSpeakingView: View {
                 } else {
                     Button("完成练习") {
                         reference.stop()
-                        model.close()
+                        finish()
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("lesson.speaking.finish")
@@ -203,11 +168,11 @@ struct LessonSpeakingView: View {
             }
             .disabled(model.phase != .recording && !model.canRecord)
             .accessibilityLabel(model.phase == .recording ? "停止录音并转写" : (model.fileURL == nil ? "开始录音" : "重新录音"))
-            .accessibilityHint("停录后自动上传转写；下滑关闭则保留本句草稿")
+            .accessibilityHint("停录后自动上传转写；关闭面板则保留本句草稿")
             .accessibilityIdentifier("lesson.speaking.record")
             Text("最长 \(model.maximumDurationMs / 1_000) 秒 · 停录后自动转写")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textSecondary)
+                .foregroundStyle(Tokens.Colors.textPrimary)
             if model.isRequestingPermission { ProgressView("等待麦克风权限…") }
             if model.phase == .uploading { ProgressView("正在上传录音…") }
             if model.phase == .transcribing { ProgressView("正在转写…") }
@@ -227,7 +192,7 @@ struct LessonSpeakingView: View {
                 Button("前往系统设置开启麦克风") { openURL(url) }
             }
             if let message = model.capabilityMessage {
-                Text(message).foregroundStyle(Tokens.Colors.textSecondary)
+                Text(message).foregroundStyle(Tokens.Colors.textPrimary)
                 Button("重试跟读服务") { Task { await model.refreshCapability() } }
                     .disabled(model.isChecking)
             }
@@ -245,7 +210,7 @@ struct LessonSpeakingView: View {
             }
             Text("仅显示当前课文版本的本句录音；服务最多返回最近 100 条。")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textSecondary)
+                .foregroundStyle(Tokens.Colors.textPrimary)
             if model.isLoadingHistory { ProgressView("正在加载历史录音…") }
             if let message = model.historyMessage { Text(message) }
             let recordings = model.recordings(for: target)
@@ -257,7 +222,7 @@ struct LessonSpeakingView: View {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                         Text(recording.createdAt)
                         Text("\(LessonTimeline.timeText(milliseconds: recording.durationMs)) · \(statusText(recording.status))")
-                            .foregroundStyle(Tokens.Colors.textSecondary)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
                     }
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
                 }
@@ -313,11 +278,11 @@ private struct RecordingComparisonView: View {
                 case .equal:
                     token = Text("\(change.actual ?? "") ")
                 case .replacement:
-                    token = Text("[\(change.expected ?? "") → \(change.actual ?? "")] ").foregroundColor(.red).underline()
+                    token = Text("[\(change.expected ?? "") → \(change.actual ?? "")] ").foregroundColor(Tokens.Colors.error).underline()
                 case .missing:
-                    token = Text("[缺：\(change.expected ?? "")] ").foregroundColor(.red).underline()
+                    token = Text("[缺：\(change.expected ?? "")] ").foregroundColor(Tokens.Colors.error).underline()
                 case .extra:
-                    token = Text("[多：\(change.actual ?? "")] ").foregroundColor(.red).underline()
+                    token = Text("[多：\(change.actual ?? "")] ").foregroundColor(Tokens.Colors.error).underline()
                 }
                 return text + token
             }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 例句、详解和跟读 Tab 直接打开各自的 sheet；听写仍保留确认入口，录音仍需明确点按。
+/// 单句面板按声明顺序显示四项，听写和录音都要等用户明确操作。
 enum LessonSentenceActionTab: String, CaseIterable, Identifiable {
     case examples, dictation, speaking, explanation
 
@@ -41,32 +41,28 @@ struct LessonSentenceActionState {
     }
 }
 
-/// 横向滚动保持四个 Tab 同排；辅助大字体不会把它们挤成竖排操作列表。
-@MainActor
+/// 每个按钮占一列，整块都能点。选中项随原有状态刷新，不另外保存一份选择。
 struct LessonSentenceActionTabs: View {
-    // 直接观察能力查询结果，页面首次加载完成后例句 Tab 才能即时由禁用变为可用。
-    @ObservedObject var examples: ExamplesModel
-    let examplesTarget: ExamplesTarget
     let selectedTab: LessonSentenceActionTab
     let sentenceIndex: Int
     let select: (LessonSentenceActionTab) -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Tokens.Spacing.xs) {
-                ForEach(LessonSentenceActionTab.allCases) { tab in
-                    Button { select(tab) } label: {
-                        LessonChipLabel(title: tab.title, isSelected: selectedTab == tab)
-                    }
-                    .buttonStyle(.plain)
-                    // 沿用原例句入口的能力与来源校验，禁止无效来源发出生成请求。
-                    .disabled(tab == .examples && (!examples.canOpen || examplesTarget.validationMessage != nil))
-                    .accessibilityLabel("第 \(sentenceIndex + 1) 句\(tab.title)")
-                    .accessibilityValue(selectedTab == tab ? "已选中" : "未选中")
-                    .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
-                    .accessibilityIdentifier("lesson.actions.\(sentenceIndex).tab.\(tab.rawValue)")
+        HStack(spacing: 0) {
+            ForEach(LessonSentenceActionTab.allCases) { tab in
+                Button { select(tab) } label: {
+                    Text(tab.title)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 44)
+                        .background(selectedTab == tab ? Tokens.Colors.surfaceBlue : .clear,
+                                    in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+                .accessibilityIdentifier("lesson.actions.\(sentenceIndex).tab.\(tab.rawValue)")
             }
         }
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+        .padding(.vertical, 14)
     }
 }

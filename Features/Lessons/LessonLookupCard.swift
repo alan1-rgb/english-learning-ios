@@ -1,96 +1,127 @@
 import SwiftUI
 
-/// 这是卡片内容，不包含 overlay、拖动手柄或背景遮罩；可用高度由阅读页外壳决定。
-/// 回调携带打开卡片时固定的来源，播放跳到下一句也不会让详解入口指向错误句子。
+/// 关闭按钮与滚动区归外层统一管理。无论播放进度如何变化，查词卡始终引用点词时的句子。
 @MainActor
 struct LessonLookupCard: View {
     private let input: LessonLookupCardInput
-    private let onClose: () -> Void
+    private let sentence: LessonSentence
+    private let accent: DictionaryAccent
+    private let notify: (String) -> Void
+    private let onWord: (String, DictionaryLessonSource) -> Void
     private let onExplain: (DictionaryLessonSource) -> Void
     @StateObject private var model: LessonLookupCardModel
     @StateObject private var pronunciation: DictionaryPronunciationModel
+    @StateObject private var reference: LessonSpeakingReferenceModel
     @Environment(\.scenePhase) private var scenePhase
 
-    init(query: String, isSentence: Bool, translation: String? = nil,
-         source: DictionaryLessonSource, service: DictionaryService,
-         onClose: @escaping () -> Void, onExplain: @escaping (DictionaryLessonSource) -> Void) {
-        input = LessonLookupCardInput(query: query, isSentence: isSentence, translation: translation, source: source)
-        self.onClose = onClose
+    init(selection: LessonLookupSelection, lesson: LessonDetail, service: LessonsService,
+         accent: DictionaryAccent, notify: @escaping (String) -> Void,
+         onWord: @escaping (String, DictionaryLessonSource) -> Void,
+         onExplain: @escaping (DictionaryLessonSource) -> Void) {
+        let sentence = lesson.sentences[selection.sentenceIndex]
+        self.sentence = sentence
+        self.accent = accent
+        self.notify = notify
+        self.onWord = onWord
         self.onExplain = onExplain
-        _model = StateObject(wrappedValue: LessonLookupCardModel(service: service))
-        // 只在用户点美音/英音时播放；打开、关闭或切换页签都不会暂停课文。
-        _pronunciation = StateObject(wrappedValue: DictionaryPronunciationModel(service: service, mixesWithOthers: true))
+        let source = DictionaryLessonSource(lessonId: lesson.id, contentVersion: lesson.version,
+                                            sentenceIndex: selection.sentenceIndex)
+        input = LessonLookupCardInput(query: selection.query, isSentence: selection.isSentence(in: sentence.text),
+                                     translation: sentence.translation, source: source)
+        _model = StateObject(wrappedValue: LessonLookupCardModel(service: service.dictionaryService))
+        _pronunciation = StateObject(wrappedValue: DictionaryPronunciationModel(service: service.dictionaryService,
+                                                                               mixesWithOthers: true))
+        _reference = StateObject(wrappedValue: LessonSpeakingReferenceModel(lesson: lesson, service: service))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            header
-            Picker("释义内容", selection: $model.selectedTab) {
-                ForEach(LessonLookupCardTab.allCases) { tab in Text(tab.title).tag(tab) }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("lesson.lookup.tabs")
-            // 标题与页签留在滚动区外，短卡片也能切页签；长词条不强迫外壳增高。
-            ScrollView {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                    content
-                    notebookControls
+        VStack(alignment: .leading, spacing: 14) {
+            if model.input != input {
+                ProgressView("正在查词…")
+            } else if input.kind == .sentence {
+                // 长按后拖动手柄可选整句，仍沿用原有整句翻译和句子详解入口。
+                tabs
+                sentenceContent
+            } else if let word = model.word {
+                HStack {
+                    Text(verbatim: word.word).font(.title2.bold()).foregroundStyle(Tokens.Colors.primary)
+                        .accessibilityIdentifier("lesson.lookup.query")
+                    Spacer()
+                    favorite
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, Tokens.Spacing.xs)
+                Button {
+                    pronunciation.play(word: word, accent: accent)
+                } label: {
+                    HStack {
+                        if let phonetic = DictionaryText.readable(word.phonetic) { Text(verbatim: phonetic) }
+                        Image(systemName: "speaker.wave.2.fill")
+                    }.frame(minWidth: 44, minHeight: 44)
+                }.accessibilityLabel("播放\(accent.title)")
+                if let notice = pronunciation.notice { Text(notice).font(.footnote) }
+                Text(verbatim: word.summary).font(.headline)
+                quote
+                Button("查看完整释义") { onWord(word.id, input.source) }.buttonStyle(.appPrimary)
+                // 原生扩展信息仍可查看，保留美音/英音、词形、掌握和生词本同步重试。
+                tabs
+                wordContent(word)
+                notebookControls
+            } else if model.isLoading {
+                ProgressView("正在查词…")
+            } else if let message = model.errorMessage {
+                Text(message).foregroundStyle(Tokens.Colors.error)
+                Button("重试查词") { Task { await model.load(input) } }
+            } else {
+                Text(verbatim: input.query).font(.title2.bold())
+                Text("未找到匹配词条，以下为原句对照。")
+                quote
+                Button("朗读原句") {
+                    // 独立播放器不会调用正文的 selectSentence，不会改写阅读进度。
+                    let target = SpeakingTarget(contentVersion: input.source.contentVersion,
+                                                sentenceIndex: input.source.sentenceIndex, text: sentence.text)
+                    Task { await reference.play(target) }
+                }.buttonStyle(.appSecondary).disabled(reference.isLoading)
+                if let message = reference.message { Text(message).foregroundStyle(Tokens.Colors.error) }
+                Button("重新查询") { reference.stop(); Task { await model.load(input) } }
             }
         }
-        .padding(Tokens.Spacing.md)
-        .background(Tokens.Colors.card)
-        .tint(Tokens.Colors.primary)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("lesson.lookup.card")
         .task(id: input) {
             pronunciation.stop()
+            reference.stop()
             await model.load(input)
         }
-        .onDisappear { deactivate() }
-        .onChange(of: scenePhase) { phase in
-            if phase != .active { pronunciation.stop() }
-        }
+        .onDisappear { model.close(); pronunciation.stop(); reference.deactivate() }
+        .onChange(of: scenePhase) { if $0 != .active { pronunciation.stop(); reference.stop() } }
     }
 
-    private var header: some View {
-        HStack(alignment: .center) {
-            Text(input.query.isEmpty ? "查词" : input.query)
-                .font(.headline)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("lesson.lookup.query")
-            Button {
-                deactivate()
-                onClose()
-            } label: {
-                Image(systemName: "xmark")
-                    .frame(minWidth: 44, minHeight: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭释义卡")
-            .accessibilityIdentifier("lesson.lookup.close")
-        }
+    private var quote: some View {
+        LessonQuote(english: sentence.text, translation: sentence.translation, language: .bilingual)
     }
 
-    @ViewBuilder private var content: some View {
-        if input.kind == .sentence {
-            sentenceContent
-        } else if let word = model.word {
-            wordContent(word)
-        } else if model.isLoading {
-            ProgressView("正在查词…")
-        } else if let message = model.errorMessage {
-            Text(message).foregroundStyle(Tokens.Colors.error)
-            Button("重试查词") { Task { await model.load(input) } }
-        } else {
-            Text(input.query.isEmpty ? "请选择英文单词、词组或整句。" : "未找到匹配词条。")
-                .foregroundStyle(Tokens.Colors.textSecondary)
-            if !input.query.isEmpty {
-                Button("重新查询") { Task { await model.load(input) } }
+    private var favorite: some View {
+        Button {
+            Task {
+                guard let previous = model.isFavorite else { return }
+                await model.toggleFavorite()
+                guard model.input == input, model.isFavorite == !previous, model.notebookError == nil else { return }
+                notify(previous ? "已取消收藏" : "已收藏单词")
             }
+        } label: {
+            Image(systemName: model.isFavorite == true ? "bookmark.fill" : "bookmark")
+                .frame(width: 44, height: 44).contentShape(Rectangle())
         }
+        .accessibilityLabel(model.isFavorite == nil ? "收藏状态待确认" : (model.isFavorite == true ? "取消收藏" : "收藏单词"))
+        .disabled(!model.canMutate)
+        .accessibilityIdentifier("lesson.lookup.favorite")
+    }
+
+    private var tabs: some View {
+        Picker("释义内容", selection: $model.selectedTab) {
+            ForEach(LessonLookupCardTab.allCases) { tab in Text(tab.title).tag(tab) }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("lesson.lookup.tabs")
     }
 
     @ViewBuilder private var sentenceContent: some View {
@@ -100,9 +131,9 @@ struct LessonLookupCard: View {
         case .translation:
             readable(DictionaryText.readable(input.translation) ?? "这句话暂无翻译。")
         case .phonetic:
-            Text("整句不提供词条音标。").foregroundStyle(Tokens.Colors.textSecondary)
+            Text("整句不提供词条音标。").foregroundStyle(Tokens.Colors.textPrimary)
         case .definition:
-            Text("查看句子详解，了解句子结构与语法。").foregroundStyle(Tokens.Colors.textSecondary)
+            Text("查看句子详解，了解句子结构与语法。").foregroundStyle(Tokens.Colors.textPrimary)
         }
         Button("查看句子详解") {
             // 只通知外壳打开其已有详解；卡片不自动发 AI 请求，也不控制课文音频。
@@ -118,11 +149,11 @@ struct LessonLookupCard: View {
         case .entry:
             readable(word.word)
             if word.word != input.query {
-                Text("查询：\(input.query)").font(.caption).foregroundStyle(Tokens.Colors.textSecondary)
+                Text("查询：\(input.query)").font(.caption).foregroundStyle(Tokens.Colors.textPrimary)
             }
             ForEach(word.metadata) { field in
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
-                    Text(field.title).font(.caption).foregroundStyle(Tokens.Colors.textSecondary)
+                    Text(field.title).font(.caption).foregroundStyle(Tokens.Colors.textPrimary)
                     readable(field.value)
                 }
             }
@@ -137,7 +168,7 @@ struct LessonLookupCard: View {
         case .phonetic:
             readable(DictionaryText.readable(word.phonetic) ?? "暂无音标")
             Text("词典提供单一音标；美音与英音按钮分别选择发音口音。")
-                .font(.caption).foregroundStyle(Tokens.Colors.textSecondary)
+                .font(.caption).foregroundStyle(Tokens.Colors.textPrimary)
             HStack {
                 ForEach(DictionaryAccent.allCases) { accent in
                     Button {
@@ -155,7 +186,7 @@ struct LessonLookupCard: View {
             }
             if pronunciation.isBusy && !pronunciation.isPlaying { ProgressView("正在准备发音…") }
             if let notice = pronunciation.notice {
-                Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textSecondary)
+                Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textPrimary)
             }
         case .definition:
             // 释义页同时保留中英文全部行，不把 summary 的首段简释当作完整内容。
@@ -166,7 +197,7 @@ struct LessonLookupCard: View {
         case .translation:
             lines(word.translationLines, empty: "暂无翻译")
             if let source = word.sourceLabel {
-                Text("来源：\(source)").font(.caption).foregroundStyle(Tokens.Colors.textSecondary)
+                Text("来源：\(source)").font(.caption).foregroundStyle(Tokens.Colors.textPrimary)
             }
         }
     }
@@ -175,15 +206,6 @@ struct LessonLookupCard: View {
         if model.word != nil {
             Divider()
             HStack {
-                Button {
-                    Task { await model.toggleFavorite() }
-                } label: {
-                    Label(model.isFavorite == true ? "已收藏" : (model.isFavorite == nil ? "收藏状态待确认" : "收藏"),
-                          systemImage: model.isFavorite == true ? "bookmark.fill" : "bookmark")
-                }
-                .disabled(!model.canMutate)
-                .accessibilityIdentifier("lesson.lookup.favorite")
-                Spacer()
                 Button {
                     Task { await model.markMastered() }
                 } label: {
@@ -211,13 +233,8 @@ struct LessonLookupCard: View {
     }
 
     @ViewBuilder private func lines(_ values: [String], empty: String) -> some View {
-        if values.isEmpty { Text(empty).foregroundStyle(Tokens.Colors.textSecondary) }
+        if values.isEmpty { Text(empty).foregroundStyle(Tokens.Colors.textPrimary) }
         // 使用行号作标识，重复释义不会被 SwiftUI 当作同一行而丢失。
         ForEach(Array(values.enumerated()), id: \.offset) { _, value in readable(value) }
-    }
-
-    private func deactivate() {
-        model.close()
-        pronunciation.stop()
     }
 }
