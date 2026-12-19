@@ -1,0 +1,211 @@
+name: iOS Simulator 截图
+
+# 只手动触发：不监听 push/PR，不打 IPA、不签名发布。
+# 用途是在没有 Mac 时借 GitHub macOS runner 起 Simulator，
+# 构建 Debug 模拟器版 App、启动并截图，产物在 run 的 artifacts 里下载。
+# 干净模拟器没有登录凭据，首屏是登录页；不会恢复验收账号或访问真实后端。
+on:
+  workflow_dispatch:
+    inputs:
+      device_name:
+        description: '机型名（留空自动选主流 iPhone，如 iPhone 16）'
+        required: false
+        default: ''
+        type: string
+      appearance:
+        description: '外观（both = 浅色+深色各一张）'
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - light
+          - dark
+      wait_seconds:
+        description: '启动后等待秒数再截图（0-120）'
+        required: false
+        default: 8
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-screenshot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  screenshot:
+    name: 起 Simulator 并截图
+    # 与 ios-ipa.yml 一致用 arm64 runner，产出的模拟器 .app 也是 arm64，
+    # 之后可直接上传 Appetize 等云模拟器手动点；Intel runner 的 x86_64 包不通用。
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安装 XcodeGen 并生成工程
+        run: |
+          # project.yml 是唯一工程配置来源，不把 .xcodeproj 提交到仓库。
+          brew install xcodegen
+          xcodebuild -version
+          xcodegen generate --spec project.yml
+
+      - name: 创建干净的 iPhone Simulator
+        id: simulator
+        env:
+          DEVICE_NAME: ${{ inputs.device_name }}
+        run: |
+          xcodebuild -runFirstLaunch
+          mkdir -p build/screenshots
+          xcrun simctl list --json > build/simulators.json
+          python3 -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          # simctl 用三个版本分量编码兼容范围，例如 iOS 18.5.0 对应 0x120500。
+          def version_number(version):
+              parts = [int(part) for part in version.split('.')]
+              major, minor, patch = (parts + [0, 0])[:3]
+              return (major << 16) | (minor << 8) | patch
+
+          inventory = json.loads(Path('build/simulators.json').read_text())
+          # 选与当前 Simulator SDK 一致的 runtime，不固定设备名和系统版本，
+          # 避免 runner 镜像更新后写死的机型失效（与 ios-tests.yml 同口径）。
+          sdk = subprocess.check_output(
+              ['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-version'], text=True
+          ).strip()
+          wanted = os.environ.get('DEVICE_NAME', '').strip()
+          # 截图默认选主流尺寸机型做布局验收，不选 Pro Max/Plus 的大屏；
+          # 都不存在时退回兼容列表的最后一台。手动填了机型名则精确匹配。
+          preferred = ['iPhone 17', 'iPhone 16', 'iPhone 15', 'iPhone 14']
+          for runtime in inventory['runtimes']:
+              if (not runtime['isAvailable'] or '.iOS-' not in runtime['identifier']
+                      or version_number(runtime['version']) != version_number(sdk)):
+                  continue
+              version = version_number(runtime['version'])
+              devices = [item for item in inventory['devicetypes']
+                         if item['name'].startswith('iPhone')
+                         and item['minRuntimeVersion'] <= version <= item['maxRuntimeVersion']]
+              if not devices:
+                  continue
+              if wanted:
+                  matched = [item for item in devices if item['name'] == wanted]
+                  if not matched:
+                      names = ', '.join(item['name'] for item in devices)
+                      raise SystemExit(f'机型 {wanted!r} 不可用，可选：{names}')
+                  device = matched[0]
+              else:
+                  device = next(
+                      (item for name in preferred for item in devices if item['name'] == name),
+                      devices[-1],
+                  )
+              print(f"创建截图设备：{device['name']} / {runtime['name']}", flush=True)
+              device_id = subprocess.check_output([
+                  'xcrun', 'simctl', 'create', 'Screenshot iPhone',
+                  device['identifier'], runtime['identifier'],
+              ], text=True).strip()
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  output.write(f'device_id={device_id}\n')
+                  output.write(f'device_name={device["name"]}\n')
+                  output.write(f'runtime_name={runtime["name"]}\n')
+              break
+          else:
+              raise SystemExit('没有兼容的 iOS runtime 和 iPhone 类型，不能截图。')
+          PY
+
+      - name: 构建模拟器版 App（Debug）
+        env:
+          DEVICE_ID: ${{ steps.simulator.outputs.device_id }}
+        run: |
+          # 只 build App 本体，不跑 XCTest（那是 ios-tests.yml 的事），也不 archive/IPA。
+          # Simulator 使用 Xcode 默认本地签名，不需要证书或开发团队。
+          xcodebuild build \
+            -project EnglishLearning.xcodeproj \
+            -scheme EnglishLearning \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            -derivedDataPath "$PWD/build/SimDerivedData"
+
+      - name: 启动 App 并截图
+        env:
+          DEVICE_ID: ${{ steps.simulator.outputs.device_id }}
+          DEVICE_LABEL: ${{ steps.simulator.outputs.device_name }} / ${{ steps.simulator.outputs.runtime_name }}
+          APPEARANCE: ${{ inputs.appearance }}
+          WAIT_SECONDS: ${{ inputs.wait_seconds }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 输入经环境变量传入并在此校验，不直接拼进 shell 代码。
+          if ! [[ "$WAIT_SECONDS" =~ ^[0-9]+$ ]] || (( WAIT_SECONDS > 120 )); then
+            echo "wait_seconds 必须是 0-120 的整数，收到：$WAIT_SECONDS" >&2
+            exit 1
+          fi
+          APP_PATH="$PWD/build/SimDerivedData/Build/Products/Debug-iphonesimulator/EnglishLearning.app"
+          test -d "$APP_PATH"
+          xcrun simctl boot "$DEVICE_ID"
+          xcrun simctl bootstatus "$DEVICE_ID" -b
+          # 状态栏固定 9:41/满电，截图之间可比；个别 runtime 不支持时不阻断截图。
+          xcrun simctl status_bar "$DEVICE_ID" override \
+            --time '9:41' --batteryState charged --batteryLevel 100 \
+            --cellularBars 4 --wifiBars 3 || echo '状态栏 override 不支持，跳过'
+          xcrun simctl install "$DEVICE_ID" "$APP_PATH"
+          screenshot() {
+            xcrun simctl io "$DEVICE_ID" screenshot "build/screenshots/$1.png"
+            test -s "build/screenshots/$1.png"
+            echo "已截图：build/screenshots/$1.png"
+          }
+          if [[ "$APPEARANCE" == 'dark' ]]; then
+            xcrun simctl ui "$DEVICE_ID" appearance dark
+          else
+            xcrun simctl ui "$DEVICE_ID" appearance light
+          fi
+          xcrun simctl launch "$DEVICE_ID" com.englishlearning.app
+          sleep "$WAIT_SECONDS"
+          if [[ "$APPEARANCE" == 'dark' ]]; then
+            screenshot 01-launch-dark
+          else
+            screenshot 01-launch-light
+          fi
+          if [[ "$APPEARANCE" == 'both' ]]; then
+            # 已运行的 App 会实时响应外观切换，等 2 秒让界面重绘完成。
+            xcrun simctl ui "$DEVICE_ID" appearance dark
+            sleep 2
+            screenshot 02-launch-dark
+          fi
+          {
+            echo '## iOS Simulator 截图'
+            echo
+            echo "- 设备：$DEVICE_LABEL"
+            echo "- 提交：$GITHUB_SHA"
+            echo '- 干净模拟器无登录凭据，首屏为登录页。'
+            ls -1 build/screenshots | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 打包模拟器 .app（供云模拟器手动点）
+        if: ${{ !cancelled() }}
+        run: |
+          APP_PATH="$PWD/build/SimDerivedData/Build/Products/Debug-iphonesimulator/EnglishLearning.app"
+          if [[ -d "$APP_PATH" ]]; then
+            # Appetize 等云模拟器要 zipped simulator .app，真机 IPA 不能用。
+            ditto -c -k --keepParent "$APP_PATH" "build/EnglishLearning-simulator-${GITHUB_SHA::7}.zip"
+            ls -lh build/screenshots "build/EnglishLearning-simulator-${GITHUB_SHA::7}.zip"
+          else
+            echo '模拟器 .app 不存在（构建未完成），跳过打包。'
+          fi
+
+      - name: 上传截图与模拟器包
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-screenshots
+          path: |
+            build/screenshots/*.png
+            build/EnglishLearning-simulator-*.zip
+          if-no-files-found: warn
+          retention-days: 14
