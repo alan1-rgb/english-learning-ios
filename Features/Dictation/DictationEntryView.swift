@@ -35,8 +35,10 @@ struct DictationSummaryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             if let summary = model.summary {
+                // 使用 textTertiary（浅色 #68736A / 深色 #94A598）替代过淡的 textSecondary，
+                // 保证全账号听写统计说明在浅色和深色外观下都清晰可读。
                 Text("全部课文：首答 \(summary.firstAttempts) 次，首答正确 \(summary.firstCorrect) 次，重试 \(summary.retries) 次。")
-                    .foregroundStyle(Tokens.Colors.textSecondary)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
                     .accessibilityIdentifier("dictation.summary")
             }
             if model.isLoadingSummary { ProgressView("正在读取听写统计…") }

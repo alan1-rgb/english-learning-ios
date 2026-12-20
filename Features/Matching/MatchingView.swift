@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// 沿用 Study 的导航栈；StateObject 只属于本页面，离页就清局，不把题目挂到全局学习模型上。
+/// 词汇配对页面：未开局时以单张配置卡选择词源/词数/词书；开局后收起配置区，
+/// 首屏直接呈现原型同款的“配对进度 + 重新开始”顶栏、等高 2 列配对网格与底部状态反馈。
+/// 沿用外层 NavigationStack，离页清局；所有配对判分与计时仍由 MatchingModel / MatchingGame 负责。
 @MainActor
 struct MatchingView: View {
     @StateObject private var model: MatchingModel
@@ -13,57 +15,32 @@ struct MatchingView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
-                Text("分别点击一个单词和一个释义，找出所有配对。可以先选任意一侧，再点已选卡可取消。")
-                configuration
-                if let error = model.booksError {
-                    Text(error)
-                    Button("重试词书列表") { Task { await model.loadBooks() } }
-                        .disabled(model.isLoadingBooks || !model.canConfigure)
-                }
-                if let notice = model.notice {
-                    Text(notice)
-                        .foregroundStyle(Tokens.Colors.textSecondary)
-                        .accessibilityIdentifier("matching.notice")
-                }
-                if let error = model.errorMessage {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .accessibilityIdentifier("matching.error")
-                }
-                if model.isLoading { ProgressView("正在重新抽词…") }
+            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                 if let game = model.game {
                     roundContent(game)
+                } else {
+                    setupContent
                 }
-                Button(action: startRound) {
-                    Text(startTitle)
-                        .frame(maxWidth: .infinity)
-                }
-                // 共用按钮已包含内容留白和最小高度，避免与旧触摸高度叠加使按钮过高。
-                .buttonStyle(.appPrimary)
-                .disabled(!model.canStart)
-                .accessibilityIdentifier("matching.start")
-                if let game = model.game, !game.isComplete {
-                    Button("结束本局，更换来源或数量") { model.endRound() }
-                        .buttonStyle(.appSecondary)
-                }
-                Text("这是纯本地练习，不影响正式学习排期，不向服务器提交用时或错误数。重新抽词或离开页面后，本局成绩清除。")
-                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textSecondary)
             }
-            .padding(Tokens.Spacing.lg)
+            // 对齐原型：左右 16pt、顶部 8pt、底部 16pt。
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.top, Tokens.Spacing.xs)
+            .padding(.bottom, Tokens.Spacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
-        .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-        .navigationTitle("配对练习")
+        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
+        // 对齐原型及 HubRoute.matching 的标题“词汇配对”。
+        .navigationTitle("词汇配对")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.source) {
             if model.source == .book { await model.loadBooks() }
         }
         .task(id: model.game?.mismatch?.id) {
             guard let id = model.game?.mismatch?.id else { return }
-            // 按任务要求短暂提示 800ms，但不阻止继续点击；新错误会取消旧任务并换一个提示 ID。
+            // 按既有约定短暂提示 800ms，不阻止用户继续点击；新的错配会自动取消旧倒计时。
             do { try await Task.sleep(nanoseconds: 800_000_000) }
             catch { return }
             model.clearMismatch(id: id)
@@ -76,113 +53,351 @@ struct MatchingView: View {
         }
     }
 
-    private var configuration: some View {
+    // MARK: - 未开局配置态
+
+    /// 未开局时展示玩法说明、单张配置卡与满宽主按钮；完整保留来源、词数与词书筛选能力。
+    private var setupContent: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            Text("分别点击一个英文单词和一个中文释义，找出全部配对。再点已选卡片可取消。")
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+
+            configurationCard
+
+            statusNotices
+
+            if model.isLoading {
+                ProgressView("正在重新抽词…")
+                    .progressViewStyle(AppProgressViewStyle())
+            }
+
+            Button(action: startRound) {
+                Text(setupStartTitle).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.appPrimary)
+            .disabled(!model.canStart)
+            .accessibilityIdentifier("matching.start")
+
+            Text("这是纯本地练习，不影响正式学习排期，不向服务器提交用时或错误数。重新抽词或离开页面后，本局成绩清除。")
+                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+        }
+    }
+
+    /// 配置卡片：把词汇来源、每局词数和词书选择收拢在单张 Speaker 灰卡内。
+    private var configurationCard: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            Picker("词汇来源", selection: Binding(get: { model.source }, set: model.changeSource)) {
-                ForEach(MatchingSource.allCases) { source in
-                    Text(source.title).tag(source)
-                }
-            }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("matching.source")
-            Text("每局词数")
-            Picker("每局词数", selection: Binding(get: { model.count }, set: model.changeCount)) {
-                ForEach(Array(MatchingService.counts), id: \.self) { count in
-                    Text("\(count)").tag(count)
-                }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("matching.count")
-            if model.source == .book {
-                if model.isLoadingBooks {
-                    ProgressView("正在读取词书…")
-                } else if model.hasLoadedBooks && model.books.isEmpty {
-                    Text("暂无可选词书，请先在生词本中添加词书，或更换来源。")
-                }
-                Picker("词书", selection: Binding(get: { model.bookID }, set: model.changeBook)) {
-                    Text("请选择词书").tag(nil as String?)
-                    ForEach(model.books) { book in
-                        Text("\(book.name)（\(book.wordCount) 词）").tag(Optional(book.id))
+            HStack {
+                Text("词汇来源")
+                    .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
+                Spacer()
+                Picker("词汇来源", selection: Binding(get: { model.source }, set: model.changeSource)) {
+                    ForEach(MatchingSource.allCases) { source in
+                        Text(source.title).tag(source)
                     }
                 }
                 .pickerStyle(.menu)
-                .disabled(model.isLoadingBooks)
-                .accessibilityIdentifier("matching.book")
+                .accessibilityIdentifier("matching.source")
+            }
+
+            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                Text("每局词数")
+                    .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
+                Picker("每局词数", selection: Binding(get: { model.count }, set: model.changeCount)) {
+                    ForEach(Array(MatchingService.counts), id: \.self) { count in
+                        Text("\(count)").tag(count)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("matching.count")
+            }
+
+            if model.source == .book {
+                Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+
+                if model.isLoadingBooks {
+                    ProgressView("正在读取词书…")
+                        .progressViewStyle(AppProgressViewStyle())
+                } else if model.hasLoadedBooks && model.books.isEmpty {
+                    Text("暂无可选词书，请先在生词本中添加词书，或更换来源。")
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                }
+
+                if let error = model.booksError {
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                        Text(error)
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.error)
+                        Button("重试词书列表") { Task { await model.loadBooks() } }
+                            .disabled(model.isLoadingBooks || !model.canConfigure)
+                    }
+                }
+
+                HStack {
+                    Text("词书")
+                        .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
+                    Spacer()
+                    Picker("词书", selection: Binding(get: { model.bookID }, set: model.changeBook)) {
+                        Text("请选择词书").tag(nil as String?)
+                        ForEach(model.books) { book in
+                            Text("\(book.name)（\(book.wordCount) 词）").tag(Optional(book.id))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .disabled(model.isLoadingBooks)
+                    .accessibilityIdentifier("matching.book")
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(!model.canConfigure)
+        .speakerCard()
     }
 
+    /// 抽词提示与错误信息：词数不足 8 个或实际词数少于请求时给出高对比提示。
+    @ViewBuilder
+    private var statusNotices: some View {
+        if let notice = model.notice {
+            Text(notice)
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .accessibilityIdentifier("matching.notice")
+        }
+        if let error = model.errorMessage {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.error)
+                .accessibilityIdentifier("matching.error")
+        }
+    }
+
+    // MARK: - 进行中与结算态
+
+    /// 开局后的核心内容：顶栏进度与重开、紧凑用时/换源条、等高 2 列配对网格与底部状态区。
     @ViewBuilder
     private func roundContent(_ game: MatchingGame) -> some View {
-        Text("已配对 \(game.matchedIDs.count) / \(game.words.count) · 错误 \(game.mistakes) 次")
-            .monospacedDigit()
-            .accessibilityIdentifier("matching.progress")
-        if game.isComplete {
-            Label("全部配对完成", systemImage: "checkmark.circle.fill")
-                .fontWeight(.semibold)
-            Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
+        // 对齐原型 .section 顶部进度行：左“配对进度  X / Y”粗体大字，右“重新开始 >”链接按钮。
+        HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+            Text("配对进度  \(game.matchedIDs.count) / \(game.words.count)")
+                .designFont(Tokens.Typography.titleSmall.size, relativeTo: .title3, weight: .bold)
                 .monospacedDigit()
-                .accessibilityIdentifier("matching.result")
-        } else {
-            // TimelineView 只刷新时间文字，不用累计 tick 计时；切到后台再回来仍按实际经过时间计算。
-            // 完成后此视图被移除，结算时间不再变化，也没有遗留的循环 Timer。
-            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                Text("用时 \(model.timeText)").monospacedDigit()
+                .accessibilityIdentifier("matching.progress")
+
+            Spacer(minLength: Tokens.Spacing.xs)
+
+            Button(action: startRound) {
+                HStack(spacing: Tokens.Spacing.xxs) {
+                    Text("重新开始")
+                    Image(systemName: "chevron.right")
+                        .designFont(Tokens.Typography.captionSize, relativeTo: .caption2, weight: .semibold)
+                }
+                .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
+                .foregroundStyle(model.canStart ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
             }
-            .accessibilityIdentifier("matching.time")
+            .buttonStyle(.plain)
+            .disabled(!model.canStart)
+            .accessibilityIdentifier("matching.restart")
         }
-        if game.mismatch != nil {
-            Label("这两个不匹配，请再试一次。累计错配 \(game.mistakes) 次。", systemImage: "xmark.circle")
-                .foregroundStyle(.red)
+        .frame(minHeight: 45)
+
+        // 紧凑元信息行：左侧实时显示用时与错配次数，右侧提供随时返回配置卡的“更换来源”入口。
+        HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+            if game.isComplete {
+                Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
+                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("matching.result")
+            } else {
+                // TimelineView 只负责刷新显示文本，不靠累计 tick 计时，后台切回仍按真实流逝时间计算。
+                TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                    Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .monospacedDigit()
+                }
+                .accessibilityIdentifier("matching.time")
+            }
+
+            Spacer(minLength: Tokens.Spacing.xs)
+
+            Button("更换来源") { model.endRound() }
+                .designFont(Tokens.Typography.labelSmall.size, relativeTo: .footnote, weight: .medium)
+                .foregroundStyle(model.isLoading ? Tokens.Colors.textSecondary : Tokens.Colors.primary)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                .disabled(model.isLoading)
+                .accessibilityIdentifier("matching.changeSource")
+        }
+
+        statusNotices
+
+        if model.isLoading {
+            ProgressView("正在重新抽词…")
+                .progressViewStyle(AppProgressViewStyle())
+        }
+
+        // 等高 2 列配对网格：使用 iOS 16 原生 Grid + GridRow，保证同行左右两卡严格等高、
+        // 并且在 Dynamic Type 大字号下依然保持 2 列不退化为单列，同时完整保留原有洗牌顺序。
+        Grid(horizontalSpacing: Tokens.Spacing.sm, verticalSpacing: Tokens.Spacing.sm) {
+            ForEach(MatchingCardPresentation.rows(for: game)) { row in
+                GridRow {
+                    card(row.word, isWord: true, game: game)
+                    card(row.meaning, isWord: false, game: game)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+
+        bottomFeedback(game)
+    }
+
+    /// 网格下方的居中提示或完成摘要卡。
+    @ViewBuilder
+    private func bottomFeedback(_ game: MatchingGame) -> some View {
+        switch MatchingCardPresentation.statusHint(for: game) {
+        case .playing(let message):
+            Text(message)
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.top, Tokens.Spacing.xs)
+
+        case .mismatch(let message):
+            Label(message, systemImage: "xmark.circle.fill")
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote, weight: .medium)
+                .foregroundStyle(Tokens.Colors.error)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.top, Tokens.Spacing.xs)
                 .accessibilityIdentifier("matching.mismatch")
-        }
-        // 两列各自保持本局洗牌顺序，已匹配卡保留位置并标记，避免其他卡突然移动导致误触。
-        // 不限制文字行数；较长释义和辅助功能大字体可以增高卡片并滚动查看。
-        HStack(alignment: .top, spacing: Tokens.Spacing.sm) {
+
+        case .complete(let message):
             VStack(spacing: Tokens.Spacing.sm) {
-                Text("单词").fontWeight(.semibold)
-                ForEach(game.words) { item in card(item, isWord: true, game: game) }
+                Label(message, systemImage: "checkmark.circle.fill")
+                    .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.success)
+
+                Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
+                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .monospacedDigit()
+
+                Button(action: startRound) {
+                    Text(model.isLoading ? "正在抽词…" : "再来一局").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.appPrimary)
+                .disabled(!model.canStart)
+                .accessibilityIdentifier("matching.start")
+
+                Button {
+                    model.endRound()
+                } label: {
+                    Text("更换来源或数量").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.appSecondary)
+                .disabled(model.isLoading)
             }
             .frame(maxWidth: .infinity)
-            VStack(spacing: Tokens.Spacing.sm) {
-                Text("释义").fontWeight(.semibold)
-                ForEach(game.meanings) { item in card(item, isWord: false, game: game) }
-            }
-            .frame(maxWidth: .infinity)
+            .speakerCard()
+            .padding(.top, Tokens.Spacing.xs)
         }
     }
 
+    /// 单张配对卡片：圆角 16pt、最小高度 84pt，内容居中并可随长释义或大字号自动撑高整行。
+    /// 四态全部采用 Speaker 语义颜色，彻底清除硬编码红蓝值。
     private func card(_ item: MatchingItem, isWord: Bool, game: MatchingGame) -> some View {
-        let matched = game.matchedIDs.contains(item.id)
-        let selected = (isWord ? game.selectedWordID : game.selectedMeaningID) == item.id
-        let mistaken = (isWord ? game.mismatch?.wordID : game.mismatch?.meaningID) == item.id
-        let border = mistaken ? Color.red : (selected ? Tokens.Colors.primary : Tokens.Colors.textTertiary)
+        let state = MatchingCardPresentation.state(itemID: item.id, isWord: isWord, game: game)
+        let title = isWord ? item.word : item.meaning
+        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.card)
+
         return Button {
             if isWord { model.selectWord(item.id) }
             else { model.selectMeaning(item.id) }
         } label: {
-            VStack(spacing: Tokens.Spacing.xxs) {
-                Text(verbatim: isWord ? item.word : item.meaning)
-                    .fixedSize(horizontal: false, vertical: true)
-                if matched { Label("已配对", systemImage: "checkmark") }
-                else if selected { Text("已选择") }
-                else if mistaken { Text("不匹配") }
+            Group {
+                if state == .matched {
+                    // 已配对卡在文案前展示绿勾，同时降透明度并保留占位，避免其他卡片跳位导致误触。
+                    HStack(spacing: Tokens.Spacing.xxs) {
+                        Image(systemName: "checkmark")
+                            .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .bold)
+                            .foregroundStyle(Tokens.Colors.success)
+                        Text(verbatim: title)
+                            .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .medium)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(verbatim: title)
+                        .designFont(
+                            Tokens.Typography.bodyTextMedium.size,
+                            relativeTo: .body,
+                            weight: state == .selected ? .bold : .medium
+                        )
+                        .foregroundStyle(cardForeground(for: state))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(Tokens.Spacing.sm)
-            .frame(maxWidth: .infinity, minHeight: 72)
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.button).stroke(border, lineWidth: selected || mistaken ? 2 : 1))
+            // maxHeight: .infinity 配合 GridRow 让同行较矮的卡片自动拉伸到与较高卡片完全等高。
+            .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity)
+            .background(cardBackground(for: state), in: shape)
+            .overlay {
+                if let strokeColor = cardBorderColor(for: state) {
+                    shape.strokeBorder(strokeColor, lineWidth: state == .mistaken ? 2 : 1)
+                }
+            }
+            .opacity(state == .matched ? 0.45 : 1)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .disabled(matched || game.isComplete)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(state == .matched || game.isComplete)
+        .accessibilityAddTraits(state == .selected ? .isSelected : [])
+        .accessibilityValue(cardAccessibilityValue(for: state))
         .accessibilityIdentifier("matching.\(isWord ? "word" : "meaning").\(item.id)")
     }
 
-    private var startTitle: String {
+    private func cardBackground(for state: MatchingCardVisualState) -> Color {
+        switch state {
+        case .selected: return Tokens.Colors.primary
+        case .mistaken: return Tokens.Colors.error.opacity(0.08)
+        case .normal, .matched: return Tokens.Colors.card
+        }
+    }
+
+    private func cardForeground(for state: MatchingCardVisualState) -> Color {
+        switch state {
+        case .selected: return Tokens.Colors.onPrimary
+        case .mistaken: return Tokens.Colors.error
+        case .normal, .matched: return Tokens.Colors.textPrimary
+        }
+    }
+
+    private func cardBorderColor(for state: MatchingCardVisualState) -> Color? {
+        switch state {
+        case .selected: return nil
+        case .mistaken: return Tokens.Colors.error
+        case .normal, .matched: return Tokens.Colors.border
+        }
+    }
+
+    private func cardAccessibilityValue(for state: MatchingCardVisualState) -> String {
+        switch state {
+        case .matched: return "已配对"
+        case .selected: return "已选择"
+        case .mistaken: return "不匹配"
+        case .normal: return ""
+        }
+    }
+
+    private var setupStartTitle: String {
         if model.isLoading { return "正在抽词…" }
-        if let game = model.game { return game.isComplete ? "再来一局（重新抽词）" : "结束本局并重新抽词" }
         return model.errorMessage == nil ? "开始配对" : "重新取题"
     }
 
