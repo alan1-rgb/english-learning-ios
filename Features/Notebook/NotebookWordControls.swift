@@ -2,11 +2,16 @@ import SwiftUI
 
 /// 图标按钮统一保留至少 44 × 44 点的触摸范围。
 /// 可见内容只有图标；VoiceOver 仍会读出动作与说明，自动化测试也可用稳定标识找到按钮。
+/// 支持自定义启用态和禁用态颜色，让“未掌握次色、已掌握绿色、发音主蓝色”都能清晰表达。
 struct NotebookIconButton: View {
     let symbol: String
     let label: String
     let hint: String
     let identifier: String
+    /// 按钮可点击时的图标颜色，默认使用 Speaker 主蓝色。
+    var tint: Color = Tokens.Colors.primary
+    /// 按钮不可点击时的图标颜色，默认使用 Speaker 第三级文字色。
+    var disabledTint: Color = Tokens.Colors.textTertiary
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -17,10 +22,10 @@ struct NotebookIconButton: View {
                 .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
                 .contentShape(Rectangle())
         }
-        // List 中显式使用无样式按钮，避免同一行的多个 Button 被系统合并为整行点击动作。
+        // 在滚动列表和 List 中都显式使用无样式按钮，避免同一行的多个按钮相互抢占点击。
         .buttonStyle(.plain)
-        // 无样式按钮需要明确区分禁用颜色；状态由外层 .disabled 通过环境传入。
-        .foregroundStyle(isEnabled ? Tokens.Colors.primary : Tokens.Colors.textTertiary)
+        // 无样式按钮不会自动变灰，这里按启用状态切换颜色；状态由外层 .disabled 传入。
+        .foregroundStyle(isEnabled ? tint : disabledTint)
         .accessibilityLabel(label)
         .accessibilityHint(hint)
         .accessibilityIdentifier(identifier)
@@ -50,7 +55,54 @@ struct NotebookPronunciationButton: View {
     }
 }
 
-/// 所有收藏、掌握操作都交给同一模型处理；视图不提前猜测成功，也不单独保存收藏副本。
+/// 单个收藏书签按钮：详情页导航栏右上角与组合操作区共用同一份写入逻辑，不提前猜测成功。
+@MainActor
+struct NotebookFavoriteButton: View {
+    let word: NotebookWord
+    @ObservedObject var model: NotebookModel
+    let identifierPrefix: String
+
+    var body: some View {
+        NotebookIconButton(
+            symbol: word.favorite ? "bookmark.fill" : "bookmark",
+            label: "\(word.favorite ? "取消收藏" : "添加收藏") \(word.word)",
+            hint: word.favorite ? "取消这个单词的收藏" : "收藏这个单词，方便以后复习",
+            identifier: "\(identifierPrefix).favorite.\(word.id)"
+        ) {
+            Task { await model.perform(word.favorite ? .unfavorite : .favorite, word: word) }
+        }
+        .disabled(!model.canMutate)
+        .accessibilityValue(word.favorite ? "已收藏" : "未收藏")
+    }
+}
+
+/// 单个掌握勾号按钮：未掌握显示次文字色勾号，已掌握显示 Speaker 成功绿实心勾并禁止重复提交。
+@MainActor
+struct NotebookMasterButton: View {
+    let word: NotebookWord
+    @ObservedObject var model: NotebookModel
+    let identifierPrefix: String
+
+    var body: some View {
+        let isMastered = word.status == .mastered
+        // 已掌握后虽然禁用按钮防止重复发请求，但仍保留成功绿，让用户一眼分辨状态。
+        NotebookIconButton(
+            symbol: isMastered ? "checkmark.circle.fill" : "checkmark",
+            label: isMastered ? "\(word.word) 已掌握" : "标记掌握 \(word.word)",
+            hint: isMastered ? "这个单词已经掌握" : "将这个单词移至已掌握",
+            identifier: "\(identifierPrefix).master.\(word.id)",
+            tint: isMastered ? Tokens.Colors.success : Tokens.Colors.textTertiary,
+            disabledTint: isMastered ? Tokens.Colors.success : Tokens.Colors.textTertiary
+        ) {
+            Task { await model.perform(.master, word: word) }
+        }
+        // 后端掌握协议是单向的，已掌握的词不再提交；其他写入进行中时由模型统一加锁。
+        .disabled(!model.canMutate || isMastered)
+        .accessibilityValue(isMastered ? "已掌握" : "未掌握")
+    }
+}
+
+/// 所有收藏、掌握操作都交给同一模型处理；保留组合容器供需要同时展示两个按钮的场景复用。
 @MainActor
 struct NotebookWordActions: View {
     let word: NotebookWord
@@ -59,34 +111,13 @@ struct NotebookWordActions: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            NotebookIconButton(
-                symbol: word.favorite ? "bookmark.fill" : "bookmark",
-                label: "\(word.favorite ? "取消收藏" : "添加收藏") \(word.word)",
-                hint: word.favorite ? "取消这个单词的收藏" : "收藏这个单词，方便以后复习",
-                identifier: "\(identifierPrefix).favorite.\(word.id)"
-            ) {
-                Task { await model.perform(word.favorite ? .unfavorite : .favorite, word: word) }
-            }
-            .disabled(!model.canMutate)
-            .accessibilityValue(word.favorite ? "已收藏" : "未收藏")
-
-            // 掌握状态用实心图标表示，禁用后也能区分“已经掌握”和“暂时无法操作”。
-            NotebookIconButton(
-                symbol: word.status == .mastered ? "checkmark.circle.fill" : "checkmark",
-                label: word.status == .mastered ? "\(word.word) 已掌握" : "标记掌握 \(word.word)",
-                hint: word.status == .mastered ? "这个单词已经掌握" : "将这个单词移至已掌握",
-                identifier: "\(identifierPrefix).master.\(word.id)"
-            ) {
-                Task { await model.perform(.master, word: word) }
-            }
-            // 已掌握的词保留图标，但不能重复提交；其他写入进行中时也由模型统一禁止操作。
-            .disabled(!model.canMutate || word.status == .mastered)
-            .accessibilityValue(word.status == .mastered ? "已掌握" : "未掌握")
+            NotebookFavoriteButton(word: word, model: model, identifierPrefix: identifierPrefix)
+            NotebookMasterButton(word: word, model: model, identifierPrefix: identifierPrefix)
         }
     }
 }
 
-/// 弹层遮住列表时也必须显示写入结果和刷新入口，用户才能理解按钮为何暂时不可用。
+/// 弹层或详情内也需要展示写入结果和刷新入口，让用户知道按钮为何暂时不可用。
 @MainActor
 struct NotebookMutationFeedback: View {
     @ObservedObject var model: NotebookModel
@@ -103,6 +134,55 @@ struct NotebookMutationFeedback: View {
                 Button("刷新最新状态") { Task { await model.refresh() } }
                     .disabled(model.isMutating)
             }
+        }
+    }
+}
+
+/// 生词本页面的纯展示计算辅助：与 SwiftUI 视图解耦，方便在单元测试里直接验证边界条件。
+enum NotebookPresentation {
+    /// 计算列表分节左侧的标题：
+    /// - 首次加载完成前显示当前分类名（例如“生词”）；
+    /// - 服务端还有下一页游标时，只报“已加载 N 词”，不把未去重的后端计数相加虚报总数；
+    /// - 全部加载完毕且无游标时，显示“共 N 词”。
+    static func sectionTitle(
+        filter: NotebookFilter,
+        loadedCount: Int,
+        hasLoaded: Bool,
+        hasMore: Bool
+    ) -> String {
+        guard hasLoaded else { return filter.title }
+        return hasMore ? "已加载 \(loadedCount) 词" : "共 \(loadedCount) 词"
+    }
+
+    /// 决定分节右侧是否显示“闪卡学习 >”入口：
+    /// 只有支持练习的分类（生词/错词），且当前已有词条或仍有下一页可拉取时才显示。
+    static func showsPracticeEntry(
+        filter: NotebookFilter,
+        loadedCount: Int,
+        hasMore: Bool
+    ) -> Bool {
+        filter.supportsPractice && (loadedCount > 0 || hasMore)
+    }
+
+    /// 格式化列表和详情里展示的音标：清理空白与转义后，缺失返回 nil；
+    /// 若原文未自带斜杠或中括号，补齐为 `/phonetic/`，与原型和查词页保持一致。
+    static func formattedPhonetic(_ raw: String?) -> String? {
+        guard let text = StudyText.readable(raw) else { return nil }
+        if text.hasPrefix("/") || text.hasPrefix("[") {
+            return text
+        }
+        return "/\(text)/"
+    }
+
+    /// 不同页签为空时的引导文案，默认生词页签直接沿用原型引导说明。
+    static func emptySubtitle(for filter: NotebookFilter) -> String {
+        switch filter {
+        case .favorite:
+            return "查词时点收藏，或在闪卡中标记重来。"
+        case .mistaken:
+            return "在闪卡中标记重来或困难的单词会收集在这里。"
+        case .mastered:
+            return "点击单词右侧的勾号，可将已熟悉单词移入已掌握。"
         }
     }
 }

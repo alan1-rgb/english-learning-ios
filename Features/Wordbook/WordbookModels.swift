@@ -45,11 +45,50 @@ struct WordbookWord: Decodable, Identifiable, Equatable {
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
     }
+
+    /// 转换为词典词条模型，直接复用 DictionaryPronunciationModel 的真人/TTS 朗读能力，
+    /// 不需要为了发声再额外发一次词条详情请求。
+    var dictionaryWord: DictionaryWord {
+        DictionaryWord(
+            id: id,
+            word: word,
+            phonetic: phonetic,
+            definition: definition,
+            translation: translation,
+            pos: pos,
+            collins: collins,
+            oxford: oxford,
+            bnc: bnc,
+            frq: frq,
+            exchange: exchange,
+            tags: tags,
+            source: source
+        )
+    }
 }
 
 struct WordbookPage: Decodable {
     let items: [WordbookWord]
     let nextAfterId: String?
+}
+
+/// 词书管理与词书内单词列表的纯展示辅助：不涉及网络与状态修改，便于单元测试直接验证。
+enum WordbookPresentation {
+    /// 生成词书单行副文案：在一行内同时展示词数与新词优先级，既保持原型紧凑单行，
+    /// 又让用户在不进入二级菜单的情况下直接看到当前优先级。
+    static func rowSubtitle(for book: Wordbook) -> String {
+        "\(book.wordCount) 词 · 优先级 \(book.newWordPriority)"
+    }
+
+    /// 格式化词书内单词的音标：清理空白与转义后，缺失返回 nil；
+    /// 若原文未带斜杠或中括号，补齐成 `/phonetic/`，与原型和生词本保持一致。
+    static func formattedPhonetic(_ raw: String?) -> String? {
+        guard let text = StudyText.readable(raw) else { return nil }
+        if text.hasPrefix("/") || text.hasPrefix("[") {
+            return text
+        }
+        return "/\(text)/"
+    }
 }
 
 /// 表单输入规则与 Java 校验保持一致，长度按 UTF-16 计算，中文或 emoji 不会绕过上限。
