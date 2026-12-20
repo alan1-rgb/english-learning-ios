@@ -3,42 +3,138 @@ import UIKit
 import XCTest
 @testable import EnglishLearning
 
-/// 真正挂载 Layout 测量短句与长句，避免仅断言常量却漏掉 SwiftUI 把短气泡撑满的问题。
+/// 真正挂载 Layout 测量短句、长句、多图换行与吸底待发区，
+/// 避免仅断言静态常量却漏掉 SwiftUI 实际布局把短气泡撑满或待发区漂浮的问题。
 @MainActor
 final class ChatCompactLayoutTests: XCTestCase {
-    func testShortBubbleFitsContentAndAlignsTrailing() async throws {
-        let frame = try await measureBubble(text: "Hi", width: 320)
-        XCTAssertLessThan(frame.width, 150)
+    /// 验证用户短消息只包裹正文内容并紧贴右侧，不被拉成整行蓝色色块。
+    func testShortUserBubbleFitsContentAndAlignsTrailing() async throws {
+        let frame = try await measureUserBubble(text: "Hi", width: 320)
+        XCTAssertLessThan(frame.width, 160)
         XCTAssertGreaterThan(frame.width, 24)
         XCTAssertEqual(frame.maxX, 320, accuracy: 1)
     }
 
-    func testLongBubbleWrapsWithinSeventyEightPercent() async throws {
-        let frame = try await measureBubble(text: String(repeating: "This is a long message. ", count: 12), width: 320)
-        XCTAssertLessThanOrEqual(frame.width, 320 * 0.78 + 1)
+    /// 验证用户长消息在 80% 宽度内自动折行，并保持右对齐。
+    func testLongUserBubbleWrapsWithinEightyPercent() async throws {
+        let frame = try await measureUserBubble(
+            text: String(repeating: "This is a long message. ", count: 12),
+            width: 320
+        )
+        XCTAssertLessThanOrEqual(frame.width, 320 * 0.80 + 1)
         XCTAssertGreaterThan(frame.height, 60)
         XCTAssertEqual(frame.maxX, 320, accuracy: 1)
     }
 
-    func testBubbleAdaptsToNarrowAndWideViewports() async throws {
-        for width: CGFloat in [240, 768] {
-            let frame = try await measureBubble(text: String(repeating: "宽度变化后仍然换行。", count: 25), width: width)
-            XCTAssertLessThanOrEqual(frame.width, width * 0.78 + 1)
+    /// 验证用户气泡在窄屏、标准屏与宽屏下均严格遵守 80% 最大宽与右对齐。
+    func testUserBubbleAdaptsToMultipleViewports() async throws {
+        for width: CGFloat in [240, 320, 393, 768] {
+            let frame = try await measureUserBubble(
+                text: String(repeating: "宽度变化后仍然换行。", count: 25),
+                width: width
+            )
+            XCTAssertLessThanOrEqual(frame.width, width * 0.80 + 1)
             XCTAssertEqual(frame.maxX, width, accuracy: 1)
         }
     }
 
-    func testToolbarHintOnlyAppearsWhileContentRemainsOnRight() {
-        XCTAssertTrue(ChatCompactLayout.showsTrailingHint(contentTrailingX: 700, viewportWidth: 320))
-        XCTAssertTrue(ChatCompactLayout.showsTrailingHint(contentTrailingX: 322, viewportWidth: 320))
-        XCTAssertFalse(ChatCompactLayout.showsTrailingHint(contentTrailingX: 320.5, viewportWidth: 320))
-        XCTAssertFalse(ChatCompactLayout.showsTrailingHint(contentTrailingX: 319, viewportWidth: 320))
-        XCTAssertFalse(ChatCompactLayout.showsTrailingHint(contentTrailingX: 200, viewportWidth: 768))
-        XCTAssertFalse(ChatCompactLayout.showsTrailingHint(contentTrailingX: .infinity, viewportWidth: 320))
-        XCTAssertFalse(ChatCompactLayout.showsTrailingHint(contentTrailingX: 300, viewportWidth: 0))
+    /// 验证 AI 短回复紧贴左侧按内容收缩，长回复在 90% 宽度内折行。
+    func testAssistantBubbleFitsShortContentAndWrapsWithinNinetyPercent() async throws {
+        let shortFrame = try await measureAssistantBubble(text: "Hello!", width: 320)
+        XCTAssertLessThan(shortFrame.width, 180)
+        XCTAssertGreaterThan(shortFrame.width, 30)
+        XCTAssertEqual(shortFrame.minX, 0, accuracy: 1)
+
+        for width: CGFloat in [240, 320, 393, 768] {
+            let longFrame = try await measureAssistantBubble(
+                text: String(repeating: "Here is a helpful reply for English practice. ", count: 10),
+                width: width
+            )
+            XCTAssertLessThanOrEqual(longFrame.width, width * 0.90 + 1)
+            XCTAssertGreaterThan(longFrame.height, 50)
+            XCTAssertEqual(longFrame.minX, 0, accuracy: 1)
+        }
     }
 
-    private func measureBubble(text: String, width: CGFloat) async throws -> CGRect {
+    /// 验证非对称气泡形状：用户气泡右下角为 5pt 小圆角（更贴近角点），AI 气泡左下角为 5pt 小圆角。
+    func testAsymmetricBubbleShapeDistinguishesUserAndAssistantTailCorner() {
+        let rect = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let userPath = ChatBubbleShape(isUser: true).path(in: rect)
+        let assistantPath = ChatBubbleShape(isUser: false).path(in: rect)
+
+        // 距离左下/右下角各 3pt 的采样点：20pt 大圆角会裁掉该点，而 5pt 小圆角会包含该点。
+        let nearBottomRight = CGPoint(x: 197, y: 97)
+        let nearBottomLeft = CGPoint(x: 3, y: 97)
+        XCTAssertTrue(userPath.contains(nearBottomRight), "用户气泡右下角应为 5pt 小圆角")
+        XCTAssertFalse(userPath.contains(nearBottomLeft), "用户气泡左下角应为 20pt 大圆角")
+        XCTAssertTrue(assistantPath.contains(nearBottomLeft), "AI 气泡左下角应为 5pt 小圆角")
+        XCTAssertFalse(assistantPath.contains(nearBottomRight), "AI 气泡右下角应为 20pt 大圆角")
+
+        // 验证内描边与零尺寸都不会产生无效路径。
+        XCTAssertFalse(ChatBubbleShape(isUser: true).inset(by: 1).path(in: rect).isEmpty)
+        XCTAssertTrue(ChatBubbleShape(isUser: true).path(in: .zero).isEmpty)
+    }
+
+    /// 验证已发图片自动换行布局：1 张 80×80 不会撑宽，3 张在窄容器内自动折成两行。
+    func testPhotoWrapLayoutKeepsSinglePhotoCompactAndWrapsMultiplePhotos() async throws {
+        let single = try await measurePhotoGrid(count: 1, maxWidth: 260)
+        XCTAssertEqual(single.width, 80, accuracy: 1)
+        XCTAssertEqual(single.height, 80, accuracy: 1)
+
+        // 220pt 宽只能放 2 张（80 + 8 + 80 = 168），第 3 张必须换到第二行（80 + 8 + 80 = 168 高）。
+        let wrapped = try await measurePhotoGrid(count: 3, maxWidth: 220)
+        XCTAssertEqual(wrapped.width, 168, accuracy: 1)
+        XCTAssertEqual(wrapped.height, 168, accuracy: 1)
+    }
+
+    /// 验证待发图片区在短对话时吸底贴近输入框，在长对话时紧跟最后一条消息向下延展。
+    func testPinnedDraftSticksToBottomForShortChatAndFlowsForLongChat() async throws {
+        let viewportHeight: CGFloat = 500
+        let insets = EdgeInsets(top: 8, leading: 16, bottom: 14, trailing: 16)
+
+        // 短对话：消息高 80，待发区高 110，远小于 500pt 视口，待发区应吸到视口底端附近（500 - 14 = 486）。
+        let shortResult = try await measurePinnedDraft(
+            viewportHeight: viewportHeight,
+            messageHeight: 80,
+            draftHeight: 110,
+            insets: insets
+        )
+        XCTAssertEqual(shortResult.container.height, viewportHeight, accuracy: 2)
+        XCTAssertEqual(shortResult.draft.maxY, viewportHeight - insets.bottom, accuracy: 2)
+
+        // 长对话：消息高 620，超过视口高度，待发区应位于消息下方，而非覆盖或强行卡在首屏。
+        let longResult = try await measurePinnedDraft(
+            viewportHeight: viewportHeight,
+            messageHeight: 620,
+            draftHeight: 110,
+            insets: insets
+        )
+        XCTAssertGreaterThan(longResult.container.height, viewportHeight)
+        XCTAssertGreaterThanOrEqual(longResult.draft.minY, insets.top + 620 + Tokens.Spacing.sm - 1)
+    }
+
+    /// 验证「显示回复翻译」占位开关默认关闭并可持久化，且不改动自动朗读默认开启与回复语言默认仅英文。
+    func testReplyTranslationPreferenceDefaultsFalseWithoutChangingAutoReadOrLanguage() {
+        let suite = "chat-compact-layout-tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            XCTFail("无法创建独立测试 UserDefaults")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let preferences = ChatReplyPreferences(defaults: defaults)
+        XCTAssertFalse(preferences.showReplyTranslation)
+        XCTAssertTrue(preferences.autoReadReplies)
+        XCTAssertEqual(preferences.language, .english)
+
+        preferences.showReplyTranslation = true
+        let restored = ChatReplyPreferences(defaults: defaults)
+        XCTAssertTrue(restored.showReplyTranslation)
+        XCTAssertTrue(restored.autoReadReplies)
+        XCTAssertEqual(restored.language, .english)
+    }
+
+    private func measureUserBubble(text: String, width: CGFloat) async throws -> CGRect {
         let probe = UIView()
         let content = ChatTrailingBubbleLayout {
             // 同时挂载正式的内联时间组件，验证 TimelineView 不会把短消息强行撑满。
@@ -49,20 +145,95 @@ final class ChatCompactLayoutTests: XCTestCase {
                 .background(ChatBubbleMeasurement(view: probe))
         }
         .frame(width: width)
+        return try await measure(content: content, probe: probe, windowSize: CGSize(width: width, height: 1_000))
+    }
+
+    private func measureAssistantBubble(text: String, width: CGFloat) async throws -> CGRect {
+        let probe = UIView()
+        let content = ChatLeadingBubbleLayout {
+            ChatInlineTimestampText(text: text, timestamp: ISO8601DateFormatter().string(from: Date()))
+                .font(.system(size: 16))
+                .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
+                .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
+                .background(ChatBubbleMeasurement(view: probe))
+        }
+        .frame(width: width)
+        return try await measure(content: content, probe: probe, windowSize: CGSize(width: width, height: 1_000))
+    }
+
+    private func measurePhotoGrid(count: Int, maxWidth: CGFloat) async throws -> CGRect {
+        let probe = UIView()
+        let content = ChatPhotoWrapLayout(spacing: ChatCompactLayout.photoGridSpacing) {
+            ForEach(0..<count, id: \.self) { _ in
+                Color.clear
+                    .frame(width: ChatCompactLayout.photoThumbSize, height: ChatCompactLayout.photoThumbSize)
+            }
+        }
+        .background(ChatBubbleMeasurement(view: probe))
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        return try await measure(content: content, probe: probe, windowSize: CGSize(width: maxWidth, height: 600))
+    }
+
+    private func measurePinnedDraft(viewportHeight: CGFloat, messageHeight: CGFloat,
+                                    draftHeight: CGFloat, insets: EdgeInsets) async throws -> (container: CGRect, draft: CGRect) {
+        let containerProbe = UIView()
+        let draftProbe = UIView()
+        // 放进真实 ScrollView 中测量，完全复现聊天详情页的无上限垂直提案环境。
+        let content = ScrollView {
+            ChatPinnedDraftStack(
+                viewportHeight: viewportHeight,
+                pinsDraftToBottom: true,
+                contentInsets: insets
+            ) {
+                Color.clear.frame(height: messageHeight)
+            } draft: {
+                Color.clear
+                    .frame(height: draftHeight)
+                    .background(ChatBubbleMeasurement(view: draftProbe))
+            }
+            .background(ChatBubbleMeasurement(view: containerProbe))
+        }
+        .frame(width: 360, height: viewportHeight)
+        .ignoresSafeArea()
+
         let controller = UIHostingController(rootView: content)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: width, height: 1_000)
+        window.frame = CGRect(x: 0, y: 0, width: 360, height: viewportHeight)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        for _ in 0..<30 {
+            window.layoutIfNeeded()
+            if containerProbe.bounds.height > 0 && draftProbe.bounds.height > 0 {
+                // 使用相对容器左上角的坐标，彻底避免窗口安全区或居中排版造成的绝对 Y 偏移。
+                let draftInContainer = draftProbe.convert(draftProbe.bounds, to: containerProbe)
+                return (containerProbe.bounds, draftInContainer)
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("吸底待发区未完成布局")
+        return (.zero, .zero)
+    }
+
+    private func measure<V: View>(content: V, probe: UIView, windowSize: CGSize) async throws -> CGRect {
+        let controller = UIHostingController(rootView: content)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: windowSize)
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         // 等待 UIKit/SwiftUI 首轮布局；短间隔只用于 XCTest，不改变产品的布局时序。
         for _ in 0..<30 {
             window.layoutIfNeeded()
-            if probe.bounds.width > 0 { return probe.convert(probe.bounds, to: window) }
+            if probe.bounds.width > 0 && probe.bounds.height > 0 {
+                return probe.convert(probe.bounds, to: window)
+            }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTFail("气泡未完成布局")
+        XCTFail("被测视图未完成布局")
         return .zero
     }
 }

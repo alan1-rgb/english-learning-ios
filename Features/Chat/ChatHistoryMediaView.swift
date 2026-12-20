@@ -46,11 +46,14 @@ struct ChatHistoryAudioButton: View {
 }
 
 /// 历史可能包含纯图片轮次，不能因没有正文而留白。媒体仍走 Bearer 鉴权，不使用 AsyncImage 直连。
+/// 新增 `thumbnailSize` 参数支持原型 80×80 方格缩略图模式，同时保持默认 `nil` 兼容旧调用。
 @MainActor
 struct ChatHistoryImageView: View {
     let image: ChatImage
     let service: ChatService
     var localData: Data? = nil
+    /// 传入固定边长（如 80pt）时，按方格裁切铺满显示；为 nil 时按原比例自适应最大高 160pt。
+    var thumbnailSize: CGFloat? = nil
     @State private var showsPreview = false
     @State private var thumbnail: UIImage?
     @State private var loadGeneration = UUID()
@@ -58,6 +61,59 @@ struct ChatHistoryImageView: View {
     @State private var retryCount = 0
 
     var body: some View {
+        Group {
+            if let size = thumbnailSize {
+                squareThumbContent(size: size)
+            } else {
+                standardContent
+            }
+        }
+        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+        .task(id: retryCount) { await load() }
+    }
+
+    /// 紧凑方格缩略图模式（例如 80×80pt 圆角 12pt）：加载态与重试态也严格约束在方格内，不撑歪气泡。
+    @ViewBuilder
+    private func squareThumbContent(size: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+        if let thumbnail = thumbnail {
+            Button { showsPreview = true } label: {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipped()
+                    .clipShape(shape)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("用户发送的图片，点击查看大图")
+            .sheet(isPresented: $showsPreview) { ChatImagePreviewView(image: thumbnail) }
+        } else if errorMessage != nil {
+            Button { retryCount += 1 } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text("重试")
+                        .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                }
+                .frame(width: size, height: size)
+                .background(Tokens.Colors.card.opacity(0.24), in: shape)
+                .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("图片加载失败，点此重试")
+        } else {
+            ZStack {
+                shape.fill(Tokens.Colors.card.opacity(0.24))
+                ProgressView()
+            }
+            .frame(width: size, height: size)
+            .accessibilityLabel("正在加载图片")
+        }
+    }
+
+    /// 兼容未指定固定边长的默认展示模式。
+    private var standardContent: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             if let thumbnail = thumbnail {
                 Button { showsPreview = true } label: {
@@ -77,8 +133,6 @@ struct ChatHistoryImageView: View {
                 ProgressView("正在加载图片…")
             }
         }
-        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-        .task(id: retryCount) { await load() }
     }
 
     private func load() async {
