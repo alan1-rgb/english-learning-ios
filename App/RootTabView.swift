@@ -64,6 +64,18 @@ struct RootTabView: View {
         }
     }
 
+    /// 首页与学习 Tab 共用同一份聚合页依赖，确保单词中心、今日学习摘要和正在进行的闪卡队列始终同步。
+    private var hubDependencies: LearningHubDependencies {
+        LearningHubDependencies(
+            today: today,
+            study: study,
+            lessons: lessonsService,
+            history: history,
+            chat: chatService,
+            dictionary: lessonsService.dictionaryService
+        )
+    }
+
     @ViewBuilder
     private func page(for tab: AppTab) -> some View {
         switch tab {
@@ -71,16 +83,16 @@ struct RootTabView: View {
             // 两个 hub 使用当前登录已持有的依赖；从 hub 打开闪卡仍操作学习 Tab 的同一个模型。
             // 词典服务由已有课文服务提供，继续使用绑定当前登录的客户端；根视图没有独立的同名属性。
             HomeView(model: today, service: lessonsService, history: history,
-                     hubs: LearningHubDependencies(today: today, study: study, lessons: lessonsService,
-                                                   history: history, chat: chatService,
-                                                   dictionary: lessonsService.dictionaryService),
+                     hubs: hubDependencies,
                      navigationClient: navigationClient, showAllCourses: showAllCourses,
                      showChatHistory: { selection = .chat }) { scope in
                 // 同范围保留当前进度；待确认提交禁止切换范围，但仍可返回该卡重试。
                 study.open(scope: scope)
                 selection = .study
             }
-        case .study: StudyView(model: study)
+        case .study:
+            // 学习 Tab 注入同一份依赖，点击“单词中心”或“单词工具”内入口时直接复用共享队列与账号会话。
+            StudyView(model: study, hubs: hubDependencies)
         case .lessons:
             LessonsView(service: lessonsService, history: history)
                 .id(coursesNavigationID)

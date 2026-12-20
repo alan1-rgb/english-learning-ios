@@ -22,7 +22,17 @@ struct DictionaryLookupView: View {
     let showsTagBrowsing: Bool
     @State private var query: String
     @State private var retry = 0
+    /// 记录当前点选进入详情页的词条 ID，配合 iOS 16 的 navigationDestination(isPresented:) 推入详情页。
+    /// 这样左侧词条区和右侧发音按钮可以并列在同一列表行里，互不抢占点击事件。
+    @State private var selectedWordID: String?
+    /// 记录正在播报的词条 ID，仅把对应行的发音图标切换为停止态。
+    @State private var speakingWordID: String?
     @StateObject private var model: DictionarySearchModel
+    /// 整个查词页共用一台发音播放器，避免连续点击多行时多个声音叠加播放。
+    @StateObject private var pronunciation: DictionaryPronunciationModel
+    @EnvironmentObject private var session: AuthSession
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(service: DictionaryService, initialQuery: String = "", lessonSource: DictionaryLessonSource? = nil,
          showsTagBrowsing: Bool = false) {
@@ -31,10 +41,67 @@ struct DictionaryLookupView: View {
         self.showsTagBrowsing = showsTagBrowsing
         _query = State(initialValue: initialQuery)
         _model = StateObject(wrappedValue: DictionarySearchModel(fetch: service.search))
+        _pronunciation = StateObject(wrappedValue: DictionaryPronunciationModel(service: service))
     }
 
     var body: some View {
         List {
+            // 搜索状态与搜索结果优先占据首屏；按标签浏览收拢到列表底部次要位置。
+            switch model.phase {
+            case .idle:
+                Section {
+                    Text("输入英文单词，查看释义和发音。")
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                }
+                .listRowBackground(Tokens.Colors.card)
+            case .waiting, .loading:
+                Section {
+                    ProgressView("正在查词…")
+                }
+                .listRowBackground(Tokens.Colors.card)
+            case .empty:
+                Section {
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                        Text("没有找到符合条件的词条")
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                        Text("请检查拼写，或稍后重试。")
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                        Button("重新查询") { retry += 1 }
+                            .buttonStyle(.appSecondary)
+                    }
+                    .accessibilityIdentifier("dictionary.empty")
+                }
+                .listRowBackground(Tokens.Colors.card)
+            case .failed:
+                Section {
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                        Text("查词失败，请检查网络后重试。")
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                        Button("重试") { retry += 1 }
+                            .buttonStyle(.appSecondary)
+                    }
+                    .accessibilityIdentifier("dictionary.error")
+                }
+                .listRowBackground(Tokens.Colors.card)
+            case .results:
+                // 与原型一致：结果区带“搜索结果”分节标题，并在每行右侧提供独立的 44×44 发音按钮。
+                Section {
+                    if let notice = pronunciation.notice {
+                        Text(notice)
+                            .font(.footnote)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                    }
+                    ForEach(model.results) { word in
+                        resultRow(word)
+                    }
+                } header: {
+                    Text("搜索结果")
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                }
+                .listRowBackground(Tokens.Colors.card)
+            }
+
+            // 按标签浏览词库收拢到查词页底部次要区域，保留旧入口但不抢占搜索首屏。
             if showsTagBrowsing {
                 Section {
                     NavigationLink {
@@ -42,64 +109,157 @@ struct DictionaryLookupView: View {
                     } label: {
                         Label("按标签浏览词库", systemImage: "tag")
                             .foregroundStyle(Tokens.Colors.textPrimary)
+                            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                     }
                     .accessibilityIdentifier("dictionary.browseTags")
+                } header: {
+                    Text("分类浏览")
+                        .foregroundStyle(Tokens.Colors.textTertiary)
                 }
                 .listRowBackground(Tokens.Colors.card)
-            }
-            switch model.phase {
-            case .idle:
-                Text("输入英文单词，查看释义和发音。")
-                    .foregroundStyle(Tokens.Colors.textSecondary)
-            case .waiting, .loading:
-                ProgressView("正在查词…")
-            case .empty:
-                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                    Text("没有找到符合条件的词条")
-                    Text("请检查拼写，或稍后重试。")
-                        .foregroundStyle(Tokens.Colors.textSecondary)
-                    Button("重新查询") { retry += 1 }
-                        .buttonStyle(.appSecondary)
-                }
-                .accessibilityIdentifier("dictionary.empty")
-            case .failed:
-                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                    Text("查词失败，请检查网络后重试。")
-                    Button("重试") { retry += 1 }
-                        .buttonStyle(.appSecondary)
-                }
-                .accessibilityIdentifier("dictionary.error")
-            case .results:
-                ForEach(model.results) { word in
-                    NavigationLink {
-                        DictionaryWordDetailView(wordID: word.id, service: service, lessonSource: lessonSource)
-                    } label: {
-                        DictionaryResultRow(word: word)
-                    }
-                    .listRowBackground(Tokens.Colors.card)
-                }
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
-        .navigationTitle("词典")
+        .navigationTitle("查词")
+        .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) {
-            // 系统 searchable 无法套用 Speaker 的框外标签和边框；替换为同一 query 的输入控件。
-            // 搜索仍由下方 SearchIdentity 任务响应文字变化，原有防抖、取消与重试逻辑无需复制。
+            searchBar
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { selectedWordID != nil },
+            set: { if !$0 { selectedWordID = nil } }
+        )) {
+            if let wordID = selectedWordID {
+                DictionaryWordDetailView(wordID: wordID, service: service, lessonSource: lessonSource)
+            }
+        }
+        // 输入与显式重试都是任务身份的一部分，系统在身份改变时先取消旧任务。
+        .task(id: SearchIdentity(query: query, retry: retry)) { await model.search(query) }
+        .onDisappear {
+            model.cancel()
+            pronunciation.stop()
+            speakingWordID = nil
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                pronunciation.stop()
+                speakingWordID = nil
+            }
+        }
+        .onChange(of: session.readingPreferences.pronunciationAccent) { _ in
+            pronunciation.stop()
+            speakingWordID = nil
+        }
+        .onChange(of: pronunciation.isBusy) { busy in
+            if !busy { speakingWordID = nil }
+        }
+    }
+
+    /// 顶部单行圆角搜索栏：左放大镜 + 输入框 + 非空时右侧一键清空按钮，配色严格采用 Speaker 令牌。
+    private var searchBar: some View {
+        HStack(spacing: Tokens.Spacing.xs) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .accessibilityHidden(true)
+
             TextField("输入英文单词", text: $query)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .speakerInputStyle(label: "查词")
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                .accessibilityLabel("搜索英文单词")
                 .accessibilityIdentifier("dictionary.query")
-                .padding(Tokens.Spacing.md)
-                .background(Tokens.Colors.background)
+
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    pronunciation.stop()
+                    speakingWordID = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+                .accessibilityIdentifier("dictionary.clear")
+            }
         }
-        // 输入与显式重试都是任务身份的一部分，系统在身份改变时先取消旧任务。
-        .task(id: SearchIdentity(query: query, retry: retry)) { await model.search(query) }
-        .onDisappear { model.cancel() }
+        .padding(.leading, Tokens.Spacing.sm)
+        .padding(.trailing, query.isEmpty ? Tokens.Spacing.sm : Tokens.Spacing.xxs)
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.Radius.button)
+                .stroke(Tokens.Colors.border, lineWidth: 1)
+        )
+        .padding(.horizontal, Tokens.Spacing.md)
+        .padding(.vertical, Tokens.Spacing.xs)
+        .background(Tokens.Colors.background)
+    }
+
+    /// 单条查词结果行：左侧整块文字跳转详情页，右侧 44×44 图标按钮独立播报/停止发音。
+    /// SwiftUI List 中同一行并列两个 Button 时，必须显式声明 .buttonStyle(.borderless) 才能分别触发。
+    @ViewBuilder
+    private func resultRow(_ word: DictionaryWord) -> some View {
+        let isSpeaking = speakingWordID == word.id && pronunciation.isBusy
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    resultLinkButton(word)
+                    resultPronunciationButton(word, isSpeaking: isSpeaking)
+                }
+            } else {
+                HStack(alignment: .center, spacing: Tokens.Spacing.xs) {
+                    resultLinkButton(word)
+                    resultPronunciationButton(word, isSpeaking: isSpeaking)
+                }
+            }
+        }
+        .listRowInsets(EdgeInsets(top: Tokens.Spacing.xs, leading: Tokens.Spacing.md,
+                                  bottom: Tokens.Spacing.xs, trailing: Tokens.Spacing.xs))
+    }
+
+    private func resultLinkButton(_ word: DictionaryWord) -> some View {
+        Button {
+            pronunciation.stop()
+            speakingWordID = nil
+            selectedWordID = word.id
+        } label: {
+            DictionaryResultRow(word: word)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityHint("查看单词详情")
+        .accessibilityIdentifier("dictionary.result.\(word.id)")
+    }
+
+    private func resultPronunciationButton(_ word: DictionaryWord, isSpeaking: Bool) -> some View {
+        Button {
+            if isSpeaking {
+                pronunciation.stop()
+                speakingWordID = nil
+            } else {
+                speakingWordID = word.id
+                pronunciation.play(word: word, accent: session.readingPreferences.pronunciationAccent)
+            }
+        } label: {
+            Image(systemName: isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
+                .font(.body)
+                .foregroundStyle(Tokens.Colors.primary)
+                .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(isSpeaking ? "停止朗读 \(word.word)" : "朗读 \(word.word)")
+        .accessibilityHint("按照当前发音偏好朗读这个单词")
+        .accessibilityIdentifier("dictionary.result.pronunciation.\(word.id)")
     }
 
     private struct SearchIdentity: Equatable {
@@ -109,21 +269,50 @@ struct DictionaryLookupView: View {
 }
 
 /// 搜索结果组件只展示服务端返回的词头；有道缓存命中仍然显示来源。
+/// 常规字号下词头与音标同行排布，长词或辅助大字号自动折行，避免截断。
 struct DictionaryResultRow: View {
     let word: DictionaryWord
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Text(word.word).font(.headline).foregroundStyle(Tokens.Colors.textPrimary)
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             if let phonetic = DictionaryText.readable(word.phonetic) {
-                Text(phonetic).font(.subheadline).foregroundStyle(Tokens.Colors.textSecondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
+                        Text(word.word)
+                            .font(.headline)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .fixedSize()
+                        Text(phonetic)
+                            .font(.subheadline)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                        Text(word.word)
+                            .font(.headline)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                        Text(phonetic)
+                            .font(.subheadline)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                    }
+                }
+            } else {
+                Text(word.word)
+                    .font(.headline)
+                    .foregroundStyle(Tokens.Colors.textPrimary)
             }
-            Text(word.summary).font(.subheadline).lineLimit(2)
-                .foregroundStyle(Tokens.Colors.textSecondary)
+
+            Text(word.summary)
+                .font(.subheadline)
+                .lineLimit(2)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+
             if word.isYoudao {
-                Text("来源：有道词典").font(.caption).foregroundStyle(Tokens.Colors.textTertiary)
+                Text("来源：有道词典")
+                    .font(.caption)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
             }
         }
-        .padding(.vertical, Tokens.Spacing.xs)
+        .padding(.vertical, Tokens.Spacing.xxs)
     }
 }

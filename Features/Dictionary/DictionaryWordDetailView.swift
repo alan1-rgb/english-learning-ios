@@ -27,37 +27,86 @@ struct DictionaryWordDetailView: View {
     }
 
     var body: some View {
-        // 用间距明确的区块代替系统分组 List，释义不再为每一行预留 44 点点击高度。
+        // 按原型组织单词详情：首屏主卡（词头 + 可点音标发音 + 中文核心释义）、
+        // 卡外分节“英文释义”、“例句”、默认折叠“词形变化”与“词条信息与更多设置”、底部全宽“标记为已掌握”次按钮。
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                 if let word = model.word {
-                    CompactWordDetailHeader(word: word.word, phonetic: word.phonetic) {
-                        pronunciationButton(word)
-                        notebookButtons
-                    }
-                    if word.isYoudao {
-                        Text("来源：有道词典").font(.caption).foregroundStyle(Tokens.Colors.textTertiary)
-                    }
+                    WordDetailPrimaryCard(
+                        word: word,
+                        isSpeaking: pronunciation.isBusy,
+                        onPronounce: { togglePronunciation(word) }
+                    )
+
                     detailFeedback
-                    DictionaryWordContent(word: word)
-                    CompactWordDetailBlock(title: "更多操作") {
-                        // 低频选项折叠显示；课文来源收藏统一由词头按钮处理，避免重复状态。
-                        DisclosureGroup("发音与词书设置") {
-                            // 直接观察嵌套偏好对象，避免仅观察 AuthSession 时漏掉口音变化。
-                            DictionaryDetailAccentPicker(preferences: session.readingPreferences, onChange: pronunciation.stop)
-                            DictionaryCollectionView(model: collection, showsSourceFavorite: false)
+
+                    if !word.definitionLines.isEmpty {
+                        WordDetailSection(title: "英文释义") {
+                            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                                ForEach(Array(word.definitionLines.enumerated()), id: \.offset) { _, line in
+                                    Text(line)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
                         }
                     }
-                    CompactWordDetailBlock(title: "AI 例句") {
-                        ExamplesCapabilityView(model: examples)
-                        ExamplesEntryView(model: examples, target: .word(id: word.id),
-                                          onWillOpen: pronunciation.stop, onWillRead: pronunciation.stop)
+
+                    // 按原型把例句上移至英文释义下方，复用既有的 AI 例句能力检查与朗读互斥逻辑。
+                    WordDetailSection(title: "例句") {
+                        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                            ExamplesCapabilityView(model: examples)
+                            ExamplesEntryView(
+                                model: examples,
+                                target: .word(id: word.id),
+                                onWillOpen: pronunciation.stop,
+                                onWillRead: pronunciation.stop
+                            )
+                        }
                     }
+
+                    // 词形变化默认折叠，点击展开后展示已解析词形和原始词形数据，不丢失任何信息。
+                    if let exchange = DictionaryText.readable(word.exchange) {
+                        WordDetailFormsCard(forms: word.forms, rawExchange: exchange)
+                    }
+
+                    // 词条元数据、口音切换与加入词书收拢在默认折叠卡片中，保持首屏简洁且不删旧功能。
+                    WordDetailMoreCard(
+                        metadata: word.metadata,
+                        preferences: session.readingPreferences,
+                        collection: collection,
+                        onAccentChange: pronunciation.stop
+                    )
+
+                    // 底部全宽次按钮：沿用后端已掌握单向写入协议（已掌握后禁用，防止重复写入）。
+                    Button {
+                        Task { await notebookState.markMastered() }
+                    } label: {
+                        Label(
+                            notebookState.mastered ? "已掌握" : "标记为已掌握",
+                            systemImage: notebookState.mastered ? "checkmark.circle.fill" : "checkmark"
+                        )
+                    }
+                    .buttonStyle(.appSecondary)
+                    .disabled(!notebookState.hasLoaded || notebookState.isBusy || notebookState.mastered)
+                    .accessibilityLabel(notebookState.mastered ? "已掌握" : "标记为已掌握")
+                    .accessibilityHint("将这个单词移至已掌握")
+                    .accessibilityValue(notebookState.hasLoaded ? (notebookState.mastered ? "已掌握" : "未掌握") : "状态未读取")
+                    .accessibilityIdentifier("dictionary.master")
                 } else if let message = model.errorMessage {
-                    Text(message).foregroundStyle(Tokens.Colors.error)
-                    Button("重试加载") { retry += 1 }
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                        Text(message)
+                            .foregroundStyle(Tokens.Colors.error)
+                        Button("重试加载") { retry += 1 }
+                            .buttonStyle(.appSecondary)
+                    }
+                    .speakerCard()
                 } else {
                     ProgressView("正在读取词条…")
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, Tokens.Spacing.xl)
                 }
             }
             .padding(Tokens.Spacing.md)
@@ -65,8 +114,26 @@ struct DictionaryWordDetailView: View {
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
-        .navigationTitle("词条详情")
+        .navigationTitle("单词详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // 按原型将收藏书签按钮移至导航栏右上角，继续复用真实账号收藏状态与课文来源透传。
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task { await notebookState.toggleFavorite() }
+                } label: {
+                    Image(systemName: notebookState.favorite ? "bookmark.fill" : "bookmark")
+                        .foregroundStyle(Tokens.Colors.primary)
+                        .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!notebookState.hasLoaded || notebookState.isBusy)
+                .accessibilityLabel(notebookState.favorite ? "取消收藏" : "添加收藏")
+                .accessibilityHint("更新这个单词的生词本收藏")
+                .accessibilityValue(notebookState.hasLoaded ? (notebookState.favorite ? "已收藏" : "未收藏") : "状态未读取")
+                .accessibilityIdentifier("dictionary.favorite")
+            }
+        }
         .task(id: DetailIdentity(id: wordID, retry: retry)) {
             pronunciation.stop()
             await model.load(id: wordID)
@@ -92,56 +159,208 @@ struct DictionaryWordDetailView: View {
         }
     }
 
-    // 图标只压缩可见内容，仍复用 44 × 44 点点击区域，并保留加载/停止发音语义。
-    private func pronunciationButton(_ word: DictionaryWord) -> some View {
-        NotebookIconButton(
-            symbol: pronunciation.isBusy ? "stop.fill" : "speaker.wave.2.fill",
-            label: pronunciation.isBusy ? "停止发音" : "朗读 \(word.word)",
-            hint: "按照当前发音偏好朗读这个单词", identifier: "dictionary.pronunciation"
-        ) {
-            if pronunciation.isBusy { pronunciation.stop() }
-            else { pronunciation.play(word: word, accent: session.readingPreferences.pronunciationAccent) }
-        }
-    }
-
-    private var notebookButtons: some View {
-        HStack(spacing: 0) {
-            NotebookIconButton(
-                symbol: notebookState.favorite ? "bookmark.fill" : "bookmark",
-                label: notebookState.favorite ? "取消收藏" : "添加收藏", hint: "更新这个单词的生词本收藏",
-                identifier: "dictionary.favorite"
-            ) { Task { await notebookState.toggleFavorite() } }
-            .disabled(!notebookState.hasLoaded || notebookState.isBusy)
-            .accessibilityValue(notebookState.hasLoaded ? (notebookState.favorite ? "已收藏" : "未收藏") : "状态未读取")
-            NotebookIconButton(
-                symbol: notebookState.mastered ? "checkmark.circle.fill" : "checkmark",
-                label: notebookState.mastered ? "已掌握" : "标记掌握", hint: "将这个单词移至已掌握",
-                identifier: "dictionary.master"
-            ) { Task { await notebookState.markMastered() } }
-            .disabled(!notebookState.hasLoaded || notebookState.isBusy || notebookState.mastered)
-            .accessibilityValue(notebookState.hasLoaded ? (notebookState.mastered ? "已掌握" : "未掌握") : "状态未读取")
+    private func togglePronunciation(_ word: DictionaryWord) {
+        if pronunciation.isBusy {
+            pronunciation.stop()
+        } else {
+            pronunciation.play(word: word, accent: session.readingPreferences.pronunciationAccent)
         }
     }
 
     @ViewBuilder private var detailFeedback: some View {
         // 反馈只在需要时占高度；状态加载失败时继续显示词义，并提供明确的人工重试。
-        if notebookState.isBusy { ProgressView("正在更新单词状态…") }
-        if let message = notebookState.errorMessage {
-            Text(message).font(.footnote).foregroundStyle(Tokens.Colors.error)
-            Button("刷新单词状态") { Task { await notebookState.load() } }
-                .disabled(notebookState.isBusy)
-        }
-        if let notice = notebookState.notice {
-            Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.primary)
-        }
-        if let notice = pronunciation.notice {
-            Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
+        if notebookState.isBusy || notebookState.errorMessage != nil || notebookState.notice != nil || pronunciation.notice != nil {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                if notebookState.isBusy { ProgressView("正在更新单词状态…") }
+                if let message = notebookState.errorMessage {
+                    Text(message).font(.footnote).foregroundStyle(Tokens.Colors.error)
+                    Button("刷新单词状态") { Task { await notebookState.load() } }
+                        .disabled(notebookState.isBusy)
+                }
+                if let notice = notebookState.notice {
+                    Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.primary)
+                }
+                if let notice = pronunciation.notice {
+                    Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
+                }
+            }
         }
     }
 
     private struct DetailIdentity: Equatable {
         let id: String
         let retry: Int
+    }
+}
+
+/// 单词详情首屏主卡：合并大号词头、整行可点音标发音按钮与中文核心释义，对齐原型首屏层次。
+struct WordDetailPrimaryCard: View {
+    let word: DictionaryWord
+    let isSpeaking: Bool
+    let onPronounce: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            Text(word.word)
+                .designFont(Tokens.Typography.headlineMedium.size, relativeTo: .largeTitle, weight: .bold)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // 整行可点音标发音按钮：保证最小 44pt 触控高度；即使词条无音标，也保留“朗读发音”可点入口。
+            Button(action: onPronounce) {
+                HStack(spacing: Tokens.Spacing.xs) {
+                    Text(formattedPhonetic ?? "朗读发音")
+                        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .medium)
+                        .multilineTextAlignment(.leading)
+                    Image(systemName: isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(Tokens.Colors.primary)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isSpeaking ? "停止发音" : "朗读 \(word.word)")
+            .accessibilityHint("按照当前发音偏好朗读这个单词")
+            .accessibilityIdentifier("dictionary.pronunciation")
+
+            if word.isYoudao {
+                Text("来源：有道词典")
+                    .font(.caption)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+            }
+
+            Rectangle()
+                .fill(Tokens.Colors.border)
+                .frame(height: 1)
+                .padding(.vertical, Tokens.Spacing.xxs)
+
+            // 中文核心释义直接融入首屏主卡，不再拆成独立卡片。
+            if word.translationLines.isEmpty {
+                Text("暂无中文释义")
+                    .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+            } else {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    ForEach(Array(word.translationLines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .speakerCard()
+        .accessibilityIdentifier("word.detail.primaryCard")
+    }
+
+    /// 如果后端返回的音标没有自带斜杠或中括号，补齐成 `/phonetic/` 形式，贴合原型样式。
+    private var formattedPhonetic: String? {
+        guard let raw = DictionaryText.readable(word.phonetic) else { return nil }
+        if raw.hasPrefix("/") || raw.hasPrefix("[") {
+            return raw
+        }
+        return "/\(raw)/"
+    }
+}
+
+/// 卡外小标题 + Speaker 圆角卡片的分节容器，对应原型里的英文释义、例句区块。
+struct WordDetailSection<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            Text(title)
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .padding(.horizontal, Tokens.Spacing.xxs)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .speakerCard()
+        }
+    }
+}
+
+/// 词形变化折叠卡片：按原型默认收起，展开后显示结构化词形及原始词形数据。
+struct WordDetailFormsCard: View {
+    let forms: [DictionaryWordForm]
+    let rawExchange: String
+    @State private var isExpanded = false
+
+    var body: some View {
+        DisclosureGroup("词形变化", isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                ForEach(Array(forms.enumerated()), id: \.offset) { _, form in
+                    HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
+                        Text(form.title)
+                            .font(.caption)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                        Text(form.values.joined(separator: "、"))
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .textSelection(.enabled)
+                    }
+                }
+                // 未知编码不乱猜，仍提供原始数据展开供核对。
+                DisclosureGroup("原始词形数据") {
+                    Text(rawExchange)
+                        .font(.footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .textSelection(.enabled)
+                }
+                .font(.footnote)
+            }
+            .padding(.top, Tokens.Spacing.xs)
+        }
+        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .speakerCard()
+        .accessibilityIdentifier("word.detail.forms")
+    }
+}
+
+/// 词条元数据、口音设置与加入词书统一收拢在默认折叠卡片中，避免干扰首屏阅读，同时保留全部功能。
+@MainActor
+private struct WordDetailMoreCard: View {
+    let metadata: [DictionaryField]
+    @ObservedObject var preferences: TTSReadingPreferences
+    @ObservedObject var collection: DictionaryCollectionModel
+    let onAccentChange: () -> Void
+    @State private var isExpanded = false
+
+    var body: some View {
+        DisclosureGroup("词条信息与更多设置", isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    ForEach(metadata) { field in
+                        HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
+                            Text(field.title)
+                                .font(.caption)
+                                .foregroundStyle(Tokens.Colors.textTertiary)
+                            Text(field.value)
+                                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                                .foregroundStyle(Tokens.Colors.textPrimary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                Rectangle()
+                    .fill(Tokens.Colors.border)
+                    .frame(height: 1)
+                DictionaryDetailAccentPicker(preferences: preferences, onChange: onAccentChange)
+                DictionaryCollectionView(model: collection, showsSourceFavorite: false)
+            }
+            .padding(.top, Tokens.Spacing.xs)
+        }
+        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .speakerCard()
+        .accessibilityIdentifier("word.detail.more")
     }
 }
 
