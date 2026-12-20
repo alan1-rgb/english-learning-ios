@@ -68,7 +68,13 @@ final class PracticeDictationSessionTests: XCTestCase {
     func testPendingSubmissionProtectsSameLessonBlocksSwitchingAndSurvivesReset() async throws {
         let counter = DictationRequestCounter()
         let harness = try NetworkTestHarness { request in
-            XCTAssertEqual(request.httpMethod, "POST")
+            // 提交成功后 DictationModel 会自动发 GET 刷新汇总和历史，这里为刷新请求返回最小合法响应。
+            guard request.httpMethod == "POST" else {
+                if request.url?.path == "/api/v1/me/listening/summary" {
+                    return MockHTTPResponse(chunks: [Data(#"{"firstAttempts":1,"firstCorrect":1,"retries":0}"#.utf8)])
+                }
+                return MockHTTPResponse(chunks: [Data("[]".utf8)])
+            }
             // 第一次提交模拟 503 失败，让模型留下 pending 状态（canSelect == false）；第二次恢复 200。
             if counter.next() == 1 {
                 return MockHTTPResponse(statusCode: 503)
@@ -102,13 +108,14 @@ final class PracticeDictationSessionTests: XCTestCase {
         let afterReset = try session.prepare(lessonSentence0, service: service)
         XCTAssertTrue(afterReset === model, "待确认提交不能被重新阅读清除")
 
-        // 4. 重试提交成功后，幂等键保持一致且锁定解除。
+        // 4. 重试提交成功后，两次 POST 复用同一个幂等键，且锁定解除。
         await afterReset.submit()
         XCTAssertTrue(afterReset.canSelect)
         XCTAssertNil(afterReset.pending)
-        XCTAssertEqual(harness.requests.count, 2)
-        XCTAssertEqual(harness.requests[0].value(forHTTPHeaderField: "Idempotency-Key"),
-                       harness.requests[1].value(forHTTPHeaderField: "Idempotency-Key"))
+        let posts = harness.requests.filter { $0.httpMethod == "POST" }
+        XCTAssertEqual(posts.count, 2)
+        XCTAssertEqual(posts[0].value(forHTTPHeaderField: "Idempotency-Key"),
+                       posts[1].value(forHTTPHeaderField: "Idempotency-Key"))
     }
 
     func testResetDraftForReadingClearsIdleDraft() throws {
