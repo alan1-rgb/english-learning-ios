@@ -1,9 +1,27 @@
 import SwiftUI
 
+/// 学习页“单词工具”弹层与顶栏跳转使用的目标路由。
+/// 使用显式路径枚举配合 NavigationStack(path:)，在 iOS 16 上稳定支持从底部弹层关闭后再推入二级页面。
+private enum StudyToolDestination: Hashable {
+    case wordsCenter
+    case dictionary
+    case wordbook
+    case notebook
+    case matching
+    case grammar
+}
+
 /// 根布局已经扣除底栏和键盘；本页将紧凑顶栏、进度、伸缩卡片和评分按顺序排在安全区内。
 @MainActor
 struct StudyView: View {
     @ObservedObject var model: StudyModel
+    /// 可选传入的聚合页依赖：主 Tab 与外部入口传入后，可从本页直接进入“单词中心”。
+    /// 默认 nil 以保持单测直接构造 `StudyView(model: model)` 的兼容性。
+    var hubs: LearningHubDependencies? = nil
+    /// 当本页本身是从“单词中心”弹层打开时，传入关闭动作即可返回，避免页面反复嵌套。
+    var onOpenWordsCenter: (() -> Void)? = nil
+    @State private var toolPath: [StudyToolDestination] = []
+    @State private var showingTools = false
     @State private var showingPreviousCard = false
     @State private var showingHelp = false
     @State private var showingError = false
@@ -12,7 +30,7 @@ struct StudyView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $toolPath) {
             VStack(spacing: Tokens.Spacing.xxs) {
                 header
                 // 编辑时让出分段行的高度；这只改变布局，不重建模型，也不清除已输入的字母。
@@ -49,11 +67,18 @@ struct StudyView: View {
             }
             .navigationTitle("单词")
             .navigationBarTitleDisplayMode(.inline)
-            // 系统导航栏高度固定，根页使用 36pt 自绘标题行；推入的详情显式恢复系统返回栏。
+            // 系统导航栏高度固定，根页使用 36pt 自绘标题行；推入的二级页面统一显式恢复系统返回栏。
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: StudyToolDestination.self) { destination in
+                toolDestinationView(destination)
+                    .toolbar(.visible, for: .navigationBar)
+            }
             .task(id: model.scope) { await model.loadIfNeeded() }
             .onChange(of: model.currentCard?.id) { _ in isSpellingEditing = false }
             .onChange(of: model.mode) { _ in isSpellingEditing = false }
+            .sheet(isPresented: $showingTools) {
+                toolsSheet
+            }
             .sheet(isPresented: $showingPreviousCard) {
                 if let card = model.lastCompletedCard { StudyPreviousCardView(card: card) }
             }
@@ -65,37 +90,29 @@ struct StudyView: View {
         }
     }
 
+    /// 顶栏按原型收口为左侧标题 + 右侧 2 个图标（生词本 + 单词工具），
+    /// 既有语法、配对、词书、查词、操作说明全部收纳进“单词工具”底部弹层，不删除任何入口。
     private var header: some View {
         HStack(spacing: Tokens.Spacing.xxs) {
             Text("单词")
                 .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textPrimary)
             Spacer(minLength: Tokens.Spacing.xs)
-            NavigationLink {
-                GrammarView(service: model.grammarService).toolbar(.visible, for: .navigationBar)
-            } label: {
-                Image(systemName: "text.book.closed").frame(width: 44, height: 36)
-            }
-            .accessibilityLabel("语法")
-            .accessibilityIdentifier("study.grammar")
-            NavigationLink {
-                MatchingView(service: model.matchingService).toolbar(.visible, for: .navigationBar)
-            } label: {
-                Image(systemName: "square.grid.2x2").frame(width: 44, height: 36)
-            }
-            .accessibilityLabel("配对练习")
-            .accessibilityIdentifier("study.matching")
-            NavigationLink {
-                NotebookView(service: model.notebookService).toolbar(.visible, for: .navigationBar)
+            Button {
+                openTool(.notebook)
             } label: {
                 Image(systemName: "bookmark").frame(width: 44, height: 36)
             }
             .accessibilityLabel("生词本")
             .accessibilityIdentifier("study.notebook")
-            Button { showingHelp.toggle() } label: {
-                Image(systemName: "questionmark.circle").frame(width: 44, height: 36)
+
+            Button {
+                showingTools = true
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 36)
             }
-            .accessibilityLabel(showingHelp ? "关闭操作说明" : "操作说明")
-            .accessibilityIdentifier("study.help")
+            .accessibilityLabel("单词工具")
+            .accessibilityIdentifier("study.tools")
         }
         .buttonStyle(.plain)
         .foregroundStyle(Tokens.Colors.primary)
@@ -112,13 +129,35 @@ struct StudyView: View {
             }
             .disabled(!model.canChangeMode)
             .accessibilityIdentifier("study.mode")
-            capsule {
-                segment("学习", selected: !model.isImmersive) { model.setImmersive(false) }
-                segment("沉浸", selected: model.isImmersive) { model.setImmersive(true) }
+
+            if model.mode == .spelling {
+                // 原型要求：拼写模式右侧不再放置置灰的“学习/沉浸”胶囊，改为直达“单词中心”的快捷链接。
+                Spacer(minLength: Tokens.Spacing.xs)
+                Button(action: openWordsCenter) {
+                    HStack(spacing: Tokens.Spacing.xxs) {
+                        Text("单词中心")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, Tokens.Spacing.sm)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("单词中心")
+                .accessibilityIdentifier("study.wordsCenter")
+                .studyMeasured("study.wordsCenter")
+            } else {
+                capsule {
+                    segment("学习", selected: !model.isImmersive) { model.setImmersive(false) }
+                    segment("沉浸", selected: model.isImmersive) { model.setImmersive(true) }
+                }
+                .accessibilityIdentifier("study.presentation")
             }
-            // 拼写始终先答后揭晓，沉浸不能绕过首次答案保护。
-            .disabled(model.mode == .spelling)
-            .accessibilityIdentifier("study.presentation")
         }
         .studyMeasured("study.modes")
     }
@@ -186,10 +225,16 @@ struct StudyView: View {
                 Button("回看上一词") { showingPreviousCard = true }
             }
             Divider()
-            NavigationLink {
-                WordbookView(service: model.wordbookService).toolbar(.visible, for: .navigationBar)
+            if hasWordsCenterEntry {
+                Button(action: openWordsCenter) {
+                    Label("单词中心", systemImage: "character.book.closed")
+                }
+                .accessibilityIdentifier("study.scope.wordsCenter")
+            }
+            Button {
+                openTool(.wordbook)
             } label: {
-                Label("词书", systemImage: "books.vertical")
+                Label("词书管理", systemImage: "books.vertical")
             }
             .accessibilityIdentifier("study.wordbook")
         } label: {
@@ -202,6 +247,133 @@ struct StudyView: View {
             .frame(minHeight: 32)
         }
         .accessibilityIdentifier("study.scope")
+    }
+
+    /// 底部“单词工具”弹层：收纳单词中心、查词、词书管理、词汇配对、语法练习与操作说明。
+    private var toolsSheet: some View {
+        NavigationStack {
+            List {
+                Section("学习入口") {
+                    if hasWordsCenterEntry {
+                        toolRow(title: "单词中心", subtitle: "今日学习、复习与词汇工具", symbol: "character.book.closed",
+                                identifier: "study.tools.wordsCenter") {
+                            showingTools = false
+                            openWordsCenter()
+                        }
+                    }
+                    toolRow(title: "查词", subtitle: "搜索单词、释义与发音", symbol: "magnifyingglass",
+                            identifier: "study.tools.dictionary") {
+                        openTool(.dictionary)
+                    }
+                    toolRow(title: "词书管理", subtitle: "选择词书、导入与词库管理", symbol: "books.vertical",
+                            identifier: "study.tools.wordbook") {
+                        openTool(.wordbook)
+                    }
+                }
+                .listRowBackground(Tokens.Colors.card)
+
+                Section("更多练习与帮助") {
+                    toolRow(title: "词汇配对", subtitle: "通过词义配对巩固记忆", symbol: "square.grid.2x2",
+                            identifier: "study.matching") {
+                        openTool(.matching)
+                    }
+                    toolRow(title: "语法练习", subtitle: "浏览语法知识与练习", symbol: "text.book.closed",
+                            identifier: "study.grammar") {
+                        openTool(.grammar)
+                    }
+                    toolRow(title: "操作说明", subtitle: "查看闪卡、沉浸与拼写手势说明", symbol: "questionmark.circle",
+                            identifier: "study.help") {
+                        showingTools = false
+                        showingHelp = true
+                    }
+                }
+                .listRowBackground(Tokens.Colors.card)
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Tokens.Colors.background)
+            .foregroundStyle(Tokens.Colors.textPrimary)
+            .tint(Tokens.Colors.primary)
+            .navigationTitle("单词工具")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showingTools = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func toolRow(title: String, subtitle: String, symbol: String,
+                         identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                Image(systemName: symbol)
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                    Text(title)
+                        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                    Text(subtitle)
+                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var hasWordsCenterEntry: Bool {
+        onOpenWordsCenter != nil || hubs != nil
+    }
+
+    private func openWordsCenter() {
+        dismissKeyboardSignal += 1
+        if let onOpenWordsCenter {
+            onOpenWordsCenter()
+        } else if hubs != nil {
+            toolPath.append(.wordsCenter)
+        } else {
+            showingTools = true
+        }
+    }
+
+    private func openTool(_ destination: StudyToolDestination) {
+        dismissKeyboardSignal += 1
+        showingTools = false
+        toolPath.append(destination)
+    }
+
+    @ViewBuilder
+    private func toolDestinationView(_ destination: StudyToolDestination) -> some View {
+        switch destination {
+        case .wordsCenter:
+            if let hubs {
+                LearningHubView(hub: .words, dependencies: hubs)
+            }
+        case .dictionary:
+            DictionaryLookupView(service: model.dictionaryService, showsTagBrowsing: true)
+        case .wordbook:
+            WordbookView(service: model.wordbookService)
+        case .notebook:
+            NotebookView(service: model.notebookService)
+        case .matching:
+            MatchingView(service: model.matchingService)
+        case .grammar:
+            GrammarView(service: model.grammarService)
+        }
     }
 
     @ViewBuilder private var status: some View {

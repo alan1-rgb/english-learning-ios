@@ -22,21 +22,36 @@ struct LearningHubView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
                 if hub == .words {
-                    WordsTodayCard(model: dependencies.today)
-                }
-                ForEach(hub.routes) { route in
-                    Button {
-                        navigation.open(route, study: dependencies.study)
-                    } label: {
-                        HubCard(title: route.title, subtitle: route.subtitle, symbol: route.symbol)
+                    // 单词中心按原型采用“今日学习主卡 + 学习方式分组 + 词汇工具分组”结构。
+                    WordsTodayCard(model: dependencies.today) {
+                        navigation.open(.flashcards, study: dependencies.study)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("hub.\(hub.rawValue).\(route.rawValue)")
+                    ForEach(hub.sections) { section in
+                        wordsSectionView(section)
+                    }
+                } else {
+                    // 练习中心保持原有独立卡片列表不变。
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                        ForEach(hub.routes) { route in
+                            Button {
+                                navigation.open(route, study: dependencies.study)
+                            } label: {
+                                HubCard(title: route.title, subtitle: route.subtitle, symbol: route.symbol)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("hub.\(hub.rawValue).\(route.rawValue)")
+                        }
+                    }
                 }
             }
-            .padding(Tokens.Spacing.xl)
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.vertical, Tokens.Spacing.lg)
+        }
+        .refreshable {
+            // 下拉刷新单词中心的今日学习摘要，同时保持共享 StudyModel 进度不受影响。
+            if hub == .words { await dependencies.today.refresh() }
         }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
@@ -51,6 +66,49 @@ struct LearningHubView: View {
         .task {
             if hub == .words { await dependencies.today.refresh() }
         }
+    }
+
+    /// 渲染单词中心的单个分组：卡外小标题 + 单张 Speaker 圆角灰卡 + 行间细分隔线。
+    private func wordsSectionView(_ section: HubSection) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            Text(section.title)
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .padding(.horizontal, Tokens.Spacing.xxs)
+
+            VStack(spacing: 0) {
+                ForEach(Array(section.routes.enumerated()), id: \.element.id) { index, route in
+                    Button {
+                        navigation.open(route, study: dependencies.study)
+                    } label: {
+                        HubGroupRow(
+                            title: route.title,
+                            subtitle: subtitle(for: route),
+                            symbol: route.symbol
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("hub.\(hub.rawValue).\(route.rawValue)")
+
+                    if index < section.routes.count - 1 {
+                        Rectangle()
+                            .fill(Tokens.Colors.border)
+                            .frame(height: 1)
+                            .padding(.leading, Tokens.Spacing.md + 40 + Tokens.Spacing.sm)
+                    }
+                }
+            }
+            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        }
+        .accessibilityIdentifier("hub.section.\(section.id)")
+    }
+
+    /// 到期复习在已读到今日摘要时动态展示待复习词数，与原型一致；未加载时回退静态说明。
+    private func subtitle(for route: HubRoute) -> String {
+        if route == .dueReview, dependencies.today.queue != nil {
+            return "待复习 \(dependencies.today.dueCountText) 词"
+        }
+        return route.subtitle
     }
 
     private func refreshSummaryAfterReturn() {
@@ -134,7 +192,13 @@ struct HubDestinationSheet: View {
             .navigationTitle("学习历史")
             .accessibilityIdentifier("hub.history.placeholder")
         case .study:
-            StudyView(model: dependencies.study)
+            // 如果是从“单词中心”打开学习页，点击“单词中心”直接关闭弹层返回，避免页面无限嵌套；
+            // 如果是从其他聚合页打开，仍把共享依赖传入，以便推入单词中心。
+            StudyView(
+                model: dependencies.study,
+                hubs: dependencies,
+                onOpenWordsCenter: hub == .words ? close : nil
+            )
         case .wordbook:
             WordbookView(service: dependencies.study.wordbookService)
         case .notebook:

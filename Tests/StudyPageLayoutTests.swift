@@ -165,6 +165,10 @@ final class StudyPageLayoutTests: XCTestCase {
         let (window, _) = try host(StudyView(model: model), harness: harness)
         defer { window.isHidden = true; window.rootViewController = nil }
         try await waitUntil(window) { self.element("study.spelling.next", in: window) != nil }
+        XCTAssertLessThanOrEqual(try frame("study.header", in: window).height, 40)
+        XCTAssertLessThanOrEqual(try frame("study.modes", in: window).height, 40)
+        // 拼写模式下分段行右侧替换为“单词中心”入口，必须完整留在安全区内且不拉高分段行。
+        try assertVisible("study.wordsCenter", in: window)
         try assertVisible("study.spelling.solution", in: window)
         try assertVisible("study.spelling.next", in: window)
         XCTAssertGreaterThanOrEqual(try frame("study.spelling.next", in: window).height, 44)

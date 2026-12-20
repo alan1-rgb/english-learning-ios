@@ -253,6 +253,24 @@ final class DictionaryCompactLayoutTests: XCTestCase {
         XCTAssertGreaterThan(accessibleSize.height, normalSize.height, "紧凑排版不能用固定高度裁切辅助字号")
         XCTAssertLessThanOrEqual(accessibleSize.width, 343)
     }
+
+    func testPrimaryCardAndFormsCardExpandForAccessibilityWithoutClipping() throws {
+        let word = try JSONDecoder().decode(DictionaryWord.self, from: Data(dictionaryFullFixture.utf8))
+        let cardView = VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            WordDetailPrimaryCard(word: word, isSpeaking: false, onPronounce: {})
+            WordDetailFormsCard(forms: word.forms, rawExchange: word.exchange ?? "")
+        }
+        let normal = UIHostingController(rootView: cardView
+            .environment(\.dynamicTypeSize, .large).environment(\.colorScheme, .light))
+        let accessible = UIHostingController(rootView: cardView
+            .environment(\.dynamicTypeSize, .accessibility3).environment(\.colorScheme, .dark))
+        let proposed = CGSize(width: 343, height: 10_000)
+        let normalSize = normal.sizeThatFits(in: proposed)
+        let accessibleSize = accessible.sizeThatFits(in: proposed)
+        XCTAssertGreaterThanOrEqual(normalSize.height, 120, "首屏主卡应完整容纳词头、音标发音按钮与中文核心释义")
+        XCTAssertGreaterThan(accessibleSize.height, normalSize.height, "辅助大字号下单词详情卡片应自然增高，不裁切内容")
+        XCTAssertLessThanOrEqual(accessibleSize.width, 343)
+    }
 }
 
 @MainActor
