@@ -4,6 +4,12 @@ import SwiftUI
 @MainActor
 struct RootTabView: View {
     @State private var selection: AppTab = .home
+    // 首页推入的页面仍在原栈里，底栏只改变高亮。点击底栏才执行真正的 Tab 切换。
+    @State private var homePath = NavigationPath()
+    @State private var homeHighlight: AppTab = .home
+    @State private var studyNavigationID = UUID()
+    @State private var chatNavigationID = UUID()
+    @State private var meNavigationID = UUID()
     // 录音覆盖层属于所有 Tab 的共同祖先，绘制时不会改变下方输入按钮的尺寸和触摸归属。
     @State private var recordingPresentation: ChatRecordingOverlaySource?
     // “查看全部”必须回到课程列表，即使课文 Tab 之前停留在某篇正文中。
@@ -14,7 +20,7 @@ struct RootTabView: View {
     // 课程和学习共用同一个 APIClient；LessonsService 将延迟保存绑定到本次登录。
     @State private var lessonsService: LessonsService
     // 聊天服务同样属于本次登录；旧页面不能在换账号后借用新凭据读取历史。
-    @State private var chatService: ChatService
+    @StateObject private var chat: ChatListModel
     // 首页和“我的”共享本次登录的客户端；路由延迟创建服务时，也不能借用新账号凭据。
     @State private var navigationClient: APIClient
 
@@ -26,7 +32,7 @@ struct RootTabView: View {
         _today = StateObject(wrappedValue: TodayModel(service: service))
         _study = StateObject(wrappedValue: StudyModel(service: service))
         _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
-        _chatService = State(initialValue: ChatService(client: service.client))
+        _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
     }
 
@@ -48,11 +54,11 @@ struct RootTabView: View {
             .toolbar(.hidden, for: .tabBar)
         } bar: {
             // 底栏由根 VStack 实际分配高度，不再依赖 TabView 向导航栈传递底部 inset。
-            CapsuleTabBar(selection: $selection)
-                .padding(.horizontal, Tokens.Spacing.md)
-                // 外侧仅保留上方间距，胶囊底边直接贴住 Home 指示条安全区上沿。
-                // 不用 offset 或忽略安全区，避免视觉下移后点击区域仍留在旧位置。
-                .padding(.top, Tokens.Spacing.xxs)
+            // 全站五个 Tab 共用同一套原型尺寸和外边距，切页（含“开始今日学习”）时高度和图标不再跳变。
+            CapsuleTabBar(selection: Binding(get: { selection == .home ? homeHighlight : selection },
+                                             set: selectTab))
+                .padding(.horizontal, 14)
+                .padding(.top, 5)
                 .background(Tokens.Colors.background)
         }
         .onPreferenceChange(ChatRecordingOverlaySourceKey.self) { recordingPresentation = $0 }
@@ -65,13 +71,14 @@ struct RootTabView: View {
     }
 
     /// 首页与学习 Tab 共用同一份聚合页依赖，确保单词中心、今日学习摘要和正在进行的闪卡队列始终同步。
+    /// 这里传入 chat.service（由本次登录持有的 ChatListModel 提供），避免换账号后串用旧凭据。
     private var hubDependencies: LearningHubDependencies {
         LearningHubDependencies(
             today: today,
             study: study,
             lessons: lessonsService,
             history: history,
-            chat: chatService,
+            chat: chat.service,
             dictionary: lessonsService.dictionaryService
         )
     }
@@ -80,27 +87,43 @@ struct RootTabView: View {
     private func page(for tab: AppTab) -> some View {
         switch tab {
         case .home:
-            // 两个 hub 使用当前登录已持有的依赖；从 hub 打开闪卡仍操作学习 Tab 的同一个模型。
-            // 词典服务由已有课文服务提供，继续使用绑定当前登录的客户端；根视图没有独立的同名属性。
-            HomeView(model: today, service: lessonsService, history: history,
-                     hubs: hubDependencies,
-                     navigationClient: navigationClient, showAllCourses: showAllCourses,
-                     showChatHistory: { selection = .chat }) { scope in
-                // 同范围保留当前进度；待确认提交禁止切换范围，但仍可返回该卡重试。
-                study.open(scope: scope)
+            // 保留 P1 首页完整路由：首页与练习中心在 homePath 中推入二级页面，通过 homeHighlight 联动底栏高亮。
+            HomeView(model: today, service: lessonsService, history: history, study: study, chat: chat,
+                     navigationClient: navigationClient, path: $homePath, highlighted: $homeHighlight,
+                     showAllCourses: showAllCourses, showChatHistory: { selectTab(.chat) }) {
+                // 先准备好本次闪卡，再让学习页读取队列。正在确认的答案由模型保护。
+                study.startToday()
+                studyNavigationID = UUID()
                 selection = .study
             }
         case .study:
-            // 学习 Tab 注入同一份依赖，点击“单词中心”或“单词工具”内入口时直接复用共享队列与账号会话。
+            // 学习 Tab 注入共享聚合依赖，支持从顶栏/工具弹层/拼写快捷入口进入 P2 单词中心；
+            // 同时保留 .id(studyNavigationID)，确保点击底栏“单词”Tab 可回到学习根页而不重置业务模型。
             StudyView(model: study, hubs: hubDependencies)
+                .id(studyNavigationID)
         case .lessons:
             LessonsView(service: lessonsService, history: history)
                 .id(coursesNavigationID)
-        case .chat: ChatView(service: chatService)
+        case .chat: ChatView(service: chat.service, shared: chat).id(chatNavigationID)
         case .me:
             MeView(client: navigationClient, lessonsService: lessonsService, history: history,
-                   showAllCourses: showAllCourses, showChatHistory: { selection = .chat })
+                   showAllCourses: showAllCourses, showChatHistory: { selectTab(.chat) })
+                .id(meNavigationID)
         }
+    }
+
+    /// 点底栏时按原型回到目标根页，包括重新点击当前高亮项。学习和聊天的业务模型归根层持有。
+    private func selectTab(_ tab: AppTab) {
+        homePath = NavigationPath()
+        homeHighlight = .home
+        switch tab {
+        case .home: break
+        case .study: studyNavigationID = UUID()
+        case .lessons: coursesNavigationID = UUID()
+        case .chat: chatNavigationID = UUID()
+        case .me: meNavigationID = UUID()
+        }
+        selection = tab
     }
 
     /// 首页“查看全部”和历史空态共用动作；更换身份会重建课文 Tab 的导航栈，
@@ -123,19 +146,20 @@ private struct CapsuleTabBar: View {
                 Button {
                     selection = tab
                 } label: {
-                    VStack(spacing: Tokens.Spacing.xxs) {
+                    // 按原型 dock 规范统一全站尺寸：图标 22pt、图文间距 2pt、每项最小高度 50pt。
+                    // 使用最小高度而非固定高度，开启系统大字号时会自动撑高，不会裁掉中文标签。
+                    VStack(spacing: 2) {
                         Image(systemName: tab.symbol)
-                            .font(.system(size: Tokens.TabBar.iconSize, weight: .medium))
+                            .font(.system(size: 22, weight: .medium))
                         Text(tab.title)
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    // 图标缩为 18pt、选中胶囊最小高缩为 46pt，但整块点击区域仍不小于 44pt。
-                    // 使用最小高度而非固定高度，大字号可以自然撑高底栏，不会裁掉中文标签。
-                    .foregroundStyle(selection == tab ? Tokens.Colors.primary : Tokens.Colors.textPrimary)
+                    // 选中态使用 Speaker 主蓝 + 蓝面胶囊；非选中态降低主文字透明度，层次分明且在明暗模式下都清晰可读。
+                    .foregroundStyle(selection == tab ? Tokens.Colors.primary : Tokens.Colors.textPrimary.opacity(0.65))
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, maxWidth: .infinity)
-                    .frame(minHeight: Tokens.TabBar.minimumItemHeight)
+                    .frame(minHeight: 50)
                     .background {
                         if selection == tab {
                             Capsule()
@@ -152,10 +176,13 @@ private struct CapsuleTabBar: View {
                 .accessibilityIdentifier("tab.\(tab.rawValue)")
             }
         }
-        // 横向留白保持 8pt，上下留白从 8pt 减为 4pt；根层外侧上下留白也同样减半。
-        .padding(.horizontal, Tokens.Spacing.xs)
-        .padding(.vertical, Tokens.Spacing.xxs)
+        // 外框内边距四边统一 5pt，并叠加 1pt 边框线（strokeBorder 画在形状内侧，不会撑大尺寸或被裁切）。
+        .padding(5)
         .background(Tokens.Colors.card, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+        }
         // 动画限定在导航栏内；开启“减弱动态效果”时立即切换，避免横向滑动。
         .animation(reduceMotion ? nil : Tokens.Motion.tabSelection, value: selection)
         .accessibilityElement(children: .contain)

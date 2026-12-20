@@ -15,7 +15,7 @@ private enum StudyToolDestination: Hashable {
 @MainActor
 struct StudyView: View {
     @ObservedObject var model: StudyModel
-    /// 可选传入的聚合页依赖：主 Tab 与外部入口传入后，可从本页直接进入“单词中心”。
+    /// 可选传入的聚合页依赖：主 Tab 与外部入口传入后，可从本页直接进入 P2 新版“单词中心”。
     /// 默认 nil 以保持单测直接构造 `StudyView(model: model)` 的兼容性。
     var hubs: LearningHubDependencies? = nil
     /// 当本页本身是从“单词中心”弹层打开时，传入关闭动作即可返回，避免页面反复嵌套。
@@ -215,6 +215,8 @@ struct StudyView: View {
                 ForEach(StudyModel.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .disabled(!model.canReload)
+            // 单词中心入口已统一收拢到下方 hasWordsCenterEntry（通过 toolPath 推入 LearningHubView），
+            // 这里不再重复挂载旧的 NavigationLink，避免菜单里出现两个“单词中心”。
             Button {
                 Task { await model.load(scope: model.scope) }
             } label: {

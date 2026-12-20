@@ -14,46 +14,46 @@ struct ChatView: View {
     // 口语任务和聊天属于同一次登录；把服务保存在页面属性中，避免每次计算 body 都重新创建。
     private let speakingTasksService: SpeakingTasksService
 
-    init(service: ChatService) {
+    // 从练习中心进入时复用首页的栈；没有当前对话时保留现有列表及其空态。
+    private let fromPractice: Bool
+    @State private var practiceID: String?
+
+    init(service: ChatService, shared: ChatListModel? = nil, fromPractice: Bool = false, conversationID: String? = nil) {
+        self.fromPractice = fromPractice
+        _practiceID = State(initialValue: conversationID)
         self.service = service
         speakingTasksService = SpeakingTasksService(client: service.client)
-        _model = StateObject(wrappedValue: ChatListModel(service: service))
+        _model = StateObject(wrappedValue: shared ?? ChatListModel(service: service))
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                bigHeader
-                conversationList
-            }
-            .background(Tokens.Colors.background)
-            .tint(Tokens.Colors.primary)
-            .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-            // 使用原型单行大标题页头，隐藏系统导航栏，避免标题和 `+` 按钮拆成两行多占高度。
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: String.self) { id in
-                // 列表保存每个会话模型，返回再进入时仍能重放尚未确认的原请求。
-                ChatHistoryView(model: model.history(id: id), service: service, switchScenario: {
-                    switchingScenarioID = model.history(id: id).conversation?.scenarioId
-                    showsCreation = true
-                }, newConversation: {
-                    // 新会话与切场景都复用创建页；普通新建不预选旧场景。
-                    switchingScenarioID = nil
-                    showsCreation = true
-                }, showHistory: {
-                    // 历史入口回到已有列表，不叠加另一套导航栈或加载相同会话两次。
-                    path = []
-                })
-                // 场景切换会在同一个导航层替换会话 ID；显式换身份，避免 StateObject 沿用旧历史。
-                .id(id)
-            }
-            // 与现有目录一致：首次读取独立完成，切 Tab 不会把正在检查的能力留在半途。
-            .onAppear { Task { await model.refresh() } }
-            .sheet(isPresented: $showsCreation, onDismiss: openCreatedConversation) {
-                ChatCreationView(model: model, currentScenarioID: switchingScenarioID) { detail in
-                    createdConversationId = detail.id
-                    showsCreation = false
+        // 使用单一稳定的 ZStack 承载条件分支，确保 .sheet 和 .alert 始终挂在同一容器节点上，
+        // 不会因为练习中心切换 practiceID 而被重新挂载或丢失 onDismiss 回调。
+        // 1. 从练习中心进入（fromPractice == true）时，复用外层首页的导航栈，避免嵌套两层 NavigationStack 引发返回错乱；
+        // 2. 从底部「对话」Tab 进入（fromPractice == false）时，使用独立的 NavigationStack 并隐藏系统导航栏，展示 P3 单行大标题页头。
+        ZStack {
+            if fromPractice {
+                if let id = practiceID {
+                    conversation(id)
+                } else {
+                    // 练习中心无当前会话或切回列表时保留外层系统返回栏，不额外隐藏导航栏。
+                    conversationListScreen
                 }
+            } else {
+                NavigationStack(path: $path) {
+                    conversationListScreen
+                        // 对话 Tab 一级页使用原型单行大标题页头，隐藏系统导航栏，避免标题和 `+` 按钮拆成两行多占高度。
+                        .toolbar(.hidden, for: .navigationBar)
+                        .navigationDestination(for: String.self) { id in
+                            conversation(id)
+                        }
+                }
+            }
+        }
+        .sheet(isPresented: $showsCreation, onDismiss: openCreatedConversation) {
+            ChatCreationView(model: model, currentScenarioID: switchingScenarioID) { detail in
+                createdConversationId = detail.id
+                showsCreation = false
             }
         }
         .alert("删除失败", isPresented: Binding(
@@ -64,6 +64,38 @@ struct ChatView: View {
         } message: {
             Text(model.deletionMessage ?? "")
         }
+    }
+
+    /// 聊天列表主界面（大标题页头 + 分组列表）：对话 Tab 与练习中心共用同一套 P3 视觉布局与首次加载逻辑。
+    private var conversationListScreen: some View {
+        VStack(spacing: 0) {
+            bigHeader
+            conversationList
+        }
+        .background(Tokens.Colors.background)
+        .tint(Tokens.Colors.primary)
+        .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+        // 与现有目录一致：首次读取独立完成，切 Tab 不会把正在检查的能力留在半途。
+        .onAppear { Task { await model.refresh() } }
+    }
+
+    /// 构造指定会话的详情页，并在打开时把当前会话 ID 记录到共享列表模型，供首页/练习中心继续上次对话。
+    private func conversation(_ id: String) -> some View {
+        // 列表保存每个会话模型，返回再进入时仍能重放尚未确认的原请求。
+        ChatHistoryView(model: model.history(id: id), service: service, switchScenario: {
+            switchingScenarioID = model.history(id: id).conversation?.scenarioId
+            showsCreation = true
+        }, newConversation: {
+            // 新会话与切场景都复用创建页；普通新建不预选旧场景。
+            switchingScenarioID = nil
+            showsCreation = true
+        }, showHistory: {
+            // 历史入口回到已有列表，不叠加另一套导航栈或加载相同会话两次。
+            if fromPractice { practiceID = nil } else { path = [] }
+        })
+        // 场景切换会在同一个导航层替换会话 ID；显式换身份，避免 StateObject 沿用旧历史。
+        .id(id)
+        .onAppear { model.didOpenConversation(id) }
     }
 
     /// 原型单行大标题页头（`.bighead`）：左侧加粗大标题「AI 聊天」，右侧 44×44 新建 `+` 按钮。
@@ -218,35 +250,64 @@ struct ChatView: View {
         .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 2, trailing: 2))
     }
 
-    /// 单条历史对话行：左侧 40×40 图标块 + 中间标题/场景说明/更新时间 + 右侧原生推进箭头与左滑删除。
-    private func conversationRow(_ conversation: ChatConversationSummary) -> some View {
-        NavigationLink(value: conversation.id) {
-            HStack(spacing: Tokens.Spacing.sm) {
-                ChatIconTile(systemName: "bubble.left.and.bubble.right")
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
-                        Text(conversation.title)
-                            .fontWeight(.bold)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(ChatTimestamp.text(conversation.updatedAt))
-                            .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                            .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
-                    }
-                    // 后端列表接口仅提供 scenario，这里直接展示真实场景简介而不编造末条消息。
-                    Text(conversation.scenario)
-                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+    /// 单条历史对话行的主体视觉内容：左侧 40×40 图标块 + 中间标题/场景说明/更新时间。
+    private func conversationRowContent(_ conversation: ChatConversationSummary) -> some View {
+        HStack(spacing: Tokens.Spacing.sm) {
+            ChatIconTile(systemName: "bubble.left.and.bubble.right")
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
+                    Text(conversation.title)
+                        .fontWeight(.bold)
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(ChatTimestamp.text(conversation.updatedAt))
+                        .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
                         .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
-                        .lineLimit(2)
                 }
+                // 后端列表接口仅提供 scenario，这里直接展示真实场景简介而不编造末条消息。
+                Text(conversation.scenario)
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                    .lineLimit(2)
             }
-            .frame(minHeight: 44, alignment: .leading)
-            .padding(.vertical, 4)
         }
-        .listRowBackground(Tokens.Colors.card)
-        .listRowSeparatorTint(Tokens.Colors.border)
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+        .frame(minHeight: 44, alignment: .leading)
+        .padding(.vertical, 4)
+    }
+
+    /// 根据进入方式返回单条对话行的点击载体，让外层列表行样式与左滑删除直接作用于单个行视图。
+    @ViewBuilder
+    private func conversationRowLink(_ conversation: ChatConversationSummary) -> some View {
+        if fromPractice {
+            Button {
+                practiceID = conversation.id
+            } label: {
+                HStack(spacing: Tokens.Spacing.xs) {
+                    conversationRowContent(conversation)
+                    // 手动补上与原生列表行一致的右侧推进指示箭头，保持视觉统一。
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.3))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink(value: conversation.id) {
+                conversationRowContent(conversation)
+            }
+        }
+    }
+
+    /// 单条历史对话行：
+    /// - 对话 Tab 下使用原生 `NavigationLink(value:)` 压入本页导航栈；
+    /// - 练习中心复用外层导航栈时改用 `Button` 切换 `practiceID`，避免触发外层未注册 `String` 路由。
+    private func conversationRow(_ conversation: ChatConversationSummary) -> some View {
+        conversationRowLink(conversation)
+            .listRowBackground(Tokens.Colors.card)
+            .listRowSeparatorTint(Tokens.Colors.border)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // 不用 destructive role：SwiftUI 的自动消行动画会早于网络确认。
             // 只有模型收到 DELETE 成功后才移除行，失败时仍显示原会话。
             Button {
@@ -287,7 +348,9 @@ struct ChatView: View {
         guard let id = createdConversationId else { return }
         createdConversationId = nil
         // 等 sheet 完成退出再压入导航栈，避免两个系统转场同时争用展示状态。
-        if switchingScenarioID != nil {
+        if fromPractice {
+            practiceID = id
+        } else if switchingScenarioID != nil {
             path = [id]
         } else {
             path.append(id)

@@ -7,7 +7,10 @@ struct SettingsView: View {
     @StateObject private var model: SettingsModel
     @State private var isChoosingTimezone = false
 
-    init(service: SettingsService) {
+    // 首页使用原型标题，其他入口继续沿用原来的“设置”。
+    private let title: String
+    init(service: SettingsService, title: String = "设置") {
+        self.title = title
         _model = StateObject(wrappedValue: SettingsModel(service: service))
     }
 
@@ -40,7 +43,7 @@ struct SettingsView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Tokens.Colors.background)
-        .navigationTitle("设置")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.refresh() }
         .task {

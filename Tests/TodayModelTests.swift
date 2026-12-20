@@ -21,6 +21,117 @@ final class TodayModelTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    /// 连续天数只取统计概览；今日队列仍保留原来的两个接口和独立状态。
+    func testStreakUsesOverviewAndDoesNotChangeExistingSummary() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness { request in
+            if request.url?.path == "/api/v1/statistics/overview" {
+                XCTAssertEqual(request.httpMethod, "GET")
+                return try statisticsJSON(statisticsOverviewJSON())
+            }
+            return try server.handle(request)
+        }
+        let model = TodayModel(service: studyTestService(harness))
+        XCTAssertNil(model.streakDays)
+        await model.refresh()
+        XCTAssertNil(model.streakDays, "原有 refresh 不应隐式发起统计请求")
+        let previousWord = model.queue?.items.first?.wordId
+        let previousDue = model.dueCount
+        let previousCount = harness.requests.count
+
+        await model.refreshStreak()
+
+        XCTAssertEqual(model.streakDays, 9)
+        XCTAssertEqual(model.queue?.items.first?.wordId, previousWord)
+        XCTAssertEqual(model.dueCount, previousDue)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(harness.requests.count, previousCount + 1)
+        XCTAssertEqual(harness.requests.last?.url?.path, "/api/v1/statistics/overview")
+    }
+
+    func testStreakFailurePreservesExistingSummaryErrorAndCanRetryWithZeroDays() async throws {
+        // 先制造今日队列错误，证明统计刷新不会清掉属于另一个模块的错误提示。
+        let stub = StatisticsResponseStub(overview: MockHTTPResponse(statusCode: 503),
+                                          forecast: MockHTTPResponse(statusCode: 500))
+        let harness = try NetworkTestHarness { request in
+            if request.url?.path == "/api/v1/statistics/overview" { return try stub.handle(request) }
+            return MockHTTPResponse(statusCode: 500)
+        }
+        let model = TodayModel(service: studyTestService(harness))
+        await model.refresh()
+        let previousError = try XCTUnwrap(model.errorMessage)
+        await model.refreshStreak()
+        XCTAssertNil(model.streakDays, "首次失败应保持未知，不能伪造 0 天")
+        XCTAssertEqual(model.errorMessage, previousError)
+
+        var json = statisticsOverviewJSON()
+        json["streakDays"] = 0
+        stub.replace(overview: try statisticsJSON(json), forecast: MockHTTPResponse(statusCode: 500))
+        await model.refreshStreak()
+        XCTAssertEqual(model.streakDays, 0, "服务端返回的 0 天是有效结果")
+        XCTAssertEqual(model.errorMessage, previousError)
+
+        stub.replace(overview: MockHTTPResponse(chunks: [Data("bad-json".utf8)]),
+                     forecast: MockHTTPResponse(statusCode: 500))
+        await model.refreshStreak()
+        XCTAssertEqual(model.streakDays, 0, "后续解码失败保留上次成功值")
+        XCTAssertEqual(model.errorMessage, previousError)
+        XCTAssertNil(model.queue)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testStreakCancellationAndRapidReentryDoNotBlockNewRefresh() async throws {
+        // 用保持连接的响应验证真实 URLSession 取消，不用 sleep 猜测网络时序。
+        for cancelParent in [true, false] {
+            let started = expectation(description: "连续天数旧请求已挂起")
+            let stopped = expectation(description: "连续天数旧请求已取消")
+            let hanging = MockHTTPResponse(keepsConnectionOpen: true, onStop: { stopped.fulfill() })
+            let stub = StatisticsResponseStub(overview: hanging, forecast: MockHTTPResponse(statusCode: 500))
+            let harness = try NetworkTestHarness { request in
+                let response = try stub.handle(request)
+                if response.keepsConnectionOpen { started.fulfill() }
+                return response
+            }
+            let model = TodayModel(service: studyTestService(harness))
+            let first = Task { await model.refreshStreak() }
+            defer { first.cancel() }
+            await fulfillment(of: [started], timeout: 3)
+            XCTAssertFalse(model.isLoading, "统计刷新不应开启今日队列的加载状态")
+            stub.replace(overview: try statisticsJSON(statisticsOverviewJSON()),
+                         forecast: MockHTTPResponse(statusCode: 500))
+            if cancelParent { first.cancel() }
+            await model.refreshStreak()
+            await first.value
+            await fulfillment(of: [stopped], timeout: 3)
+            XCTAssertEqual(model.streakDays, 9)
+            XCTAssertNil(model.queue)
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(harness.requests.count, 2)
+        }
+    }
+
+    func testCancelledStreakTaskAndExpiredSessionDoNotStartRequests() async throws {
+        let context = SessionContext()
+        let harness = try NetworkTestHarness { _ in
+            XCTFail("已取消任务或过期会话不能请求统计")
+            return MockHTTPResponse(statusCode: 500)
+        }
+        let model = TodayModel(service: studyTestService(harness, context: context))
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await model.refreshStreak()
+        }
+        await cancelled.value
+        // 模型创建时已绑定会话；换账号后即使首次调用，也不能读取新账号的统计。
+        context.advance()
+        await model.refreshStreak()
+        XCTAssertTrue(harness.requests.isEmpty)
+        XCTAssertNil(model.streakDays)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.isLoading)
+    }
+
     func testFullDuePageShowsLowerBoundAndDisabledFlagIsPreserved() async throws {
         let server = try StudyMockServer(schedulingEnabled: false)
         server.duePage = try StudyMockServer.queue((1...100).map { String($0) }, schedulingEnabled: false)

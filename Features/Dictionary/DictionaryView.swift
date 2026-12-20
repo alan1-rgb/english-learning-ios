@@ -8,7 +8,7 @@ struct DictionaryView: View {
 
     var body: some View {
         // 只有完整词典展示标签浏览；课文 sheet 直接使用下方 LookupView，流程保持不变。
-        DictionaryLookupView(service: service, showsTagBrowsing: true)
+        DictionaryLookupView(service: service, showsTagBrowsing: true, title: "查词")
             .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -20,6 +20,8 @@ struct DictionaryLookupView: View {
     let service: DictionaryService
     let lessonSource: DictionaryLessonSource?
     let showsTagBrowsing: Bool
+    // 按入口使用相应标题，保留课文弹层和词汇工具原有名称。
+    let title: String
     @State private var query: String
     @State private var retry = 0
     /// 记录当前点选进入详情页的词条 ID，配合 iOS 16 的 navigationDestination(isPresented:) 推入详情页。
@@ -35,7 +37,9 @@ struct DictionaryLookupView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(service: DictionaryService, initialQuery: String = "", lessonSource: DictionaryLessonSource? = nil,
-         showsTagBrowsing: Bool = false) {
+         showsTagBrowsing: Bool = false, title: String = "查词") {
+        // 默认标题与 P2 原型统一为“查词”；如果外部入口有特殊标题需求，仍可通过 title 参数覆盖。
+        self.title = title
         self.service = service
         self.lessonSource = lessonSource
         self.showsTagBrowsing = showsTagBrowsing
@@ -125,7 +129,8 @@ struct DictionaryLookupView: View {
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
-        .navigationTitle("查词")
+        // 同时保留可定制的 title 参数与 P2 要求的小标题样式（.inline），避免标题栏过高挤占搜索区。
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) {
             searchBar

@@ -78,7 +78,10 @@ struct CourseLessonsView: View {
     @State private var showsSearch = false
     @State private var filter: LessonRecordFilter = .all
 
-    init(course: LessonCourse, service: LessonsService, history: LessonHistoryStore) {
+    // 从首页预览直接打开时，以课程名作页头，课文 Tab 自己的目录仍使用原标题。
+    private let showsCourseTitle: Bool
+    init(course: LessonCourse, service: LessonsService, history: LessonHistoryStore, showsCourseTitle: Bool = false) {
+        self.showsCourseTitle = showsCourseTitle
         self.course = course
         self.service = service
         self.history = history
@@ -125,7 +128,7 @@ struct CourseLessonsView: View {
             }
             .background(Tokens.Colors.background)
         }
-        .navigationTitle("课程目录")
+        .navigationTitle(showsCourseTitle ? currentCourse.title : "课程目录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {

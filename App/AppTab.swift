@@ -23,10 +23,11 @@ enum AppTab: String, CaseIterable, Identifiable {
     }
 
     // 只使用 iOS 16 已提供的系统符号，避免引入外部图标资源或更高版本 API。
+    // 单词入口全站统一使用闪卡叠层图标（rectangle.on.rectangle），避免首页与其他 Tab 切换时图标跳变。
     var symbol: String {
         switch self {
         case .home: return "house"
-        case .study: return "square.grid.2x2"
+        case .study: return "rectangle.on.rectangle"
         case .lessons: return "book"
         case .chat: return "bubble.left.and.bubble.right"
         case .me: return "person.crop.circle"
