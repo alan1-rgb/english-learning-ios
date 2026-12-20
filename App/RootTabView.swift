@@ -64,15 +64,19 @@ struct RootTabView: View {
         }
     }
 
-    /// 首页与学习 Tab 共用同一份聚合页依赖，确保单词中心、今日学习摘要和正在进行的闪卡队列始终同步。
+    /// 首页与学习 Tab 共用同一份聚合页依赖，确保单词中心、今日学习摘要、学习历史和正在进行的闪卡队列始终同步。
     private var hubDependencies: LearningHubDependencies {
         LearningHubDependencies(
+            client: navigationClient,
             today: today,
             study: study,
             lessons: lessonsService,
             history: history,
             chat: chatService,
-            dictionary: lessonsService.dictionaryService
+            dictionary: lessonsService.dictionaryService,
+            showAllCourses: showAllCourses,
+            showChatHistory: { selection = .chat },
+            showStudy: { selection = .study }
         )
     }
 
@@ -98,8 +102,15 @@ struct RootTabView: View {
                 .id(coursesNavigationID)
         case .chat: ChatView(service: chatService)
         case .me:
-            MeView(client: navigationClient, lessonsService: lessonsService, history: history,
-                   showAllCourses: showAllCourses, showChatHistory: { selection = .chat })
+            MeView(
+                client: navigationClient,
+                lessonsService: lessonsService,
+                history: history,
+                showAllCourses: showAllCourses,
+                showChatHistory: { selection = .chat },
+                showStudy: { selection = .study },
+                today: today
+            )
         }
     }
 

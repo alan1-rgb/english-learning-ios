@@ -113,7 +113,7 @@ enum HubRoute: String, CaseIterable, Identifiable {
         case .lessons: return "浏览课程，查找要学的课文"
         case .chat: return "继续会话或开始新对话"
         case .matching: return "通过词义配对巩固记忆"
-        case .history: return "学习记录入口，敬请期待"
+        case .history: return "查看最近课文、单词与对话记录"
         case .flashcards: return "继续今日单词学习"
         case .dueReview: return "巩固已到复习时间的单词"
         case .spelling: return "看释义拼写单词，检验记忆"

@@ -4,12 +4,18 @@ import SwiftUI
 /// 这里不创建新的 StudyModel，避免同一个词在两个互不知情的队列中被重复评分。
 @MainActor
 struct LearningHubDependencies {
+    /// 绑定当前登录代次的客户端，供弹层内推入学习统计、生词本、词书管理等页面复用。
+    let client: APIClient
     let today: TodayModel
     let study: StudyModel
     let lessons: LessonsService
     let history: LessonHistoryStore
     let chat: ChatService
     let dictionary: DictionaryService
+    /// 供聚合页内的学习历史切换回对应主 Tab（调用方需先关闭弹层再切换，避免弹层遮挡目标页）。
+    let showAllCourses: () -> Void
+    let showChatHistory: () -> Void
+    let showStudy: () -> Void
 }
 
 /// hub 本身复用首页的导航栈；进入功能时用弹层承载该功能，关闭后仍停在原 hub。
@@ -154,8 +160,22 @@ struct HubDestinationSheet: View {
             if route.destination.providesNavigationStack {
                 destination
             } else {
-                // 无导航容器的旧页面需要一个栈，才能继续使用页面内的 NavigationLink 与系统返回。
-                NavigationStack { destination }
+                // 无导航容器的页面需要一个栈，才能继续使用页面内的 NavigationLink（如学习历史进入生词本/统计）与系统返回。
+                NavigationStack {
+                    destination
+                        .navigationDestination(for: AppRoute.self) { appRoute in
+                            AppDestinationView(
+                                route: appRoute,
+                                client: dependencies.client,
+                                lessonsService: dependencies.lessons,
+                                history: dependencies.history,
+                                showAllCourses: closeAndOpenAllCourses,
+                                showChatHistory: closeAndOpenChat,
+                                showStudy: closeAndOpenStudy,
+                                today: dependencies.today
+                            )
+                        }
+                }
             }
         }
         .background(Tokens.Colors.background)
@@ -177,20 +197,15 @@ struct HubDestinationSheet: View {
         case .matching:
             MatchingView(service: dependencies.study.matchingService)
         case .history:
-            // 通用学习历史页尚未合入；此处不把聊天历史、口语记录或学习统计冒充学习历史。
-            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                Text("学习历史")
-                    .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
-                Text("学习历史即将上线。你可以返回练习，继续选择课文或其他练习。")
-                    .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .speakerCard()
-            .padding(Tokens.Spacing.xl)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(Tokens.Colors.background)
-            .navigationTitle("学习历史")
-            .accessibilityIdentifier("hub.history.placeholder")
+            // 与“我的 -> 学习历史”汇合到同一个真实历史页；切换主 Tab 前先关闭当前弹层避免遮挡。
+            LearningHistoryView(
+                history: dependencies.history,
+                service: dependencies.lessons,
+                showAllCourses: closeAndOpenAllCourses,
+                showChatHistory: closeAndOpenChat,
+                showStudy: closeAndOpenStudy,
+                today: dependencies.today
+            )
         case .study:
             // 如果是从“单词中心”打开学习页，点击“单词中心”直接关闭弹层返回，避免页面无限嵌套；
             // 如果是从其他聚合页打开，仍把共享依赖传入，以便推入单词中心。
@@ -207,5 +222,21 @@ struct HubDestinationSheet: View {
             // 词典已经拆出不带导航栈的内容页；开启标签浏览，保持与词典 Tab 相同的功能入口。
             DictionaryLookupView(service: dependencies.dictionary, showsTagBrowsing: true)
         }
+    }
+
+    /// 弹层内触发跨 Tab 跳转时先收起当前弹层，防止目标 Tab 被弹层遮住。
+    private func closeAndOpenAllCourses() {
+        close()
+        dependencies.showAllCourses()
+    }
+
+    private func closeAndOpenChat() {
+        close()
+        dependencies.showChatHistory()
+    }
+
+    private func closeAndOpenStudy() {
+        close()
+        dependencies.showStudy()
     }
 }
