@@ -178,25 +178,28 @@ final class ChatCompactLayoutTests: XCTestCase {
                                     draftHeight: CGFloat, insets: EdgeInsets) async throws -> (container: CGRect, draft: CGRect) {
         let containerProbe = UIView()
         let draftProbe = UIView()
-        let content = ChatPinnedDraftStack(
-            viewportHeight: viewportHeight,
-            pinsDraftToBottom: true,
-            contentInsets: insets
-        ) {
-            Color.clear.frame(height: messageHeight)
-        } draft: {
-            Color.clear
-                .frame(height: draftHeight)
-                .background(ChatBubbleMeasurement(view: draftProbe))
+        // 放进真实 ScrollView 中测量，完全复现聊天详情页的无上限垂直提案环境。
+        let content = ScrollView {
+            ChatPinnedDraftStack(
+                viewportHeight: viewportHeight,
+                pinsDraftToBottom: true,
+                contentInsets: insets
+            ) {
+                Color.clear.frame(height: messageHeight)
+            } draft: {
+                Color.clear
+                    .frame(height: draftHeight)
+                    .background(ChatBubbleMeasurement(view: draftProbe))
+            }
+            .background(ChatBubbleMeasurement(view: containerProbe))
         }
-        .background(ChatBubbleMeasurement(view: containerProbe))
-        .frame(width: 360, alignment: .topLeading)
+        .frame(width: 360, height: viewportHeight)
         .ignoresSafeArea()
 
         let controller = UIHostingController(rootView: content)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 360, height: 1_200)
+        window.frame = CGRect(x: 0, y: 0, width: 360, height: viewportHeight)
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }

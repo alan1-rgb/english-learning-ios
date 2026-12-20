@@ -197,10 +197,57 @@ struct ChatIconTile: View {
     }
 }
 
+/// 消息区与待发附件区的自定义垂直布局（供 `ChatPinnedDraftStack` 在 `ScrollView` 内使用）。
+/// 在 `ScrollView` 中 SwiftUI 会传入无上限高度提案，普通 `Spacer` 无法把底部视图真正推到视口底端；
+/// 这里显式比较「自然内容高度」与「最小视口内容高度」，从而同时满足：
+/// - 短对话时：容器至少占满一屏，把待发图片区精确贴在底部紧挨输入栏；
+/// - 长对话时：容器按自然高度延展，待发图片区紧跟最后一条消息随列表一起滚动。
+private struct ChatPinnedDraftLayout: Layout {
+    let minContentHeight: CGFloat
+    let spacing: CGFloat
+    let pinsDraftToBottom: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 0
+        guard subviews.count >= 2 else {
+            return subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)) ?? .zero
+        }
+        let messageSize = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        let draftSize = subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        let naturalHeight = messageSize.height + (pinsDraftToBottom ? spacing : 0) + draftSize.height
+        let finalHeight = pinsDraftToBottom ? max(naturalHeight, minContentHeight) : naturalHeight
+        return CGSize(width: width, height: finalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 2 else {
+            subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                                  proposal: ProposedViewSize(width: bounds.width, height: nil))
+            return
+        }
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let messageSize = subviews[0].sizeThatFits(childProposal)
+        // 消息区始终从顶部开始排版。
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
+                          anchor: .topLeading,
+                          proposal: childProposal)
+        if pinsDraftToBottom {
+            // 有待发内容时：短对话贴紧视口底端，长对话因 bounds.height == naturalHeight 而正好紧跟消息下方。
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.maxY),
+                              anchor: .bottomLeading,
+                              proposal: childProposal)
+        } else {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + messageSize.height),
+                              anchor: .topLeading,
+                              proposal: childProposal)
+        }
+    }
+}
+
 /// 消息区 + 待发附件区的吸底排布容器。
 /// - 当 `pinsDraftToBottom` 为 `true`（存在待发图片或重发草稿）且上方消息较短时，
-///   中间的 `Spacer` 会撑开剩余视口高度，让待发图片区自然贴在滚动区底部、紧挨输入栏；
-/// - 当上方消息很长超过一屏时，`Spacer` 收缩到最小间距，待发图片区排在最后一条消息下方并随列表滚动。
+///   内部布局会至少撑满当前滚动视口高度，让待发图片区自然贴在滚动区底部、紧挨输入栏；
+/// - 当上方消息超过一屏时，容器随内容自然增高，待发图片区排在最后一条消息下方并随列表滚动。
 struct ChatPinnedDraftStack<Messages: View, Draft: View>: View {
     let viewportHeight: CGFloat
     let pinsDraftToBottom: Bool
@@ -221,18 +268,17 @@ struct ChatPinnedDraftStack<Messages: View, Draft: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let minContentHeight = max(0, viewportHeight - contentInsets.top - contentInsets.bottom)
+        ChatPinnedDraftLayout(
+            minContentHeight: minContentHeight,
+            spacing: Tokens.Spacing.sm,
+            pinsDraftToBottom: pinsDraftToBottom
+        ) {
             messages()
-            if pinsDraftToBottom {
-                // 仅在有可见待发内容时撑满视口余量；无待发内容时不制造多余空白。
-                Spacer(minLength: Tokens.Spacing.sm)
-            }
             draft()
         }
         .padding(contentInsets)
-        .frame(maxWidth: .infinity,
-               minHeight: pinsDraftToBottom ? max(0, viewportHeight) : 0,
-               alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
