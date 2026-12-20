@@ -12,8 +12,15 @@ final class HubRouteTests: XCTestCase {
         XCTAssertEqual(HubRoute.practiceEntries, [.dictation, .matching, .chat, .history])
         XCTAssertEqual(LearningHub.practice.routes,
                        [.reading, .listening, .speaking, .grammar, .dictation, .matching, .chat, .history])
+        XCTAssertEqual(LearningHub.words.title, "单词中心")
         XCTAssertEqual(LearningHub.words.routes,
-                       [.flashcards, .dueReview, .wordbook, .notebook, .dictionary, .matching])
+                       [.flashcards, .dueReview, .spelling, .matching, .dictionary, .notebook, .wordbook])
+        // 验证单词中心严格按原型分为“学习方式”与“词汇工具”两组（今日学习主按钮独立承载 flashcards）。
+        XCTAssertEqual(LearningHub.words.sections.map(\.title), ["学习方式", "词汇工具"])
+        XCTAssertEqual(LearningHub.words.sections.map(\.routes), [
+            [.dueReview, .spelling, .matching],
+            [.dictionary, .notebook, .wordbook]
+        ])
         // 单词中心和其他入口统一称“生词本”，但仍需打开 Notebook，不能与旁边的词书入口混淆。
         XCTAssertEqual(HubRoute.notebook.title, "生词本")
         XCTAssertEqual(HubRoute.notebook.destination, .notebook)
@@ -38,7 +45,9 @@ final class HubRouteTests: XCTestCase {
             (.dictation, .dictation), (.lessons, .lessons),
             (.grammar, .grammar), (.speaking, .speaking), (.chat, .chat),
             (.matching, .matching), (.history, .history),
-            (.flashcards, .study(.all)), (.dueReview, .study(.due)),
+            (.flashcards, .study(.all, .flashcard)),
+            (.dueReview, .study(.due, .flashcard)),
+            (.spelling, .study(.all, .spelling)),
             (.wordbook, .wordbook), (.notebook, .notebook), (.dictionary, .dictionary)
         ]
         XCTAssertEqual(expected.count, HubRoute.allCases.count)
@@ -48,9 +57,9 @@ final class HubRouteTests: XCTestCase {
     }
 
     func testOnlyExistingRootPagesSupplyTheirOwnNavigationStack() {
-        // 阅读、听力现在直接打开阅读器，不再经过自带导航栈的课文目录；听写也由外层提供导航栈。
-        // 词典复用无栈的 DictionaryLookupView；其余无栈页面同样需要外层导航，才能打开详情并返回。
-        let existingStacks: Set<HubRoute> = [.lessons, .chat, .flashcards, .dueReview]
+        // P1 中阅读、听力直接打开阅读器（不再经由自带导航栈的课文目录），听写也由外层提供导航栈；
+        // P2 中新增的拼写练习（.spelling）走 StudyView，自带导航栈；词典复用无栈的 DictionaryLookupView。
+        let existingStacks: Set<HubRoute> = [.lessons, .chat, .flashcards, .dueReview, .spelling]
         for route in HubRoute.allCases {
             XCTAssertEqual(route.destination.providesNavigationStack, existingStacks.contains(route),
                            "不能在已有 NavigationStack 外再嵌套一层：\(route.rawValue)")
@@ -86,7 +95,7 @@ final class HubRouteTests: XCTestCase {
         let requestCount = harness.requests.count
         let navigation = HubNavigation()
 
-        for route in HubRoute.allCases where route != .flashcards && route != .dueReview {
+        for route in HubRoute.allCases where route != .flashcards && route != .dueReview && route != .spelling {
             navigation.open(route, study: study)
             navigation.dismiss()
             XCTAssertEqual(study.mode, .spelling)
@@ -95,6 +104,33 @@ final class HubRouteTests: XCTestCase {
             XCTAssertEqual(study.completedCount, 0)
         }
         XCTAssertEqual(harness.requests.count, requestCount)
+    }
+
+    func testSpellingRouteSelectsSpellingModeAndRespectsPendingReviewLock() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let study = StudyModel(service: studyTestService(harness))
+        await study.loadIfNeeded()
+        let navigation = HubNavigation()
+
+        // 正常情况下从单词中心点击“拼写练习”，应直接切换为拼写模式且停留在今日学习范围。
+        navigation.open(.spelling, study: study)
+        XCTAssertEqual(study.mode, .spelling)
+        XCTAssertEqual(study.scope, .all)
+        XCTAssertNil(navigation.studyNotice)
+        navigation.dismiss()
+
+        // 存在待重试的闪卡提交时，拼写入口不得强行切换模式，必须保留原提交并提示用户。
+        study.changeMode(.flashcard)
+        server.reviewResponses = [MockHTTPResponse(statusCode: 503)]
+        study.flip()
+        await study.rate(.hard)
+        XCTAssertTrue(study.hasPendingReview)
+
+        navigation.open(.spelling, study: study)
+        XCTAssertEqual(study.mode, .flashcard)
+        XCTAssertNotNil(navigation.studyNotice, "存在待确认提交时不能切走模式，且应告知原因")
+        navigation.dismiss()
     }
 
     func testFlashcardsSelectModeAndPreserveProgressOnReturnAndReentry() async throws {

@@ -46,67 +46,214 @@ struct PracticeCenterView: View {
     }
 }
 
-/// 单词中心从学习范围菜单进入。仍共用根层的今日计划和学习队列，保留原有弹层返回方式。
+/// 所有依赖由 RootTabView 注入，复用同一登录的客户端、课文历史和正式学习队列。
+/// 这里不创建新的 StudyModel，避免同一个词在两个互不知情的队列中被重复评分。
 @MainActor
-struct WordsHubView: View {
+struct LearningHubDependencies {
     let today: TodayModel
     let study: StudyModel
+    let lessons: LessonsService
+    let history: LessonHistoryStore
+    let chat: ChatService
+    let dictionary: DictionaryService
+}
+
+/// 聚合页（主要用于 P2 单词中心）：复用外层导航栈，进入各子功能时用弹层承载，关闭后仍停在原页面。
+/// 现有课文、聊天和学习页已经自带导航栈，独立弹层可避免再嵌套一层导航栈。
+@MainActor
+struct LearningHubView: View {
+    let hub: LearningHub
+    let dependencies: LearningHubDependencies
     @StateObject private var navigation = HubNavigation()
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                WordsTodayCard(model: today)
-                ForEach(LearningHub.words.routes) { route in
-                    Button { navigation.open(route, study: study) } label: {
-                        HubCard(title: route.title, subtitle: route.subtitle, symbol: route.symbol)
+            VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
+                if hub == .words {
+                    // 单词中心按 P2 原型采用“今日学习主卡 + 学习方式分组 + 词汇工具分组”结构。
+                    WordsTodayCard(model: dependencies.today) {
+                        navigation.open(.flashcards, study: dependencies.study)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("hub.words.\(route.rawValue)")
-                }
-            }
-            .padding(Tokens.Spacing.xl)
-        }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
-        .navigationTitle(LearningHub.words.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .accessibilityIdentifier("hub.words")
-        .task { await today.refresh() }
-        .sheet(item: $navigation.presentedRoute, onDismiss: { Task { await today.refresh() } }) { route in
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                    Button(action: navigation.dismiss) {
-                        Label("返回单词中心", systemImage: "chevron.down")
-                            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                    ForEach(hub.sections) { section in
+                        wordsSectionView(section)
                     }
-                    .accessibilityIdentifier("hub.return")
-                    if let notice = navigation.studyNotice {
-                        Text(notice).accessibilityIdentifier("hub.study.notice")
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Tokens.Spacing.md)
-                if case .study = route.destination {
-                    // 闪卡页本身有导航栈，弹层不再套一层，避免出现两个返回栏。
-                    StudyView(model: study)
                 } else {
-                    NavigationStack {
-                        switch route.destination {
-                        case .matching: MatchingView(service: study.matchingService)
-                        case .wordbook: WordbookView(service: study.wordbookService)
-                        case .notebook: NotebookView(service: study.notebookService)
-                        case .dictionary: DictionaryLookupView(service: study.dictionaryService, showsTagBrowsing: true)
-                        default: EmptyView() // 专项练习只由首页栈处理。
+                    // 非单词中心时保留独立卡片列表作为兜底展示。
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                        ForEach(hub.routes) { route in
+                            Button {
+                                navigation.open(route, study: dependencies.study)
+                            } label: {
+                                HubCard(title: route.title, subtitle: route.subtitle, symbol: route.symbol)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("hub.\(hub.rawValue).\(route.rawValue)")
                         }
                     }
                 }
             }
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.vertical, Tokens.Spacing.lg)
+        }
+        .refreshable {
+            // 下拉刷新单词中心的今日学习摘要，同时保持共享 StudyModel 进度不受影响。
+            if hub == .words { await dependencies.today.refresh() }
+        }
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+        .navigationTitle(hub.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .accessibilityIdentifier("hub.\(hub.rawValue)")
+        .sheet(item: $navigation.presentedRoute, onDismiss: refreshSummaryAfterReturn) { route in
+            HubDestinationSheet(hub: hub, route: route, dependencies: dependencies,
+                                studyNotice: navigation.studyNotice, close: navigation.dismiss)
+        }
+        .task {
+            if hub == .words { await dependencies.today.refresh() }
+        }
+    }
+
+    /// 渲染单词中心的单个分组：卡外小标题 + 单张 Speaker 圆角灰卡 + 行间细分隔线。
+    private func wordsSectionView(_ section: HubSection) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            Text(section.title)
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .padding(.horizontal, Tokens.Spacing.xxs)
+
+            VStack(spacing: 0) {
+                ForEach(Array(section.routes.enumerated()), id: \.element.id) { index, route in
+                    Button {
+                        navigation.open(route, study: dependencies.study)
+                    } label: {
+                        HubGroupRow(
+                            title: route.title,
+                            subtitle: subtitle(for: route),
+                            symbol: route.symbol
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("hub.\(hub.rawValue).\(route.rawValue)")
+
+                    if index < section.routes.count - 1 {
+                        Rectangle()
+                            .fill(Tokens.Colors.border)
+                            .frame(height: 1)
+                            .padding(.leading, Tokens.Spacing.md + 40 + Tokens.Spacing.sm)
+                    }
+                }
+            }
+            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        }
+        .accessibilityIdentifier("hub.section.\(section.id)")
+    }
+
+    /// 到期复习在已读到今日摘要时动态展示待复习词数，与原型一致；未加载时回退静态说明。
+    private func subtitle(for route: HubRoute) -> String {
+        if route == .dueReview, dependencies.today.queue != nil {
+            return "待复习 \(dependencies.today.dueCountText) 词"
+        }
+        return route.subtitle
+    }
+
+    private func refreshSummaryAfterReturn() {
+        // 返回词汇工具后重新读取只读摘要，让学习产生的额度变化出现在今日计划中。
+        // 下拉关闭与显式返回都会经过 onDismiss，二者不会分别触发两次刷新。
+        if hub == .words {
+            Task { await dependencies.today.refresh() }
+        }
+    }
+}
+
+/// 返回按钮放在功能导航栈之外：即使用户已经进入课程、聊天或词书的二级页面，也能返回 hub。
+/// 功能页自己的返回按钮仍只退一级，弹层下拉关闭也会保留首页与 hub 的位置。
+@MainActor
+struct HubDestinationSheet: View {
+    let hub: LearningHub
+    let route: HubRoute
+    let dependencies: LearningHubDependencies
+    let studyNotice: String?
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                Button(action: close) {
+                    Label("返回\(hub.title)", systemImage: "chevron.down")
+                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                }
+                .accessibilityIdentifier("hub.return")
+                if route == .reading || route == .listening {
+                    // 听力没有独立列表或自动切换模式的参数，说明现有路径，不暗中改动用户的盲听偏好。
+                    Text(route.subtitle)
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                }
+                if let studyNotice {
+                    Text(studyNotice)
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                        .accessibilityIdentifier("hub.study.notice")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Tokens.Spacing.md)
+            if route.destination.providesNavigationStack {
+                destination
+            } else {
+                // 无导航容器的旧页面需要一个栈，才能继续使用页面内的 NavigationLink 与系统返回。
+                NavigationStack { destination }
+            }
+        }
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+    }
+
+    @ViewBuilder
+    private var destination: some View {
+        switch route.destination {
+        case .lessons, .reader, .dictation:
+            // 阅读、听力和听写正常由 P1 首页/练习中心导航栈打开；若经弹层进入则回退到课程列表以便选课。
+            LessonsView(service: dependencies.lessons, history: dependencies.history)
+        case .grammar:
+            GrammarView(service: dependencies.study.grammarService)
+        case .speaking:
+            SpeakingTasksView(service: dependencies.study.speakingTasksService)
+        case .chat:
+            ChatView(service: dependencies.chat)
+        case .matching:
+            MatchingView(service: dependencies.study.matchingService)
+        case .history:
+            // 练习中心已由 HomeView 接入真实学习历史页；此处仅为弹层兜底视图。
+            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                Text("学习历史")
+                    .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
+                Text("学习历史即将上线。你可以返回练习，继续选择课文或其他练习。")
+                    .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .speakerCard()
+            .padding(Tokens.Spacing.xl)
+            .frame(maxHeight: .infinity, alignment: .top)
             .background(Tokens.Colors.background)
-            .foregroundStyle(Tokens.Colors.textPrimary)
-            .tint(Tokens.Colors.primary)
+            .navigationTitle("学习历史")
+            .accessibilityIdentifier("hub.history.placeholder")
+        case .study:
+            // 如果是从“单词中心”打开学习页，点击“单词中心”直接关闭弹层返回，避免页面无限嵌套；
+            // 如果是从其他聚合页打开，仍把共享依赖传入，以便推入单词中心。
+            StudyView(
+                model: dependencies.study,
+                hubs: dependencies,
+                onOpenWordsCenter: hub == .words ? close : nil
+            )
+        case .wordbook:
+            WordbookView(service: dependencies.study.wordbookService)
+        case .notebook:
+            NotebookView(service: dependencies.study.notebookService)
+        case .dictionary:
+            // 词典已经拆出不带导航栈的内容页；开启标签浏览，保持与词典 Tab 相同的功能入口。
+            DictionaryLookupView(service: dependencies.dictionary, showsTagBrowsing: true)
         }
     }
 }

@@ -70,10 +70,24 @@ struct RootTabView: View {
         }
     }
 
+    /// 首页与学习 Tab 共用同一份聚合页依赖，确保单词中心、今日学习摘要和正在进行的闪卡队列始终同步。
+    /// 这里传入 chat.service（由本次登录持有的 ChatListModel 提供），避免换账号后串用旧凭据。
+    private var hubDependencies: LearningHubDependencies {
+        LearningHubDependencies(
+            today: today,
+            study: study,
+            lessons: lessonsService,
+            history: history,
+            chat: chat.service,
+            dictionary: lessonsService.dictionaryService
+        )
+    }
+
     @ViewBuilder
     private func page(for tab: AppTab) -> some View {
         switch tab {
         case .home:
+            // 保留 P1 首页完整路由：首页与练习中心在 homePath 中推入二级页面，通过 homeHighlight 联动底栏高亮。
             HomeView(model: today, service: lessonsService, history: history, study: study, chat: chat,
                      navigationClient: navigationClient, path: $homePath, highlighted: $homeHighlight,
                      showAllCourses: showAllCourses, showChatHistory: { selectTab(.chat) }) {
@@ -82,7 +96,11 @@ struct RootTabView: View {
                 studyNavigationID = UUID()
                 selection = .study
             }
-        case .study: StudyView(model: study, today: today).id(studyNavigationID)
+        case .study:
+            // 学习 Tab 注入共享聚合依赖，支持从顶栏/工具弹层/拼写快捷入口进入 P2 单词中心；
+            // 同时保留 .id(studyNavigationID)，确保点击底栏“单词”Tab 可回到学习根页而不重置业务模型。
+            StudyView(model: study, hubs: hubDependencies)
+                .id(studyNavigationID)
         case .lessons:
             LessonsView(service: lessonsService, history: history)
                 .id(coursesNavigationID)
