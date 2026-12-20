@@ -1,22 +1,48 @@
 import SwiftUI
 
 /// 搜索与分页继续使用原模型；标签目录独立读取，目录失败不会清空已经浏览的词条。
+/// 单行词条右侧新增独立 44×44 发音按钮（复用 DictionaryPronunciationModel），
+/// 顶栏菜单支持直达词书详情、优先级调整与浏览说明。
 @MainActor
 struct WordbookWordsView: View {
+    /// 用单个路由枚举承接词条详情与词书详情的 push，避开 iOS 16 同级多 navigationDestination 冲突。
+    private enum Destination: Equatable {
+        case word(String)
+        case bookDetail
+    }
+
     @StateObject private var model: WordbookWordsModel
     @StateObject private var tags: DictionaryTagsModel
+    /// 整个词书单词页共用一台发音播放器，避免连续点击多行时多个声音叠加。
+    @StateObject private var pronunciation: DictionaryPronunciationModel
     @State private var pendingRemoval: WordbookWord?
     @State private var showingHelp = false
+    @State private var showingPriority = false
+    @State private var destination: Destination?
+    /// 记录当前正在播报的词条 ID，仅把对应行的发音图标切为停止态。
+    @State private var speakingWordID: String?
+    @EnvironmentObject private var session: AuthSession
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let dictionaryService: DictionaryService
+    /// 可选传入上级列表模型；存在时可在顶栏菜单直接编辑优先级或查看词书元数据详情。
+    private let listModel: WordbookListModel?
 
-    init(book: Wordbook, service: WordbookService, membershipChanged: @escaping () async -> Void) {
+    init(
+        book: Wordbook,
+        service: WordbookService,
+        listModel: WordbookListModel? = nil,
+        membershipChanged: @escaping () async -> Void
+    ) {
         let dictionaryService = DictionaryService(client: service.client)
         self.dictionaryService = dictionaryService
+        self.listModel = listModel
         _model = StateObject(wrappedValue: WordbookWordsModel(
             book: book, service: service, membershipChanged: membershipChanged
         ))
         // 复用已有共享词库目录接口，不从 book.tags 猜测标签，也不下载整本词书来推算目录。
         _tags = StateObject(wrappedValue: DictionaryTagsModel(fetch: { try await dictionaryService.tags() }))
+        _pronunciation = StateObject(wrappedValue: DictionaryPronunciationModel(service: dictionaryService))
     }
 
     var body: some View {
@@ -24,48 +50,52 @@ struct WordbookWordsView: View {
             filterSection
             if model.book.showsMembershipControls { searchSection }
             if let notice = model.notice {
-                Section { Text(notice).foregroundStyle(Tokens.Colors.primary) }
+                Section {
+                    Text(notice).foregroundStyle(Tokens.Colors.primary)
+                }
+                .listRowBackground(Tokens.Colors.card)
             }
             if let message = model.mutationError {
-                Section { Text(message).accessibilityIdentifier("wordbook.mutationError") }
+                Section {
+                    Text(message)
+                        .foregroundStyle(Tokens.Colors.error)
+                        .accessibilityIdentifier("wordbook.mutationError")
+                }
+                .listRowBackground(Tokens.Colors.card)
             }
             Section("词书内单词") {
+                if let notice = pronunciation.notice {
+                    Text(notice)
+                        .font(.footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .listRowBackground(Tokens.Colors.card)
+                }
                 ForEach(model.words) { word in
-                    HStack(spacing: Tokens.Spacing.xs) {
-                        wordLink(word)
-                        if model.book.showsMembershipControls {
-                            // 移除收进独立菜单，不再每个词额外占一行；仍弹出原来的二次确认。
-                            Menu {
-                                Button("移出词书", role: .destructive) { pendingRemoval = word }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
-                            }
-                            .disabled(model.isMutating || model.isLoading)
-                            .accessibilityLabel("\(word.word)的词书操作")
-                        }
-                        if model.mutatingWordId == word.id {
-                            ProgressView().accessibilityLabel("正在更新\(word.word)")
-                        }
-                    }
-                    .listRowBackground(Tokens.Colors.card)
+                    wordListRow(word)
+                        .listRowBackground(Tokens.Colors.card)
                 }
                 if let message = model.errorMessage {
                     WordbookErrorNotice(message: message) { await model.retry() }
+                        .listRowBackground(Tokens.Colors.card)
                 }
                 if model.isLoading {
                     ProgressView("正在读取单词…")
+                        .listRowBackground(Tokens.Colors.card)
                 } else if model.hasLoaded && model.words.isEmpty && model.errorMessage == nil {
                     Text(model.tag.isEmpty ? "这本词书还没有单词。" : "当前标签下没有单词。")
-                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .listRowBackground(Tokens.Colors.card)
                 }
                 if model.hasLoaded && model.nextAfterId != nil && model.errorMessage == nil {
                     // 显式加载按钮继续原样回传服务器游标，不能用标签数量或当前页长判断结束。
                     Button("加载更多（每页 50 词）") { Task { await model.loadMore() } }
                         .disabled(model.isLoading || model.isMutating)
                         .accessibilityIdentifier("wordbook.loadMore")
+                        .listRowBackground(Tokens.Colors.card)
                 } else if model.hasLoaded && !model.words.isEmpty && model.errorMessage == nil && !model.isLoading {
-                    Text("已加载全部单词").foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
+                    Text("已加载全部单词")
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .listRowBackground(Tokens.Colors.card)
                 }
             }
         }
@@ -79,17 +109,75 @@ struct WordbookWordsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button { showingHelp = true } label: {
-                    Label("词书浏览说明", systemImage: "questionmark.circle")
+                if listModel != nil {
+                    // 从词书名称直接进入单词页后，把“优先级 / 词书详情 / 浏览说明”统一收进顶栏更多菜单。
+                    Menu {
+                        Button {
+                            showingPriority = true
+                        } label: {
+                            Label("调整新词优先级", systemImage: "slider.horizontal.3")
+                        }
+                        Button {
+                            stopPronunciation()
+                            destination = .bookDetail
+                        } label: {
+                            Label("词书详情", systemImage: "info.circle")
+                        }
+                        Button {
+                            showingHelp = true
+                        } label: {
+                            Label("词书浏览说明", systemImage: "questionmark.circle")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("词书更多操作")
+                    .accessibilityIdentifier("wordbook.help")
+                } else {
+                    Button { showingHelp = true } label: {
+                        Label("词书浏览说明", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityIdentifier("wordbook.help")
                 }
-                .accessibilityIdentifier("wordbook.help")
+            }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { destination != nil },
+            set: { if !$0 { destination = nil } }
+        )) {
+            switch destination {
+            case .word(let wordID):
+                // 使用已有完整词典详情，朗读、释义、收藏等行为保持一致；列表不复制完整词条页。
+                DictionaryWordDetailView(wordID: wordID, service: dictionaryService)
+            case .bookDetail:
+                if let listModel {
+                    WordbookDetailView(bookID: model.book.id, model: listModel)
+                }
+            case nil:
+                EmptyView()
             }
         }
         .sheet(isPresented: $showingHelp) { helpSheet }
+        .sheet(isPresented: $showingPriority) {
+            if let listModel {
+                let currentBook = listModel.books.first(where: { $0.id == model.book.id }) ?? model.book
+                WordbookPriorityView(book: currentBook, model: listModel)
+            }
+        }
         .refreshable { await model.refresh() }
         .onAppear { Task { await model.loadIfNeeded() } }
         // 标签与单词各自加载，慢速目录请求不会挡住首屏分页；返回详情后只按需加载。
         .task { await tags.loadIfNeeded() }
+        .onDisappear { stopPronunciation() }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { stopPronunciation() }
+        }
+        .onChange(of: session.readingPreferences.pronunciationAccent) { _ in stopPronunciation() }
+        .onChange(of: pronunciation.isBusy) { busy in
+            if !busy { speakingWordID = nil }
+        }
         .confirmationDialog(
             "移出词书", isPresented: Binding(
                 get: { pendingRemoval != nil },
@@ -102,6 +190,91 @@ struct WordbookWordsView: View {
             Button("取消", role: .cancel) {}
         } message: { _ in
             Text(WordbookInput.removalMessage)
+        }
+    }
+
+    private func stopPronunciation() {
+        pronunciation.stop()
+        speakingWordID = nil
+    }
+
+    /// 单条词书单词行：左点击区进入完整单词详情，右 44×44 发音按钮独立播报/停止，
+    /// 自建词书继续保留移出菜单与保存中指示器。
+    @ViewBuilder
+    private func wordListRow(_ word: WordbookWord) -> some View {
+        let isSpeaking = speakingWordID == word.id && pronunciation.isBusy
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    wordOpenButton(word)
+                    rowTrailingControls(word, isSpeaking: isSpeaking)
+                }
+            } else {
+                HStack(alignment: .center, spacing: Tokens.Spacing.xs) {
+                    wordOpenButton(word)
+                    rowTrailingControls(word, isSpeaking: isSpeaking)
+                }
+            }
+        }
+        .listRowInsets(EdgeInsets(
+            top: Tokens.Spacing.xs,
+            leading: Tokens.Spacing.md,
+            bottom: Tokens.Spacing.xs,
+            trailing: Tokens.Spacing.xs
+        ))
+    }
+
+    private func wordOpenButton(_ word: WordbookWord) -> some View {
+        Button {
+            stopPronunciation()
+            destination = .word(word.id)
+        } label: {
+            WordbookWordRow(word: word)
+                .contentShape(Rectangle())
+        }
+        // List 同一行内并列多个 Button 时，必须使用 .borderless，否则点击会整行触发全部按钮。
+        .buttonStyle(.borderless)
+        .accessibilityHint("查看单词详情")
+        .accessibilityIdentifier("wordbook.word.\(word.id)")
+    }
+
+    private func rowTrailingControls(_ word: WordbookWord, isSpeaking: Bool) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                if isSpeaking {
+                    stopPronunciation()
+                } else {
+                    speakingWordID = word.id
+                    pronunciation.play(word: word.dictionaryWord, accent: session.readingPreferences.pronunciationAccent)
+                }
+            } label: {
+                Image(systemName: isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
+                    .font(.body)
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(isSpeaking ? "停止朗读 \(word.word)" : "朗读 \(word.word)")
+            .accessibilityHint("按照当前发音偏好朗读这个单词")
+            .accessibilityIdentifier("wordbook.word.pronunciation.\(word.id)")
+
+            if model.book.showsMembershipControls {
+                // 移除收进独立菜单，不再每个词额外占一行；仍弹出原来的二次确认。
+                Menu {
+                    Button("移出词书", role: .destructive) { pendingRemoval = word }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                }
+                .disabled(model.isMutating || model.isLoading)
+                .accessibilityLabel("\(word.word)的词书操作")
+            }
+
+            if model.mutatingWordId == word.id {
+                ProgressView().accessibilityLabel("正在更新\(word.word)")
+            }
         }
     }
 
@@ -119,14 +292,16 @@ struct WordbookWordsView: View {
                 Button("查找单词") { Task { await model.search() } }
                     .disabled(model.isSearching || WordbookInput.name(model.searchQuery) == nil)
                 if model.isSearching { ProgressView("正在查词…") }
-                if let message = model.searchError { Text(message) }
+                if let message = model.searchError {
+                    Text(message).foregroundStyle(Tokens.Colors.error)
+                }
                 if model.hasSearched && model.searchResults.isEmpty {
                     Text("没有找到匹配的单词，请检查拼写后再试。")
-                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
+                        .foregroundStyle(Tokens.Colors.textTertiary)
                 }
                 ForEach(model.searchResults) { word in
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
-                        wordLink(word)
+                        wordOpenButton(word)
                         Button(model.isKnownMember(word.id) ? "已在词书中" : "加入这本词书") {
                             Task { await model.add(word) }
                         }
@@ -155,14 +330,16 @@ struct WordbookWordsView: View {
             .accessibilityIdentifier("wordbook.tags")
             if tags.isLoading { ProgressView("正在读取标签…") }
             if let message = tags.errorMessage {
-                Text(message)
+                Text(message).foregroundStyle(Tokens.Colors.error)
                 Button("重试读取标签") { Task { await tags.refresh() } }
                     .disabled(tags.isLoading)
             } else if tags.hasLoaded && tags.tags.isEmpty {
                 Text("暂无可用标签")
-                    .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
+                    .foregroundStyle(Tokens.Colors.textTertiary)
             }
-            if let message = model.tagError { Text(message) }
+            if let message = model.tagError {
+                Text(message).foregroundStyle(Tokens.Colors.error)
+            }
         } header: {
             Text("标签")
         }
@@ -188,16 +365,6 @@ struct WordbookWordsView: View {
         .buttonStyle(.plain)
         .disabled(model.isMutating)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    private func wordLink(_ word: WordbookWord) -> some View {
-        NavigationLink {
-            // 使用已有完整词典详情，朗读、释义、收藏等行为保持一致；列表不复制完整词条页。
-            DictionaryWordDetailView(wordID: word.id, service: dictionaryService)
-        } label: {
-            WordbookWordRow(word: word)
-        }
-        .accessibilityIdentifier("wordbook.word.\(word.id)")
     }
 
     private var helpSheet: some View {
@@ -242,20 +409,25 @@ private struct WordbookWordRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
-                    wordTitle
-                    phonetic
+            if let formatted = WordbookPresentation.formattedPhonetic(word.phonetic) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
+                        wordTitle
+                        phonetic(formatted)
+                    }
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                        wordTitle
+                        phonetic(formatted)
+                    }
                 }
-                VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
-                    wordTitle
-                    phonetic
-                }
+            } else {
+                wordTitle
             }
             Text(word.compactSummary)
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .multilineTextAlignment(.leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Tokens.Spacing.xxs)
@@ -270,13 +442,9 @@ private struct WordbookWordRow: View {
             .minimumScaleFactor(0.8)
     }
 
-    @ViewBuilder
-    private var phonetic: some View {
-        if let value = StudyText.readable(word.phonetic) {
-            Text(value)
-                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                // 与卡片说明一致，用 Speaker 动态主文字色派生层级，避免深色下灰字难辨。
-                .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.7))
-        }
+    private func phonetic(_ value: String) -> some View {
+        Text(value)
+            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+            .foregroundStyle(Tokens.Colors.textTertiary)
     }
 }

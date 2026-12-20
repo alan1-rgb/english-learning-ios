@@ -508,7 +508,8 @@ struct DictionaryPronunciationControls: View {
             }
             .accessibilityIdentifier("dictionary.pronunciation")
             if let notice = model.notice {
-                Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textSecondary)
+                // 使用第三级文字色保证浅色背景下的提示文案可读性（textSecondary 在浅色模式下偏淡）。
+                Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
             }
         }
         .onChange(of: preferences.pronunciationAccent) { _ in
