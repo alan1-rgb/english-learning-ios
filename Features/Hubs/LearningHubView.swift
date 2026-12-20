@@ -1,5 +1,51 @@
 import SwiftUI
 
+/// 两个练习网格只发出入口动作，由首页的同一导航栈负责跳转。
+/// 这样从练习中心打开阅读器再返回，下面仍然是练习中心。
+struct PracticeCenterView: View {
+    let open: (HubRoute) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 22))
+                        .foregroundStyle(Tokens.Colors.primary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("返回")
+                .accessibilityIdentifier("hub.practice.back")
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 48)
+                Text(LearningHub.practice.title)
+                    .designFont(17, relativeTo: .headline, weight: .bold)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity)
+                // 与左侧返回按钮等宽，标题相对于整页居中。右边没有额外入口。
+                Color.clear.frame(width: 48, height: 1).allowsHitTesting(false)
+            }
+            .padding(.horizontal, 12).frame(minHeight: 48)
+            LearningScroll {
+                LearningSectionTitle(title: "专项练习")
+                PracticeEntryGrid(expanded: true, open: open)
+                LearningSectionTitle(title: "更多练习")
+                LearningGroup(items: HubRoute.practiceEntries) { route in
+                    Button { open(route) } label: {
+                        LearningRow(symbol: route.symbol, title: route.title, subtitle: route.subtitle)
+                    }
+                    .accessibilityIdentifier("hub.practice.\(route.rawValue)")
+                }
+            }
+        }
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .buttonStyle(LearningPressStyle())
+        .toolbar(.hidden, for: .navigationBar)
+        .accessibilityIdentifier("hub.practice")
+    }
+}
+
 /// 所有依赖由 RootTabView 注入，复用同一登录的客户端、课文历史和正式学习队列。
 /// 这里不创建新的 StudyModel，避免同一个词在两个互不知情的队列中被重复评分。
 @MainActor
@@ -18,8 +64,8 @@ struct LearningHubDependencies {
     let showStudy: () -> Void
 }
 
-/// hub 本身复用首页的导航栈；进入功能时用弹层承载该功能，关闭后仍停在原 hub。
-/// 现有课文、聊天和学习页已经自带导航栈，独立弹层可避免在首页栈里再嵌套一层导航栈。
+/// 聚合页（主要用于 P2 单词中心）：复用外层导航栈，进入各子功能时用弹层承载，关闭后仍停在原页面。
+/// 现有课文、聊天和学习页已经自带导航栈，独立弹层可避免再嵌套一层导航栈。
 @MainActor
 struct LearningHubView: View {
     let hub: LearningHub
@@ -30,7 +76,7 @@ struct LearningHubView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
                 if hub == .words {
-                    // 单词中心按原型采用“今日学习主卡 + 学习方式分组 + 词汇工具分组”结构。
+                    // 单词中心按 P2 原型采用“今日学习主卡 + 学习方式分组 + 词汇工具分组”结构。
                     WordsTodayCard(model: dependencies.today) {
                         navigation.open(.flashcards, study: dependencies.study)
                     }
@@ -38,7 +84,7 @@ struct LearningHubView: View {
                         wordsSectionView(section)
                     }
                 } else {
-                    // 练习中心保持原有独立卡片列表不变。
+                    // 非单词中心时保留独立卡片列表作为兜底展示。
                     VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                         ForEach(hub.routes) { route in
                             Button {
@@ -64,6 +110,7 @@ struct LearningHubView: View {
         .tint(Tokens.Colors.primary)
         .navigationTitle(hub.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .accessibilityIdentifier("hub.\(hub.rawValue)")
         .sheet(item: $navigation.presentedRoute, onDismiss: refreshSummaryAfterReturn) { route in
             HubDestinationSheet(hub: hub, route: route, dependencies: dependencies,
@@ -186,7 +233,8 @@ struct HubDestinationSheet: View {
     @ViewBuilder
     private var destination: some View {
         switch route.destination {
-        case .lessons:
+        case .lessons, .reader, .dictation:
+            // 阅读、听力和听写正常由 P1 首页/练习中心导航栈打开；若经弹层进入则回退到课程列表以便选课。
             LessonsView(service: dependencies.lessons, history: dependencies.history)
         case .grammar:
             GrammarView(service: dependencies.study.grammarService)
@@ -197,7 +245,8 @@ struct HubDestinationSheet: View {
         case .matching:
             MatchingView(service: dependencies.study.matchingService)
         case .history:
-            // 与“我的 -> 学习历史”汇合到同一个真实历史页；切换主 Tab 前先关闭当前弹层避免遮挡。
+            // 无论经首页导航栈还是聚合页弹层进入，都汇合到同一个真实学习历史页；
+            // 切换主 Tab 前先关闭当前弹层，避免弹层遮挡目标页。
             LearningHistoryView(
                 history: dependencies.history,
                 service: dependencies.lessons,

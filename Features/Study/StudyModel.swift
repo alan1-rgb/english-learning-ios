@@ -152,7 +152,22 @@ final class StudyModel: ObservableObject {
         text.utf16.count <= 255
     }
 
-    /// 首页先同步选好范围再切 Tab，避免页面的自动加载抢先发出另一个范围的请求。
+    /// 首页的“开始”会回到第一张尚未评分的卡。评分成功时已经从 cards 移除该词，
+    /// 因此无需清空已完成数，也不需要为首页重新创建一份独立的学习队列。
+    func startToday() {
+        guard canChangeMode else { return }
+        open(scope: .all)
+        mode = .flashcard
+        if currentIndex != 0 {
+            currentIndex = 0
+            // 旧详情属于之前浏览的词，交给学习页的 loadIfNeeded 补齐新卡详情。
+            resetCard()
+        } else {
+            resetInteraction()
+        }
+    }
+
+    /// 单词中心先同步选好范围再切换，避免页面自动加载抢先请求另一个范围。
     /// 同范围的未完成学习保持原卡；待确认答案也不能被入口按钮覆盖。
     func open(scope: Scope) {
         guard canReload, isCurrentSession, self.scope != scope || isComplete else { return }

@@ -25,7 +25,14 @@ final class ChatListModel: ObservableObject {
     @Published private(set) var deletingIDs: Set<String> = []
 
     static let unavailableMessage = "尚未配置 AI 对话，请联系部署者配置现有 AI 通道；历史仍可回看。"
-    private let service: ChatService
+    let service: ChatService
+    // 记录本次登录实际打开过的对话。仅浏览列表时不替用户选择第一条，退出账号后随模型释放。
+    private(set) var currentConversationID: String?
+
+    func didOpenConversation(_ id: String) {
+        guard !deletedIDs.contains(id) else { return }
+        currentConversationID = id
+    }
     private var creationKeys: [String: UUID] = [:]
     private var listGeneration = UUID()
     // tombstone（删除标记）只记录服务器确认成功的 ID，避免旧 GET 把已删除会话带回来。
@@ -109,6 +116,7 @@ final class ChatListModel: ObservableObject {
             // 服务已确认删除成功后必须应用结果，不再用 Task.checkCancellation 丢弃确认。
             // 先记删除标记，再清列表和历史缓存，后续 GET 都不能重新显示这个 ID。
             deletedIDs.insert(id)
+            if currentConversationID == id { currentConversationID = nil }
             conversations.removeAll { $0.id == id }
             // 停止历史中的订阅、语音和播放任务，然后释放草稿与回合缓存。
             histories.removeValue(forKey: id)?.deactivate()

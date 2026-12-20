@@ -18,14 +18,16 @@ struct LessonGrammarPointsView: View {
                     .accessibilityIdentifier("lesson.grammarPoints")
                 ForEach(model.points) { point in
                     // 课文列表没有个人成绩，因此详情提交后无需刷新成绩汇总。
+                    // 类别文字改用 textTertiary，解决浅色外观下 textSecondary 过淡难读的问题。
                     GrammarPointLink(point: point, service: model.grammarService) {
-                        Text(point.category).foregroundStyle(Tokens.Colors.textSecondary)
+                        Text(point.category).foregroundStyle(Tokens.Colors.textTertiary)
                     }
                 }
             }
             if model.isLoading { ProgressView("正在读取关联语法点…") }
             if let message = model.errorMessage {
-                Text(message).foregroundStyle(Tokens.Colors.textSecondary)
+                // 错误文案改用 textTertiary，保持清晰可读。
+                Text(message).foregroundStyle(Tokens.Colors.textTertiary)
                 Button("重试加载关联语法点") { Task { await model.refresh() } }
                     .disabled(model.isLoading)
                     .accessibilityIdentifier("lesson.grammarPoints.retry")

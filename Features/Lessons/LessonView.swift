@@ -10,8 +10,12 @@ struct LessonView: View {
     // 舒适排版属于本次阅读流程，不存入账号的大字号偏好，也不因连续切课重置。
     @State private var comfortable = false
     private let service: LessonsService
+    // 从首页或练习中心进入时只改变本次阅读。状态放在课文 ID 外层，切换相邻课时不会丢失。
+    @State private var entryBlindMode: Bool?
 
-    init(lessonId: String, courseId: String, courseTitle: String, service: LessonsService) {
+    init(lessonId: String, courseId: String, courseTitle: String, service: LessonsService,
+         initialBlindMode: Bool? = nil) {
+        _entryBlindMode = State(initialValue: initialBlindMode)
         self.courseId = courseId
         self.courseTitle = courseTitle
         self.service = service
@@ -23,7 +27,7 @@ struct LessonView: View {
     var body: some View {
         // 仅根据已加载课文重新建正文；课程导航状态和连续阅读偏好留在此层。
         LessonPage(lessonId: navigation.lessonId, courseTitle: resolvedTitle ?? (courseTitle == "课程" ? "" : courseTitle),
-                   service: service, navigation: navigation, comfortable: $comfortable)
+                   service: service, navigation: navigation, comfortable: $comfortable, entryBlindMode: $entryBlindMode)
             .id(navigation.lessonId)
             .modifier(LessonHidesRootTabBar())
             .onAppear { Task { await navigation.load() } }
@@ -50,9 +54,11 @@ private struct LessonPage: View {
     let courseTitle: String
     private let service: LessonsService
     @Binding var comfortable: Bool
+    @Binding var entryBlindMode: Bool?
 
     init(lessonId: String, courseTitle: String, service: LessonsService, navigation: LessonNavigationModel,
-         comfortable: Binding<Bool>) {
+         comfortable: Binding<Bool>, entryBlindMode: Binding<Bool?>) {
+        _entryBlindMode = entryBlindMode
         _comfortable = comfortable
         self.courseTitle = courseTitle
         self.service = service
@@ -63,7 +69,7 @@ private struct LessonPage: View {
     var body: some View {
         LessonReaderContent(model: model, preferences: session.readingPreferences,
                             navigation: navigation, courseTitle: courseTitle, service: service,
-                            comfortable: $comfortable)
+                            comfortable: $comfortable, entryBlindMode: $entryBlindMode)
     }
 }
 
@@ -87,13 +93,21 @@ private struct LessonReaderContent: View {
     let courseTitle: String
     let service: LessonsService
     @Binding var comfortable: Bool
+    @Binding var entryBlindMode: Bool?
+
+    // 目录和历史仍用账号偏好。专项入口传入的 true / false 在首次绘制时就生效，避免先显示原文。
+    private var blindMode: Bool { entryBlindMode ?? preferences.blindMode }
+    private var blindBinding: Binding<Bool> {
+        entryBlindMode == nil ? $preferences.blindMode : Binding(get: { blindMode }, set: { entryBlindMode = $0 })
+    }
 
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 LessonHeaderView(model: model, preferences: preferences, comfortable: $comfortable,
                                  openDictation: { openDictation() }, openOptions: { panels.active = .options },
-                                 onCompleted: { notify("本课已完成，已更新学习统计") })
+                                 onCompleted: { notify("本课已完成，已更新学习统计") },
+                                 entryBlindMode: blindBinding)
                     .disabled(panels.active != nil)
                 lessonContent
                 LessonPlayerControls(model: model, navigation: navigation, audio: model.audio,
@@ -162,7 +176,7 @@ private struct LessonReaderContent: View {
         .onChange(of: model.lesson?.version) { _ in closePanel() }
         .onChange(of: preferences.lessonLanguage) { _ in closePanel() }
         .onChange(of: preferences.autoNext) { _ in model.suspend() }
-        .onChange(of: preferences.blindMode) { blind in
+        .onChange(of: blindMode) { blind in
             if blind { closePanel() }
         }
         .onChange(of: scenePhase) { phase in
@@ -229,7 +243,7 @@ private struct LessonReaderContent: View {
                                     loopChanged: loopChanged, settings: {
                     closePanel()
                     showSettings = true
-                })
+                }, entryBlindMode: blindBinding)
             }
         }
     }
@@ -248,7 +262,7 @@ private struct LessonReaderContent: View {
                                         .disabled(model.isLoading || model.isSavingCompletion)
                                 }
                             }
-                            if preferences.blindMode { blindNotice }
+                            if blindMode { blindNotice }
                             else { visibleLesson(lesson) }
                         }
                         if model.isLoading { ProgressView("正在读取课文…") }
@@ -275,7 +289,7 @@ private struct LessonReaderContent: View {
                     if playing { center(proxy, available: viewport.size.height) }
                 }
                 .onChange(of: preferences.lessonLanguage) { _ in center(proxy, available: viewport.size.height) }
-                .onChange(of: preferences.blindMode) { _ in center(proxy, available: viewport.size.height) }
+                .onChange(of: blindMode) { _ in center(proxy, available: viewport.size.height) }
                 .onChange(of: preferences.largeText) { _ in center(proxy, available: viewport.size.height) }
                 .onChange(of: comfortable) { _ in center(proxy, available: viewport.size.height) }
                 .onChange(of: typeSize) { _ in center(proxy, available: viewport.size.height) }
@@ -284,7 +298,7 @@ private struct LessonReaderContent: View {
     }
 
     private func center(_ proxy: ScrollViewProxy, available: CGFloat, height: CGFloat? = nil) {
-        guard model.isActive, !preferences.blindMode, panels.lookup == nil,
+        guard model.isActive, !blindMode, panels.lookup == nil,
               model.lesson?.sentences.indices.contains(model.currentSentenceIndex) == true else { return }
         proxy.scrollTo(model.currentSentenceIndex, anchor: (height ?? currentHeight) > available ? .top : .center)
     }
@@ -294,7 +308,7 @@ private struct LessonReaderContent: View {
             Image(systemName: "headphones").foregroundStyle(Tokens.Colors.primary)
             Text("盲听中").bold()
             Text("暂停后可以重复播放当前句，或退出盲听查看原文。")
-            Button("显示原文") { preferences.blindMode = false }
+            Button("显示原文") { blindBinding.wrappedValue = false }
                 .buttonStyle(.appSecondary)
                 .accessibilityIdentifier("lesson.blindNotice.showText")
         }
