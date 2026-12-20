@@ -7,23 +7,35 @@ import XCTest
 @MainActor
 final class HubRouteTests: XCTestCase {
     func testPracticeAndWordsExposeEveryRequiredEntry() {
+        // 数组顺序就是页面从左到右、从上到下的入口顺序；专项与更多练习分别固定四项。
+        XCTAssertEqual(HubRoute.quickEntries, [.reading, .listening, .speaking, .grammar])
+        XCTAssertEqual(HubRoute.practiceEntries, [.dictation, .matching, .chat, .history])
         XCTAssertEqual(LearningHub.practice.routes,
-                       [.reading, .listening, .grammar, .speaking, .lessons, .chat, .matching, .history])
+                       [.reading, .listening, .speaking, .grammar, .dictation, .matching, .chat, .history])
         XCTAssertEqual(LearningHub.words.routes,
                        [.flashcards, .dueReview, .wordbook, .notebook, .dictionary, .matching])
         // 单词中心和其他入口统一称“生词本”，但仍需打开 Notebook，不能与旁边的词书入口混淆。
         XCTAssertEqual(HubRoute.notebook.title, "生词本")
         XCTAssertEqual(HubRoute.notebook.destination, .notebook)
-        XCTAssertEqual(Set(LearningHub.allCases.flatMap(\.routes)), Set(HubRoute.allCases))
+        // 旧的选择课文路由仍供已有调用方使用，但不再作为练习中心的入口展示。
+        // 入口覆盖检查需要显式排除它，不能为了凑齐所有枚举值把旧入口重新放回页面。
+        XCTAssertTrue(HubRoute.allCases.contains(.lessons))
+        XCTAssertFalse(LearningHub.practice.routes.contains(.lessons))
+        XCTAssertEqual(Set(LearningHub.allCases.flatMap(\.routes)),
+                       Set(HubRoute.allCases).subtracting([.lessons]))
         for hub in LearningHub.allCases {
             XCTAssertEqual(Set(hub.routes.map(\.id)).count, hub.routes.count,
                            "同一 hub 的入口标识必须唯一，否则 SwiftUI 可能复用错误的卡片")
         }
     }
 
-    func testEveryEntryResolvesToExistingFeatureOrHistoryPlaceholder() {
+    func testEveryEntryResolvesToExpectedDestination() {
+        // 阅读和听力共用阅读器，但必须显式指定是否盲听；听写直接进入听写目的地。
+        // history 仍是 hub 的路由标识，HomeView 会将它接到真实的 AppRoute.learningHistory。
+        // lessons 为旧调用方保留，因此也要验证它仍能解析为原来的课文目录。
         let expected: [(HubRoute, HubDestination)] = [
-            (.reading, .lessons), (.listening, .lessons), (.lessons, .lessons),
+            (.reading, .reader(blind: false)), (.listening, .reader(blind: true)),
+            (.dictation, .dictation), (.lessons, .lessons),
             (.grammar, .grammar), (.speaking, .speaking), (.chat, .chat),
             (.matching, .matching), (.history, .history),
             (.flashcards, .study(.all)), (.dueReview, .study(.due)),
@@ -36,8 +48,9 @@ final class HubRouteTests: XCTestCase {
     }
 
     func testOnlyExistingRootPagesSupplyTheirOwnNavigationStack() {
-        // 词典复用无栈的 DictionaryLookupView；其他无栈页面由弹层提供导航，才能打开二级详情并返回。
-        let existingStacks: Set<HubRoute> = [.reading, .listening, .lessons, .chat, .flashcards, .dueReview]
+        // 阅读、听力现在直接打开阅读器，不再经过自带导航栈的课文目录；听写也由外层提供导航栈。
+        // 词典复用无栈的 DictionaryLookupView；其余无栈页面同样需要外层导航，才能打开详情并返回。
+        let existingStacks: Set<HubRoute> = [.lessons, .chat, .flashcards, .dueReview]
         for route in HubRoute.allCases {
             XCTAssertEqual(route.destination.providesNavigationStack, existingStacks.contains(route),
                            "不能在已有 NavigationStack 外再嵌套一层：\(route.rawValue)")

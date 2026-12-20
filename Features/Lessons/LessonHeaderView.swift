@@ -11,6 +11,9 @@ struct LessonHeaderView: View {
     let openDictation: () -> Void
     let openOptions: () -> Void
     let onCompleted: () -> Void
+    // 原来的目录入口可以省略此参数；专项入口的开关必须与正文使用同一份临时状态。
+    var entryBlindMode: Binding<Bool>? = nil
+    var blindBinding: Binding<Bool> { entryBlindMode ?? $preferences.blindMode }
     @Environment(\.dismiss) private var dismiss
 
     // 可见标题和 VoiceOver 使用同一份状态文案。模型会先把 completed 改为 true，
@@ -108,10 +111,10 @@ struct LessonHeaderView: View {
                     .disabled(!dictationAvailable)
                     .accessibilityIdentifier("lesson.dictation.open")
 
-                Button { preferences.blindMode.toggle() } label: {
-                    toolLabel(preferences.blindMode ? "退出盲听" : "盲听", selected: preferences.blindMode)
+                Button { blindBinding.wrappedValue.toggle() } label: {
+                    toolLabel(blindBinding.wrappedValue ? "退出盲听" : "盲听", selected: blindBinding.wrappedValue)
                 }
-                .accessibilityValue(preferences.blindMode ? "开" : "关")
+                .accessibilityValue(blindBinding.wrappedValue ? "开" : "关")
                 .accessibilityIdentifier("reading.blindMode")
 
                 Button { comfortable.toggle() } label: {

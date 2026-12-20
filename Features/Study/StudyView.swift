@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor
 struct StudyView: View {
     @ObservedObject var model: StudyModel
+    // 只有根学习页提供单词中心，中心里的闪卡弹层不再递归打开自己。
+    var today: TodayModel? = nil
     @State private var showingPreviousCard = false
     @State private var showingHelp = false
     @State private var showingError = false
@@ -176,6 +178,14 @@ struct StudyView: View {
                 ForEach(StudyModel.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .disabled(!model.canReload)
+            if let today {
+                NavigationLink {
+                    WordsHubView(today: today, study: model)
+                } label: {
+                    Label(LearningHub.words.title, systemImage: "square.grid.2x2")
+                }
+                .accessibilityIdentifier("home.hub.words")
+            }
             Button {
                 Task { await model.load(scope: model.scope) }
             } label: {

@@ -8,7 +8,7 @@ struct DictionaryView: View {
 
     var body: some View {
         // 只有完整词典展示标签浏览；课文 sheet 直接使用下方 LookupView，流程保持不变。
-        DictionaryLookupView(service: service, showsTagBrowsing: true)
+        DictionaryLookupView(service: service, showsTagBrowsing: true, title: "查词")
             .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -20,12 +20,15 @@ struct DictionaryLookupView: View {
     let service: DictionaryService
     let lessonSource: DictionaryLessonSource?
     let showsTagBrowsing: Bool
+    // 按入口使用相应标题，保留课文弹层和词汇工具原有名称。
+    let title: String
     @State private var query: String
     @State private var retry = 0
     @StateObject private var model: DictionarySearchModel
 
     init(service: DictionaryService, initialQuery: String = "", lessonSource: DictionaryLessonSource? = nil,
-         showsTagBrowsing: Bool = false) {
+         showsTagBrowsing: Bool = false, title: String = "词典") {
+        self.title = title
         self.service = service
         self.lessonSource = lessonSource
         self.showsTagBrowsing = showsTagBrowsing
@@ -84,7 +87,7 @@ struct DictionaryLookupView: View {
         .scrollContentBackground(.hidden)
         .background(Tokens.Colors.background)
         .tint(Tokens.Colors.primary)
-        .navigationTitle("词典")
+        .navigationTitle(title)
         .safeAreaInset(edge: .top, spacing: 0) {
             // 系统 searchable 无法套用 Speaker 的框外标签和边框；替换为同一 query 的输入控件。
             // 搜索仍由下方 SearchIdentity 任务响应文字变化，原有防抖、取消与重试逻辑无需复制。

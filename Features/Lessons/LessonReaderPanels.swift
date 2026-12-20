@@ -160,6 +160,9 @@ struct LessonReaderOptions: View {
     let lesson: LessonDetail
     let loopChanged: (LessonLoopMode) -> Void
     let settings: () -> Void
+    // 原来的目录入口可以省略此参数；专项入口的开关必须与正文使用同一份临时状态。
+    var entryBlindMode: Binding<Bool>? = nil
+    var blindBinding: Binding<Bool> { entryBlindMode ?? $preferences.blindMode }
 
     // 只限定课文阅读面板的档位，听写等共享播放器的其他使用者仍有原来的档位。
     static let rates: [Float] = [0.75, 1, 1.25, 1.5, 2]
@@ -201,7 +204,7 @@ struct LessonReaderOptions: View {
             case .options:
                 option("舒适排版", value: $comfortable)
                 option("显示翻译", value: $preferences.showTranslation)
-                option("盲听", value: $preferences.blindMode)
+                option("盲听", value: blindBinding)
                 // 用真实三态的名称呈现当前选择。布尔开关无法区分整篇循环和关闭。
                 Button {
                     panels.active = nil
@@ -239,7 +242,7 @@ struct LessonReaderOptions: View {
 
     // 盲听时连辅助文字也不传给视图，避免屏幕阅读器读出答案。
     func sentenceDetail(_ index: Int) -> String? {
-        guard !preferences.blindMode, lesson.sentences.indices.contains(index) else { return nil }
+        guard !blindBinding.wrappedValue, lesson.sentences.indices.contains(index) else { return nil }
         return lesson.sentences[index].text
     }
 

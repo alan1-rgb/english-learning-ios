@@ -8,11 +8,47 @@ final class TodayModel: ObservableObject {
     @Published private(set) var dueCount = 0
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
+    // nil 表示尚未成功读到统计；不能用 0 冒充服务端确认的“连续学习 0 天”。
+    @Published private(set) var streakDays: Int?
 
     private let service: StudyService
+    private let statisticsService: StatisticsService
+    private var streakGeneration = UUID()
+    private var streakTask: Task<Void, Never>?
 
     init(service: StudyService) {
         self.service = service
+        // 初始化时绑定统计请求的登录会话，避免旧首页在换账号后才绑定到新账号。
+        statisticsService = StatisticsService(client: service.client)
+    }
+
+    /// 连续天数独立刷新：统计失败或取消不能改动学习队列、到期数、加载状态和错误提示。
+    func refreshStreak() async {
+        guard !Task.isCancelled else { return }
+        streakTask?.cancel()
+        let current = UUID()
+        streakGeneration = current
+        let task = Task {
+            do {
+                try Task.checkCancellation()
+                let overview = try await statisticsService.overview()
+                try Task.checkCancellation()
+                guard streakGeneration == current else { return }
+                streakDays = overview.streakDays
+            } catch {
+                // 统计卡片是独立摘要：失败时保留上次成功值，首次失败保持 nil，下一次进入可重试。
+                // 不把取消当成错误，也不让统计故障遮住本来可用的今日学习摘要。
+            }
+        }
+        streakTask = task
+        // SwiftUI 离页会取消调用方任务；显式转发取消，终止这次单独创建的网络任务。
+        await withTaskCancellationHandler(operation: {
+            await task.value
+        }, onCancel: {
+            task.cancel()
+        })
+        // 旧刷新结束时，不能把同账号快速重入后保存的新任务引用清空。
+        if streakGeneration == current { streakTask = nil }
     }
 
     /// 设置页复用首页的客户端配置和凭据；进入时创建服务并绑定当前会话，不另建 Keychain。
