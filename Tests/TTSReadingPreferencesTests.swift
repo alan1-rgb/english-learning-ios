@@ -427,6 +427,98 @@ final class TTSReadingPreferencesTests: XCTestCase {
         XCTAssertEqual(again.pronunciationAccent, .uk)
     }
 
+    func testComfortableRepeatAndSpeedPersistWithAccountAndOriginIsolation() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://p11-reading.example.invalid"
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        // 验证初始默认值符合原型约定：舒适排版关、单句循环关、倍速 1×。
+        XCTAssertFalse(preferences.comfortableReading)
+        XCTAssertFalse(preferences.repeatSentence)
+        XCTAssertEqual(preferences.readingSpeed, 1)
+
+        preferences.activate(username: "alice", token: "alice-token")
+        preferences.comfortableReading = true
+        preferences.repeatSentence = true
+        preferences.readingSpeed = 1.5
+        preferences.lookAhead = true
+        preferences.pronunciationAccent = .uk
+        preferences.lessonLanguage = .english
+
+        // 切换账号后新账号必须看到独立默认值，不会串读 alice 的配置。
+        preferences.activate(username: "bob", token: "bob-token")
+        XCTAssertFalse(preferences.comfortableReading)
+        XCTAssertFalse(preferences.repeatSentence)
+        XCTAssertEqual(preferences.readingSpeed, 1)
+
+        // 重启并切回 alice，所有新旧字段均完整恢复。
+        let restarted = TTSReadingPreferences(defaults: defaults, origin: origin)
+        restarted.activate(username: "alice", token: "alice-new-token")
+        XCTAssertTrue(restarted.comfortableReading)
+        XCTAssertTrue(restarted.repeatSentence)
+        XCTAssertEqual(restarted.readingSpeed, 1.5)
+        XCTAssertTrue(restarted.lookAhead)
+        XCTAssertEqual(restarted.pronunciationAccent, .uk)
+        XCTAssertEqual(restarted.lessonLanguage, .english)
+
+        // 退出后内存态回到默认值，再次登录仍可恢复。
+        restarted.reset()
+        XCTAssertFalse(restarted.comfortableReading)
+        XCTAssertFalse(restarted.repeatSentence)
+        XCTAssertEqual(restarted.readingSpeed, 1)
+        restarted.activate(username: "alice", token: "alice-third-token")
+        XCTAssertTrue(restarted.comfortableReading)
+        XCTAssertTrue(restarted.repeatSentence)
+        XCTAssertEqual(restarted.readingSpeed, 1.5)
+
+        // 不同 API origin 之间完全隔离。
+        let otherOrigin = TTSReadingPreferences(defaults: defaults, origin: "https://other.example.invalid")
+        otherOrigin.activate(username: "alice", token: "alice-third-token")
+        XCTAssertFalse(otherOrigin.comfortableReading)
+        XCTAssertFalse(otherOrigin.repeatSentence)
+        XCTAssertEqual(otherOrigin.readingSpeed, 1)
+    }
+
+    func testReadingSpeedSupportsOnlyAllowedRatesAndMigratesLegacyJSON() throws {
+        let defaults = try isolatedDefaults()
+        let origin = "https://p11-speed.example.invalid"
+        let preferences = TTSReadingPreferences(defaults: defaults, origin: origin)
+        preferences.activate(username: "alice", token: "token")
+
+        // 逐一验证原型与课文支持的 5 档倍速均可持久化并恢复。
+        for speed in TTSReadingPreferences.supportedReadingSpeeds {
+            preferences.readingSpeed = speed
+            let restored = TTSReadingPreferences(defaults: defaults, origin: origin)
+            restored.restore(token: "token")
+            XCTAssertEqual(restored.readingSpeed, speed)
+        }
+
+        // 写入非法倍速时立即归一化回 1×，绝不向播放器透传非法值。
+        for invalid in [Float(0), -1, 0.5, 3, .nan, .infinity] {
+            preferences.readingSpeed = invalid
+            XCTAssertEqual(preferences.readingSpeed, 1)
+        }
+
+        // 旧账号 JSON 缺失新字段，或存入未知倍速值时，安全回退默认且不丢失原有偏好。
+        let key = try storedKey(prefix: "english-learning:reading-preferences:", defaults: defaults)
+        for json in [
+            #"{"lookAhead":true,"pronunciationAccent":"uk","largeText":true,"lessonLanguage":"translation","autoNext":false,"blindMode":true}"#,
+            #"{"lookAhead":true,"pronunciationAccent":"uk","largeText":true,"lessonLanguage":"translation","autoNext":false,"blindMode":true,"readingSpeed":9.5}"#
+        ] {
+            defaults.set(Data(json.utf8), forKey: key)
+            let restored = TTSReadingPreferences(defaults: defaults, origin: origin)
+            restored.restore(token: "token")
+            XCTAssertTrue(restored.lookAhead)
+            XCTAssertEqual(restored.pronunciationAccent, .uk)
+            XCTAssertTrue(restored.largeText)
+            XCTAssertEqual(restored.lessonLanguage, .translation)
+            XCTAssertFalse(restored.autoNext)
+            XCTAssertTrue(restored.blindMode)
+            XCTAssertFalse(restored.comfortableReading)
+            XCTAssertFalse(restored.repeatSentence)
+            XCTAssertEqual(restored.readingSpeed, 1)
+        }
+    }
+
     /// 每个测试只使用自己的随机 suite；结束后清除该 suite，不接触 standard 或真实账号配置。
     private func isolatedDefaults() throws -> UserDefaults {
         let name = "TTSReadingPreferencesTests.\(UUID().uuidString)"

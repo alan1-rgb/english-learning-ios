@@ -32,14 +32,16 @@ struct LearningHistoryView: View {
                     .accessibilityIdentifier("learningHistory.lesson.\(row.id)")
                 }
                 if let message = presentation.emptyMessage {
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                        Text(message)
-                            .accessibilityIdentifier("learningHistory.empty")
-                        Button("选择课文", action: showAllCourses)
-                            .buttonStyle(.appPrimary)
-                            .accessibilityIdentifier("learningHistory.chooseLesson")
-                    }
-                    .padding(.vertical, Tokens.Spacing.xs)
+                    AppStateView.empty(
+                        symbol: "clock.arrow.circlepath",
+                        title: "暂无阅读记录",
+                        message: message,
+                        actionTitle: "选择课文",
+                        actionIdentifier: "learningHistory.chooseLesson",
+                        inCard: false,
+                        action: showAllCourses
+                    )
+                    .accessibilityIdentifier("learningHistory.empty")
                     .listRowBackground(Tokens.Colors.card)
                 }
             } header: {

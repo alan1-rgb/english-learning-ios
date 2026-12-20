@@ -425,19 +425,23 @@ struct StudyView: View {
             .id(card.id)
             .transition(reduceMotion ? .identity : .studyCardTurn(direction: model.navigationDirection))
         } else if model.isLoading {
-            ProgressView("正在读取学习队列…")
+            AppStateView.loading(message: "正在读取学习队列…")
         } else if model.isComplete {
-            VStack(spacing: Tokens.Spacing.sm) {
-                Image(systemName: "checkmark.circle").font(.largeTitle)
-                Text(model.scope == .due ? "当前没有到期卡片" : "当前队列已完成")
-                Text("休息一下，稍后回来巩固记忆。")
-                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-            }
-            .foregroundStyle(Tokens.Colors.primary)
+            AppStateView.empty(
+                symbol: "checkmark.circle",
+                title: model.scope == .due ? "当前没有到期卡片" : "当前队列已完成",
+                message: "休息一下，稍后回来巩固记忆。"
+            )
             .accessibilityIdentifier("study.complete")
         } else if model.hasLoaded {
-            Button("读取后续队列") { Task { await model.loadMore() } }
-                .buttonStyle(.borderedProminent)
+            AppStateView.empty(
+                symbol: "rectangle.stack",
+                title: "继续学习",
+                message: "当前批次卡片已展示完毕，可继续读取后续学习队列。",
+                actionTitle: "读取后续队列"
+            ) {
+                Task { await model.loadMore() }
+            }
         }
     }
 

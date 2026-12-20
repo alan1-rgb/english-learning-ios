@@ -54,35 +54,42 @@ struct DictionaryLookupView: View {
             switch model.phase {
             case .idle:
                 Section {
-                    Text("输入英文单词，查看释义和发音。")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                    AppStateView.empty(
+                        symbol: "magnifyingglass",
+                        title: "查单词",
+                        message: "输入英文单词，查看释义和发音。",
+                        inCard: false
+                    )
                 }
                 .listRowBackground(Tokens.Colors.card)
             case .waiting, .loading:
                 Section {
-                    ProgressView("正在查词…")
+                    AppStateView.loading(message: "正在查词…", inCard: false)
                 }
                 .listRowBackground(Tokens.Colors.card)
             case .empty:
                 Section {
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                        Text("没有找到符合条件的词条")
-                            .foregroundStyle(Tokens.Colors.textPrimary)
-                        Text("请检查拼写，或稍后重试。")
-                            .foregroundStyle(Tokens.Colors.textTertiary)
-                        Button("重新查询") { retry += 1 }
-                            .buttonStyle(.appSecondary)
+                    AppStateView.empty(
+                        symbol: "text.magnifyingglass",
+                        title: "没有找到符合条件的词条",
+                        message: "请检查拼写，或稍后重试。",
+                        actionTitle: "重新查询",
+                        inCard: false
+                    ) {
+                        retry += 1
                     }
                     .accessibilityIdentifier("dictionary.empty")
                 }
                 .listRowBackground(Tokens.Colors.card)
             case .failed:
                 Section {
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                        Text("查词失败，请检查网络后重试。")
-                            .foregroundStyle(Tokens.Colors.textPrimary)
-                        Button("重试") { retry += 1 }
-                            .buttonStyle(.appSecondary)
+                    AppStateView.error(
+                        title: "查词失败",
+                        message: "查词失败，请检查网络后重试。",
+                        actionTitle: "重试",
+                        inCard: false
+                    ) {
+                        retry += 1
                     }
                     .accessibilityIdentifier("dictionary.error")
                 }

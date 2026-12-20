@@ -16,7 +16,7 @@ struct SpeakingTasksView: View {
                 // 历史接口最多返回 100 条，不能把这个窗口内的次数称为终身累计次数。
                 Text("完成次数按已加载的历史记录统计，可查看最近 100 条记录。")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textSecondary)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
                 NavigationLink {
                     SpeakingTaskHistoryView(model: model)
                 } label: {
@@ -25,9 +25,19 @@ struct SpeakingTasksView: View {
                 }
                 if let message = model.tasksError { errorNotice(message) }
                 if let message = model.historyError { errorNotice(message) }
-                if model.isLoading || model.isLoadingHistory { ProgressView("正在读取口语任务与完成记录…") }
+                if model.isLoading || model.isLoadingHistory {
+                    AppStateView.loading(
+                        message: "正在读取口语任务与完成记录…",
+                        compact: !model.tasks.isEmpty
+                    )
+                }
                 if model.hasLoadedTasks && model.tasks.isEmpty {
-                    Text("暂无口语任务").accessibilityIdentifier("speakingTasks.empty")
+                    AppStateView.empty(
+                        symbol: "mic",
+                        title: "暂无口语任务",
+                        message: "当前还没有可用的口语练习场景，请稍后下拉刷新。"
+                    )
+                    .accessibilityIdentifier("speakingTasks.empty")
                 }
                 ForEach(model.categories) { category in
                     VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
@@ -69,10 +79,14 @@ struct SpeakingTasksView: View {
     }
 
     private func errorNotice(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            Text(message)
-            Button("重试加载") { Task { await model.refresh() } }
-                .disabled(model.isLoading || model.isLoadingHistory)
+        AppStateView.error(
+            title: "口语任务加载失败",
+            message: message,
+            actionTitle: "重试加载",
+            isRetrying: model.isLoading || model.isLoadingHistory,
+            compact: !model.tasks.isEmpty
+        ) {
+            Task { await model.refresh() }
         }
     }
 }

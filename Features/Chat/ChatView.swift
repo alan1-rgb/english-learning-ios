@@ -177,31 +177,33 @@ struct ChatView: View {
                     conversationRow(conversation)
                 }
                 if let message = model.errorMessage {
-                    emptyStateCard(
-                        icon: "exclamationmark.bubble",
+                    AppStateView.error(
+                        symbol: "exclamationmark.bubble",
                         title: "对话列表加载失败",
-                        subtitle: message,
+                        message: message,
                         actionTitle: "重试加载",
-                        isDisabled: model.isLoading
+                        isRetrying: model.isLoading,
+                        inCard: false,
+                        compact: !model.conversations.isEmpty
                     ) {
                         Task { await model.refreshConversations() }
                     }
                     .listRowBackground(Tokens.Colors.card)
                 } else if !model.hasLoaded || model.isLoading {
-                    HStack {
-                        Spacer()
-                        ProgressView("正在读取对话…")
-                            .padding(.vertical, Tokens.Spacing.xl)
-                        Spacer()
-                    }
-                    .listRowBackground(Color.clear)
+                    AppStateView.loading(
+                        message: "正在读取对话…",
+                        inCard: false,
+                        compact: !model.conversations.isEmpty
+                    )
+                    .listRowBackground(Tokens.Colors.card)
                 } else if model.conversations.isEmpty {
-                    emptyStateCard(
-                        icon: "bubble.left.and.bubble.right",
+                    AppStateView.empty(
+                        symbol: "bubble.left.and.bubble.right",
                         title: "暂无对话",
-                        subtitle: "选择一个日常情景，开始和 AI 练习英语对话。",
+                        message: "选择一个日常情景，开始和 AI 练习英语对话。",
                         actionTitle: "新建对话",
-                        isDisabled: !model.canOpenCreation
+                        actionDisabled: !model.canOpenCreation,
+                        inCard: false
                     ) {
                         switchingScenarioID = nil
                         showsCreation = true
@@ -320,28 +322,6 @@ struct ChatView: View {
             .disabled(model.deletingIDs.contains(conversation.id))
             .accessibilityIdentifier("chat.delete.\(conversation.id)")
         }
-    }
-
-    /// 居中空态/失败重试卡片，对应原型 `.empty` 的 60×60 图标块 + 标题 + 说明 + 按钮结构。
-    private func emptyStateCard(icon: String, title: String, subtitle: String,
-                                actionTitle: String, isDisabled: Bool,
-                                action: @escaping () -> Void) -> some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            ChatIconTile(systemName: icon, size: 60, cornerRadius: 20, iconSize: 26)
-            Text(title)
-                .fontWeight(.bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
-            Text(subtitle)
-                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
-                .multilineTextAlignment(.center)
-            Button(actionTitle, action: action)
-                .buttonStyle(.appSecondary)
-                .disabled(isDisabled)
-                .padding(.top, Tokens.Spacing.xxs)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, Tokens.Spacing.xl)
     }
 
     private func openCreatedConversation() {

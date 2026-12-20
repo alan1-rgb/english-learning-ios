@@ -7,8 +7,6 @@ struct LessonView: View {
     let courseTitle: String
     private let courseId: String
     @State private var resolvedTitle: String?
-    // 舒适排版属于本次阅读流程，不存入账号的大字号偏好，也不因连续切课重置。
-    @State private var comfortable = false
     private let service: LessonsService
     // 从首页或练习中心进入时只改变本次阅读。状态放在课文 ID 外层，切换相邻课时不会丢失。
     @State private var entryBlindMode: Bool?
@@ -27,7 +25,7 @@ struct LessonView: View {
     var body: some View {
         // 仅根据已加载课文重新建正文；课程导航状态和连续阅读偏好留在此层。
         LessonPage(lessonId: navigation.lessonId, courseTitle: resolvedTitle ?? (courseTitle == "课程" ? "" : courseTitle),
-                   service: service, navigation: navigation, comfortable: $comfortable, entryBlindMode: $entryBlindMode)
+                   service: service, navigation: navigation, entryBlindMode: $entryBlindMode)
             .id(navigation.lessonId)
             .modifier(LessonHidesRootTabBar())
             .onAppear { Task { await navigation.load() } }
@@ -53,13 +51,11 @@ private struct LessonPage: View {
     @EnvironmentObject private var session: AuthSession
     let courseTitle: String
     private let service: LessonsService
-    @Binding var comfortable: Bool
     @Binding var entryBlindMode: Bool?
 
     init(lessonId: String, courseTitle: String, service: LessonsService, navigation: LessonNavigationModel,
-         comfortable: Binding<Bool>, entryBlindMode: Binding<Bool?>) {
+         entryBlindMode: Binding<Bool?>) {
         _entryBlindMode = entryBlindMode
-        _comfortable = comfortable
         self.courseTitle = courseTitle
         self.service = service
         self.navigation = navigation
@@ -67,9 +63,14 @@ private struct LessonPage: View {
     }
 
     var body: some View {
+        // 舒适排版直接绑定到账号本机偏好，实现设置页、课文顶栏与阅读偏好抽屉三处实时双向同步。
         LessonReaderContent(model: model, preferences: session.readingPreferences,
                             navigation: navigation, courseTitle: courseTitle, service: service,
-                            comfortable: $comfortable, entryBlindMode: $entryBlindMode)
+                            comfortable: Binding(
+                                get: { session.readingPreferences.comfortableReading },
+                                set: { session.readingPreferences.comfortableReading = $0 }
+                            ),
+                            entryBlindMode: $entryBlindMode)
     }
 }
 
@@ -88,6 +89,8 @@ private struct LessonReaderContent: View {
     @State private var currentHeight: CGFloat = 0
     @State private var toast: String?
     @State private var toastID = UUID()
+    /// 标记是否已按账号偏好初始化过当前课文播放器的默认倍速与单句循环，避免页面重现时覆盖用户课文内的临时三态切换。
+    @State private var didApplyReadingDefaults = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     let courseTitle: String
@@ -164,7 +167,17 @@ private struct LessonReaderContent: View {
             do { try await Task.sleep(nanoseconds: 2_400_000_000) } catch { return }
             toast = nil
         }
-        .onAppear { Task { await model.activate(autoNext: preferences.autoNext) } }
+        .onAppear {
+            if !didApplyReadingDefaults {
+                didApplyReadingDefaults = true
+                // 首次进入本课时同步账号默认的朗读倍速与单句循环偏好，课文内仍可自由切换三态循环。
+                model.audio.setRate(preferences.readingSpeed)
+                if preferences.repeatSentence {
+                    model.audio.setLoopMode(.sentence)
+                }
+            }
+            Task { await model.activate(autoNext: preferences.autoNext) }
+        }
         .task { await model.reading.refreshCapability() }
         .task { await model.speaking.refreshCapability() }
         .task { await model.examples.refreshCapability() }
@@ -176,6 +189,12 @@ private struct LessonReaderContent: View {
         .onChange(of: model.lesson?.version) { _ in closePanel() }
         .onChange(of: preferences.lessonLanguage) { _ in closePanel() }
         .onChange(of: preferences.autoNext) { _ in model.suspend() }
+        .onChange(of: preferences.readingSpeed) { speed in
+            model.audio.setRate(speed)
+        }
+        .onChange(of: preferences.repeatSentence) { enabled in
+            model.setLoopMode(enabled ? .sentence : .off, autoNext: preferences.autoNext)
+        }
         .onChange(of: blindMode) { blind in
             if blind { closePanel() }
         }
@@ -265,10 +284,25 @@ private struct LessonReaderContent: View {
                             if blindMode { blindNotice }
                             else { visibleLesson(lesson) }
                         }
-                        if model.isLoading { ProgressView("正在读取课文…") }
-                        if let message = model.errorMessage {
-                            Text(message).foregroundStyle(Tokens.Colors.error)
-                            Button("重试加载") { Task { await model.retry() } }
+                        if model.lesson == nil {
+                            if model.isLoading {
+                                AppStateView.loading(message: "正在读取课文…")
+                            } else if let message = model.errorMessage {
+                                AppStateView.error(
+                                    title: "暂时无法加载课文",
+                                    message: message,
+                                    actionTitle: "重试加载",
+                                    isRetrying: model.isLoading
+                                ) {
+                                    Task { await model.retry() }
+                                }
+                            }
+                        } else {
+                            if model.isLoading { ProgressView("正在读取课文…") }
+                            if let message = model.errorMessage {
+                                Text(message).foregroundStyle(Tokens.Colors.error)
+                                Button("重试加载") { Task { await model.retry() } }
+                            }
                         }
                         audioNotices
                     }
@@ -304,16 +338,16 @@ private struct LessonReaderContent: View {
     }
 
     private var blindNotice: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "headphones").foregroundStyle(Tokens.Colors.primary)
-            Text("盲听中").bold()
-            Text("暂停后可以重复播放当前句，或退出盲听查看原文。")
-            Button("显示原文") { blindBinding.wrappedValue = false }
-                .buttonStyle(.appSecondary)
-                .accessibilityIdentifier("lesson.blindNotice.showText")
+        // 盲听提示复用全站统一空状态卡片，补齐原型要求的 60×60 浅蓝圆角图标块与 230pt 居中高度。
+        AppStateView.empty(
+            symbol: "headphones",
+            title: "盲听中",
+            message: "暂停后可以重复播放当前句，或退出盲听查看原文。",
+            actionTitle: "显示原文",
+            actionIdentifier: "lesson.blindNotice.showText"
+        ) {
+            blindBinding.wrappedValue = false
         }
-        .multilineTextAlignment(.center).padding(20)
-        .frame(maxWidth: .infinity, minHeight: 230)
         .accessibilityIdentifier("lesson.blindNotice")
     }
 

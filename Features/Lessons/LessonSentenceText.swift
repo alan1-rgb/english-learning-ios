@@ -13,10 +13,14 @@ struct LessonSentenceText: View {
     let lookup: (LessonLookupWord) -> Void
     let closeLookup: () -> Void
     @ScaledMetric(relativeTo: .body) private var baseSize: CGFloat = 16
+    /// 读取当前环境的动态字号：当根视图已通过 LessonReadingTextSize 把环境提升到 .xxxLarge 及以上时，
+    /// baseSize 已经完成大字号缩放，这里不再额外乘 20/16，避免二次叠加放大。
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        // 大字号与舒适排版可以叠加。先计算句块的字号，再分别按原型比例缩放两种文字。
-        let size = baseSize * (largeText ? 20.0 / 16 : 1) * (comfortable ? 1.12 : 1)
+        // 大字号与舒适排版可以叠加。仅当外层环境未达到 .xxxLarge（如独立预览或单测）时才手动补齐大字号倍率。
+        let largeScale: CGFloat = (largeText && dynamicTypeSize < .xxxLarge) ? (20.0 / 16) : 1
+        let size = baseSize * largeScale * (comfortable ? 1.12 : 1)
         LessonInteractiveText(presentation: presentation, index: index,
                               englishSize: size * 1.12, translationSize: size * 0.9,
                               selectedWord: selectedWord, lookupIsPresented: lookupIsPresented,

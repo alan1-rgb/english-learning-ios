@@ -37,25 +37,38 @@ struct DictionaryTagsView: View {
                             Text(item.tag).font(.headline)
                             Text("\(item.wordCount) 词")
                                 .font(.subheadline)
-                                .foregroundStyle(Tokens.Colors.textSecondary)
+                                .foregroundStyle(Tokens.Colors.textTertiary)
                         }
                         .padding(.vertical, Tokens.Spacing.xs)
                     }
                     .accessibilityIdentifier("dictionary.tag.\(item.tag)")
                 }
                 if model.isLoading {
-                    ProgressView("正在读取标签…")
+                    AppStateView.loading(
+                        message: "正在读取标签…",
+                        inCard: false,
+                        compact: !model.tags.isEmpty
+                    )
                 } else if let message = model.errorMessage {
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                        Text(message)
-                        Button("重试加载") { retryTask = Task { await model.refresh() } }
-                            .buttonStyle(.appSecondary)
+                    AppStateView.error(
+                        title: "标签加载失败",
+                        message: message,
+                        actionTitle: "重试加载",
+                        isRetrying: model.isLoading,
+                        inCard: false,
+                        compact: !model.tags.isEmpty
+                    ) {
+                        retryTask = Task { await model.refresh() }
                     }
                     .accessibilityIdentifier("dictionary.tagsError")
                 } else if model.hasLoaded && model.tags.isEmpty {
-                    Text("共享词库中暂无标签，可选择浏览全部词条。")
-                        .foregroundStyle(Tokens.Colors.textSecondary)
-                        .accessibilityIdentifier("dictionary.tagsEmpty")
+                    AppStateView.empty(
+                        symbol: "tag",
+                        title: "暂无标签",
+                        message: "共享词库中暂无标签，可选择浏览全部词条。",
+                        inCard: false
+                    )
+                    .accessibilityIdentifier("dictionary.tagsEmpty")
                 }
             }
             .listRowBackground(Tokens.Colors.card)

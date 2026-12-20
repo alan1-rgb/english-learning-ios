@@ -14,8 +14,11 @@ struct StatisticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
                 if model.isLoading {
-                    ProgressView("正在读取学习统计…")
-                        .accessibilityIdentifier("statistics.loading")
+                    AppStateView.loading(
+                        message: "正在读取学习统计…",
+                        compact: model.snapshot != nil
+                    )
+                    .accessibilityIdentifier("statistics.loading")
                 }
                 if let message = model.errorMessage { errorNotice(message) }
                 if let snapshot = model.snapshot {
@@ -113,7 +116,7 @@ struct StatisticsView: View {
     private func note(_ text: String) -> some View {
         Text(text)
             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-            .foregroundStyle(Tokens.Colors.textSecondary)
+            .foregroundStyle(Tokens.Colors.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -149,12 +152,16 @@ struct StatisticsView: View {
     }
 
     private func errorNotice(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            Label(message, systemImage: "exclamationmark.triangle")
-                .accessibilityIdentifier("statistics.error")
-            Button("重试加载") { refreshID += 1 }
-                .disabled(model.isLoading)
-                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+        AppStateView.error(
+            symbol: "exclamationmark.triangle",
+            title: "学习统计加载失败",
+            message: message,
+            actionTitle: "重试加载",
+            isRetrying: model.isLoading,
+            compact: model.snapshot != nil
+        ) {
+            refreshID += 1
         }
+        .accessibilityIdentifier("statistics.error")
     }
 }
