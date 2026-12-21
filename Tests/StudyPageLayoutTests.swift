@@ -9,10 +9,11 @@ final class StudyPageLayoutTests: XCTestCase {
     func testSmallFlashcardHasNoScrollViewAndKeepsControlsInsideSafeArea() async throws {
         let server = try StudyMockServer()
         let harness = try NetworkTestHarness(handler: server.handle)
-        let model = StudyModel(service: studyTestService(harness))
+        let context = SessionContext()
+        let model = StudyModel(service: studyTestService(harness, context: context))
         await model.loadIfNeeded()
-        let (window, _) = try host(StudyView(model: model), harness: harness)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        let (window, controller) = try host(StudyView(model: model), harness: harness, context: context)
+        defer { context.advance(); window.isHidden = true; window.rootViewController = nil }
 
         let frontControls = [
             "study.word", "study.pronunciation", "study.favorite",
@@ -89,20 +90,23 @@ final class StudyPageLayoutTests: XCTestCase {
                 self.element("study.recall", in: window) != nil &&
                 self.element("study.rating.Good", in: window) == nil
         }
+        await tearDownHost(window, controller: controller, context: context)
     }
 
     func testAccessibilityLargeTypeUsesTwoByTwoRatingGridInsideSafeArea() async throws {
         let server = try StudyMockServer()
         let harness = try NetworkTestHarness(handler: server.handle)
-        let model = StudyModel(service: studyTestService(harness))
+        let context = SessionContext()
+        let model = StudyModel(service: studyTestService(harness, context: context))
         await model.loadIfNeeded()
         model.flip()
 
-        let (window, _) = try host(
+        let (window, controller) = try host(
             StudyView(model: model).environment(\.dynamicTypeSize, .accessibility3),
-            harness: harness
+            harness: harness,
+            context: context
         )
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { context.advance(); window.isHidden = true; window.rootViewController = nil }
 
         let ratingIDs = StudyRating.allCases.map { "study.rating.\($0.rawValue)" }
         try await waitUntil(window, stage: "辅助大字号 2x2 评分区就位") {
@@ -124,12 +128,14 @@ final class StudyPageLayoutTests: XCTestCase {
         XCTAssertEqual(good.midY, easy.midY, accuracy: 2, "大字号下良好与简单应位于第二行")
         XCTAssertLessThanOrEqual(good.maxX, easy.minX + 1)
         XCTAssertLessThanOrEqual(again.maxY, good.minY + 1, "第二行评分按钮必须位于第一行下方")
+        await tearDownHost(window, controller: controller, context: context)
     }
 
     func testCorrectSpellingResultKeepsSubmitVisibleOnSmallScreen() async throws {
         let server = try StudyMockServer()
         let harness = try NetworkTestHarness(handler: server.handle)
-        let model = StudyModel(service: studyTestService(harness))
+        let context = SessionContext()
+        let model = StudyModel(service: studyTestService(harness, context: context))
         await model.loadIfNeeded()
         model.changeMode(.spelling)
         model.updateAnswer("word-101")
@@ -137,8 +143,8 @@ final class StudyPageLayoutTests: XCTestCase {
         XCTAssertEqual(model.spellingCheck?.correct, true)
         XCTAssertTrue(model.canSubmitSpelling)
 
-        let (window, _) = try host(StudyView(model: model), harness: harness)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        let (window, controller) = try host(StudyView(model: model), harness: harness, context: context)
+        defer { context.advance(); window.isHidden = true; window.rootViewController = nil }
 
         let ratingIDs = model.shownSpellingRatings.map { "study.spelling.rating.\($0.rawValue)" }
         try await waitUntil(window, stage: "拼写首答正确卡外三档评分就位") {
@@ -159,12 +165,14 @@ final class StudyPageLayoutTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(rect.height, 67)
             XCTAssertGreaterThanOrEqual(rect.minY, card.maxY - 1, "拼写评分区应位于卡片外部下方")
         }
+        await tearDownHost(window, controller: controller, context: context)
     }
 
     func testIncorrectSpellingResultKeepsSubmitVisibleOnSmallScreen() async throws {
         let server = try StudyMockServer()
         let harness = try NetworkTestHarness(handler: server.handle)
-        let model = StudyModel(service: studyTestService(harness))
+        let context = SessionContext()
+        let model = StudyModel(service: studyTestService(harness, context: context))
         await model.loadIfNeeded()
         model.changeMode(.spelling)
         model.updateAnswer("wrong")
@@ -172,8 +180,8 @@ final class StudyPageLayoutTests: XCTestCase {
         XCTAssertEqual(model.spellingCheck?.correct, false)
         XCTAssertTrue(model.canSubmitSpelling)
 
-        let (window, _) = try host(StudyView(model: model), harness: harness)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        let (window, controller) = try host(StudyView(model: model), harness: harness, context: context)
+        defer { context.advance(); window.isHidden = true; window.rootViewController = nil }
         try await waitUntil(window, stage: "拼写首答错误反馈与卡外提交按钮就位") {
             self.element("study.spelling.next", in: window) != nil
                 && self.element("study.spelling.correction", in: window) != nil
@@ -189,17 +197,19 @@ final class StudyPageLayoutTests: XCTestCase {
         let nextButton = try frame("study.spelling.next", in: window)
         XCTAssertGreaterThanOrEqual(nextButton.height, 44)
         XCTAssertGreaterThanOrEqual(nextButton.minY, card.maxY - 1, "重来提交按钮应位于卡片外部下方")
+        await tearDownHost(window, controller: controller, context: context)
     }
 
     func testCardFavoriteLoadsAndTogglesNotebookState() async throws {
         let server = try StudyMockServer()
         server.favoriteWordIDs = ["101"]
         let harness = try NetworkTestHarness(handler: server.handle)
-        let model = StudyModel(service: studyTestService(harness))
+        let context = SessionContext()
+        let model = StudyModel(service: studyTestService(harness, context: context))
         await model.loadIfNeeded()
 
-        let (window, _) = try host(StudyView(model: model), harness: harness)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        let (window, controller) = try host(StudyView(model: model), harness: harness, context: context)
+        defer { context.advance(); window.isHidden = true; window.rootViewController = nil }
         try await waitUntil(window, stage: "卡片收藏按钮挂载并读取生词本状态") {
             self.element("study.favorite", in: window) != nil
                 && harness.requests.contains { $0.url?.path == "/api/v1/me/words" }
@@ -220,17 +230,23 @@ final class StudyPageLayoutTests: XCTestCase {
         await favoriteModel.toggleFavorite()
         XCTAssertTrue(favoriteModel.favorite)
         XCTAssertEqual(server.favoriteUpdates.last?.favorite, true)
+        await tearDownHost(window, controller: controller, context: context)
     }
 
     func testDismissingSpellingKeyboardKeepsLettersUntilLeavingCard() async throws {
         let server = try StudyMockServer()
         let harness = try NetworkTestHarness(handler: server.handle)
-        let model = StudyModel(service: studyTestService(harness))
+        let context = SessionContext()
+        let model = StudyModel(service: studyTestService(harness, context: context))
         await model.loadIfNeeded()
         model.changeMode(.spelling)
         let signal = SpellingKeyboardSignal()
-        let (window, controller) = try host(SpellingKeyboardFixture(model: model, signal: signal), harness: harness)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        let (window, controller) = try host(
+            SpellingKeyboardFixture(model: model, signal: signal),
+            harness: harness,
+            context: context
+        )
+        defer { context.advance(); window.isHidden = true; window.rootViewController = nil }
         try await waitUntil(window) { self.descendants(window).contains { $0 is UITextField } }
         let input = try XCTUnwrap(descendants(window).compactMap { $0 as? UITextField }.first)
         signal.responder = input
@@ -258,12 +274,14 @@ final class StudyPageLayoutTests: XCTestCase {
         try await waitUntil(window, stage: "离开清理未判定草稿") { model.answer.isEmpty }
         XCTAssertTrue(server.practiceBodies.isEmpty)
         XCTAssertTrue(server.spellingBodies.isEmpty)
+        await tearDownHost(window, controller: controller, context: context)
     }
 
     func testImmersionShowsAnswerAndControlsPlaybackAcrossViewLifecycle() async throws {
         let server = try StudyMockServer()
         let harness = try NetworkTestHarness(handler: server.handle)
-        let model = StudyModel(service: studyTestService(harness))
+        let context = SessionContext()
+        let model = StudyModel(service: studyTestService(harness, context: context))
         await model.loadIfNeeded()
         var groups: [StudyLayoutPlayback] = []
         var spokenWords: [String] = []
@@ -279,9 +297,11 @@ final class StudyPageLayoutTests: XCTestCase {
         model.setImmersive(true)
         let (window, controller) = try host(
             StudyLayoutFlashcard(model: model, pronunciation: pronunciation)
-                .environment(\.scenePhase, .active), harness: harness
+                .environment(\.scenePhase, .active),
+            harness: harness,
+            context: context
         )
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { context.advance(); window.isHidden = true; window.rootViewController = nil }
 
         // 挂载前已进入沉浸，必须由 onAppear 启动播放，不能只依赖模式切换回调。
         try await waitUntil(window) { groups.count == 1 && self.element("study.answer", in: window) != nil }
@@ -298,8 +318,11 @@ final class StudyPageLayoutTests: XCTestCase {
         XCTAssertEqual(groups[1].playCount, 1)
 
         model.setImmersive(false)
-        try await waitUntil(window) {
-            groups[1].disposeCount == 1 && self.element("study.recall", in: window) != nil
+        // 退出沉浸时，释义区块通过 0.30s 淡出动画卸载；必须等待底层测量 UIView 真正移出视图树后再断言。
+        try await waitUntil(window, stage: "退出沉浸停播并卸载答案视图") {
+            groups[1].disposeCount == 1
+                && self.element("study.recall", in: window) != nil
+                && self.element("study.answer", in: window) == nil
         }
         XCTAssertNil(element("study.answer", in: window))
         XCTAssertEqual(groups.count, 2, "退出沉浸只能停止，不能再开始一次播放")
@@ -310,6 +333,7 @@ final class StudyPageLayoutTests: XCTestCase {
         controller.rootView = AnyView(EmptyView())
         try await waitUntil(window) { groups[2].disposeCount == 1 }
         XCTAssertFalse(pronunciation.isBusy, "离开卡片后不能继续后台播放")
+        await tearDownHost(window, controller: controller, context: context)
     }
 
     private func assertOnlyInnerCardScrollViews(cardFrame: CGRect, in window: UIWindow,
@@ -322,10 +346,10 @@ final class StudyPageLayoutTests: XCTestCase {
         }
     }
 
-    private func host<Content: View>(_ content: Content, harness: NetworkTestHarness) throws
+    private func host<Content: View>(_ content: Content, harness: NetworkTestHarness,
+                                     context: SessionContext = SessionContext()) throws
         -> (UIWindow, UIHostingController<AnyView>) {
         let store = InMemoryTokenStore(token: "study-layout-test")
-        let context = SessionContext()
         let session = AuthSession(tokenStore: store, service: AuthService(client: APIClient(
             tokenStore: store, session: harness.session, baseURL: harness.baseURL,
             notificationCenter: NotificationCenter(), sessionContext: context
@@ -339,6 +363,20 @@ final class StudyPageLayoutTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         return (window, controller)
+    }
+
+    /// 在测试函数退出（销毁 NetworkTestHarness 并调用 URLSession.invalidateAndCancel）之前安全拆掉宿主视图：
+    /// 1) 推进 SessionContext 代次，令所有仍绑在旧会话上的 Notebook/Dictionary 请求立即抛 CancellationError；
+    /// 2) 替换根视图为 EmptyView 并卸载窗口，触发 StudyCardFavoriteButton.onDisappear 同步取消后台任务；
+    /// 3) 短暂让出执行权等待已进入临界区的请求退出，彻底杜绝 "Task created in a session that has been invalidated"。
+    private func tearDownHost(_ window: UIWindow, controller: UIHostingController<AnyView>,
+                              context: SessionContext) async {
+        context.advance()
+        controller.rootView = AnyView(EmptyView())
+        window.layoutIfNeeded()
+        window.isHidden = true
+        window.rootViewController = nil
+        try? await Task.sleep(nanoseconds: 50_000_000)
     }
 
     private func assertVisible(_ identifier: String, in window: UIWindow,

@@ -75,12 +75,17 @@ struct StudyFlashcardView: View {
     /// 卡片主体内容：无论正面、背面还是沉浸态，顶部都保留单词与音标发音按钮；
     /// 点击主体空白区在非沉浸态触发翻面，在沉浸态播放发音，内部独立按钮优先响应且不冒泡。
     private var cardBody: some View {
-        VStack(spacing: 10) {
+        // 正面只有单词和音标，用 10pt 保持居中舒展；
+        // 揭晓释义后音标按钮（44pt 触控热区）上下本身已有透明留白，改为 4pt 间距可让小屏短释义免滚动一屏完整可见。
+        VStack(spacing: model.showsAnswer ? 4 : 10) {
             wordTitle
             pronunciationButton
             if model.showsAnswer {
                 answerSection
-                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+                    // 使用纯淡入淡出转场而非 .move(edge: .bottom)：
+                    // .move(edge: .bottom) 在翻面起始帧会把释义块向下偏移整个区块高度，
+                    // 既容易在小屏上短暂滑出卡片底栏与安全区，又会让布局测量读到未落位的过渡坐标。
+                    .transition(reduceMotion ? .identity : .opacity)
             }
         }
         .frame(maxWidth: .infinity)
@@ -95,11 +100,13 @@ struct StudyFlashcardView: View {
         .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.showsAnswer)
     }
 
-    /// 单词主标题：对齐原型 `2.3em`（约 36pt），超过 14 个字符自动降档到 `1.55em`（约 25pt），
-    /// 最多折行 2 行，避免超长词被压成难以辨认的小字。
+    /// 单词主标题：正面保持原型 `2.3em`（约 36pt，超过 14 字符降到 25pt）；
+    /// 揭晓释义后柔和收紧到 28pt（长词 22pt），把更多纵向空间留给中英文释义和「完整释义」入口。
     private var wordTitle: some View {
         let text = word?.word ?? card.word
-        let fontSize: CGFloat = text.count > 14 ? 25 : 36
+        let fontSize: CGFloat = model.showsAnswer
+            ? (text.count > 14 ? 22 : 28)
+            : (text.count > 14 ? 25 : 36)
         return Text(text)
             .designFont(fontSize, relativeTo: .largeTitle, weight: .bold)
             .tracking(-0.8)
@@ -155,7 +162,9 @@ struct StudyFlashcardView: View {
     /// 2) 仅当后端有真实英文释义或词性时展示左对齐次级块（绝不编造例句）；
     /// 3) 「完整释义 ›」链接，跳转至完整的 `DictionaryWordDetailView`。
     private var answerSection: some View {
-        VStack(spacing: Tokens.Spacing.sm) {
+        // 内部块之间使用紧凑间距（8pt；「完整释义」按钮本身有 44pt 触控热区，上下自带透明留白），
+        // 确保 375×667 小屏下常规词条翻面后无需滚动即可完整看到中文、英文释义块与「完整释义」按钮。
+        VStack(spacing: Tokens.Spacing.xs) {
             Text(StudyText.readable(word?.translation) ?? StudyText.readable(card.translation) ?? "暂无中文释义")
                 .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
                 .multilineTextAlignment(.center)
@@ -164,7 +173,7 @@ struct StudyFlashcardView: View {
 
             if let definition = StudyText.readable(word?.definition) ?? StudyText.readable(word?.pos) {
                 let extraPos = StudyText.readable(word?.definition) != nil ? StudyText.readable(word?.pos) : nil
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(definition)
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
                         .foregroundStyle(Tokens.Colors.textPrimary)
@@ -176,7 +185,8 @@ struct StudyFlashcardView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
                 .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 15, style: .continuous)
@@ -187,7 +197,6 @@ struct StudyFlashcardView: View {
 
             definitionLink
         }
-        .padding(.top, Tokens.Spacing.xxs)
     }
 
     /// 「完整释义 ›」入口：优先使用外层 `StudyView` 的 NavigationStack 路由，独立挂载时用 NavigationLink 兜底。

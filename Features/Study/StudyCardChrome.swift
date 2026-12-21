@@ -59,7 +59,9 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
         }
         .padding(.leading, Tokens.Spacing.md)
         .padding(.trailing, Tokens.Spacing.xs)
-        .padding(.top, 7)
+        // 右侧收藏按钮自身有 44×44 触控区（18pt 图标周围已有约 13pt 内留白），顶部保留 4pt 即可维持清晰视觉边距，
+        // 同时在小屏（375×667）上把更多纵向空间留给卡片中区的释义内容。
+        .padding(.top, 4)
     }
 
     /// 卡片中区：外层用 GeometryReader 读取可用高度，再通过 minHeight 让短内容在 ScrollView 中垂直居中；
@@ -71,15 +73,17 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
                     content()
                 }
                 .padding(.horizontal, 13)
-                .padding(.vertical, 12)
+                // 顶行与底行的 44pt 按钮本身上下已有内留白，这里只需 4pt 轻量保护边距，
+                // 避免叠加过多空白把小屏上的常规释义块和「完整释义」按钮顶出可视区域。
+                .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .center)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 卡片底行：对齐原型 `padding: 4px 13px 9px`，把左右切词按钮移出卡面边缘悬浮层，
-    /// 彻底释放卡片中区的水平宽度。
+    /// 卡片底行：把左右切词按钮移出卡面边缘悬浮层，彻底释放卡片中区的水平宽度。
+    /// 按钮本身维持 44×44 触控热区，上下略微收紧外边距以兼顾小屏卡片内容区高度。
     private var bottomBar: some View {
         HStack(spacing: Tokens.Spacing.xs) {
             navigationButton(.previous, symbol: "chevron.left", enabled: canGoPrevious)
@@ -89,8 +93,8 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
             navigationButton(.next, symbol: "chevron.right", enabled: canGoNext)
         }
         .padding(.horizontal, 13)
-        .padding(.top, 4)
-        .padding(.bottom, 9)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
     }
 
     /// 底行左右 44×44 切词按钮，保留原有的 study.previous / study.next 测量标识与无障碍文案。
@@ -120,6 +124,10 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
 struct StudyCardFavoriteButton: View {
     let wordID: String
     @StateObject private var notebookState: DictionaryNotebookStateModel
+    /// 显式保存当前读取生词本状态的异步任务引用：
+    /// 相比完全交给 SwiftUI 的 .task 自动延迟取消，在视图 onDisappear 时可以立刻同步 cancel，
+    /// 避免卡片刚卸载、网络会话即将关闭时，后台循环还继续发起下一次 /api/v1/me/words 查询。
+    @State private var loadTask: Task<Void, Never>?
 
     init(wordID: String, service: DictionaryService) {
         self.wordID = wordID
@@ -157,7 +165,23 @@ struct StudyCardFavoriteButton: View {
         .accessibilityHint("切换这个单词在生词本中的收藏状态")
         .accessibilityValue(accessibilityStateText)
         .studyMeasured("study.favorite")
-        .task(id: wordID) {
+        .onAppear {
+            startLoadingFavoriteState()
+        }
+        .onChange(of: wordID) { _ in
+            startLoadingFavoriteState()
+        }
+        .onDisappear {
+            // 视图离屏时立刻取消尚未结束的查询任务，防止残留请求在页面销毁后继续运行。
+            loadTask?.cancel()
+            loadTask = nil
+        }
+    }
+
+    /// 重启一次收藏状态查询：如果之前有未完成的查询任务，先取消它，再发起新的读取。
+    private func startLoadingFavoriteState() {
+        loadTask?.cancel()
+        loadTask = Task { @MainActor in
             await notebookState.load()
         }
     }

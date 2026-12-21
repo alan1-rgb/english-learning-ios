@@ -54,7 +54,8 @@ struct StudyView: View {
             }
             .designFont(Tokens.Typography.bodySize, relativeTo: .body)
             .padding(.horizontal, Tokens.Spacing.md)
-            .padding(.vertical, Tokens.Spacing.xxs)
+            // 顶栏按钮与底栏评分热区各自已有足够呼吸边距，外层上下只需 2pt 保护边距，把更多高度让给小屏卡片。
+            .padding(.vertical, 2)
             .background {
                 // 只有卡片外的空白接收收键盘点击；TextField 自身的光标、选区与粘贴不受影响。
                 Tokens.Colors.background
@@ -316,15 +317,16 @@ struct StudyView: View {
                     ) { rating in
                         Task { await model.rate(rating) }
                     }
-                    .padding(.top, Tokens.Spacing.sm)
-                    .padding(.bottom, 5)
+                    // 外层 VStack 本身已有 4pt spacing，这里加 8pt 顶部内距即可精确达到原型 12pt 的卡底到评分区间距。
+                    .padding(.top, Tokens.Spacing.xs)
+                    .padding(.bottom, 2)
                 } else {
                     Spacer().frame(height: 14)
                 }
             } else if let check = model.spellingCheck {
                 spellingBottomAction(correct: check.correct)
-                    .padding(.top, Tokens.Spacing.sm)
-                    .padding(.bottom, 5)
+                    .padding(.top, Tokens.Spacing.xs)
+                    .padding(.bottom, 2)
             } else if !isSpellingEditing {
                 Spacer().frame(height: 14)
             }
