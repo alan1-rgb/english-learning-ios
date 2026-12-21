@@ -36,6 +36,36 @@ struct RootTabView: View {
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
     }
 
+    #if DEBUG
+    /// 调试截图专用构造器：允许直接指定初始 Tab、首页栈内预推入页面、学习模式及首张闪卡自动翻面态。
+    /// 仅存在于 DEBUG 构建中，Release 编译期完全剔除。
+    init(
+        service: StudyService,
+        history: LessonHistoryStore? = nil,
+        initialTab: AppTab,
+        initialHomePages: [HomePage] = [],
+        initialStudyMode: StudyModel.Mode = .flashcard,
+        autoFlipFirstStudyCard: Bool = false
+    ) {
+        let history = history ?? LessonHistoryStore()
+        self.history = history
+        _selection = State(initialValue: initialTab)
+        var initialPath = NavigationPath()
+        for page in initialHomePages {
+            initialPath.append(page)
+        }
+        _homePath = State(initialValue: initialPath)
+        _homeHighlight = State(initialValue: initialHomePages.last?.tab ?? initialTab)
+        _today = StateObject(wrappedValue: TodayModel(service: service))
+        let studyModel = StudyModel(service: service)
+        studyModel.configureDebugSeed(mode: initialStudyMode, autoFlipFirstCard: autoFlipFirstStudyCard)
+        _study = StateObject(wrappedValue: studyModel)
+        _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
+        _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
+        _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
+    }
+    #endif
+
     var body: some View {
         RootTabLayout {
             TabView(selection: $selection) {
@@ -157,7 +187,8 @@ struct RootTabView: View {
 }
 
 /// 使用同一个 geometry ID，让 SwiftUI 将旧位置的选中胶囊平滑移动到新位置。
-private struct CapsuleTabBar: View {
+/// 开放为同模块可见，供 DEBUG 截图路由宿主复用完全一致的底部胶囊栏外壳。
+struct CapsuleTabBar: View {
     @Binding var selection: AppTab
     @Namespace private var selectionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

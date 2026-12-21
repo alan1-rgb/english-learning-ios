@@ -9,6 +9,10 @@ struct AuthRootView: View {
     /// 默认共享全局显示偏好，支持在单测或预览中注入独立实例。
     @ObservedObject var displayPreferences: AppDisplayPreferences = .shared
     var notificationCenter: NotificationCenter = .default
+    #if DEBUG
+    /// 仅当启动参数包含 `--debug-seed` 时注入；普通启动与单测默认为 nil，不改变既有逻辑。
+    var debugSeed: DebugSeedRuntime? = nil
+    #endif
 
     var body: some View {
         Group {
@@ -21,11 +25,20 @@ struct AuthRootView: View {
                 LoginView(session: session)
             case .signedIn:
                 // 单独用子视图直接观察 session.readingPreferences，确保设置页切换「大字号」时根容器立即刷新。
+                #if DEBUG
+                SignedInRootContainer(
+                    session: session,
+                    studyService: studyService,
+                    preferences: session.readingPreferences,
+                    debugSeed: debugSeed
+                )
+                #else
                 SignedInRootContainer(
                     session: session,
                     studyService: studyService,
                     preferences: session.readingPreferences
                 )
+                #endif
             case .storageFailure:
                 AppStateView.error(
                     symbol: "lock.trianglebadge.exclamationmark",
@@ -58,14 +71,32 @@ private struct SignedInRootContainer: View {
     @ObservedObject var session: AuthSession
     let studyService: StudyService
     @ObservedObject var preferences: TTSReadingPreferences
+    #if DEBUG
+    var debugSeed: DebugSeedRuntime? = nil
+    #endif
 
     var body: some View {
         // 将账号历史注入根页面，所有课文入口都使用同一份本机记录。
+        #if DEBUG
+        Group {
+            if let debugSeed {
+                DebugRouteHostView(runtime: debugSeed)
+            } else {
+                RootTabView(service: studyService, history: session.lessonHistory)
+            }
+        }
+        // 身份代次变化时强制重建，旧账号的卡片与待确认答案不会显示给新账号。
+        .id(session.sessionIdentifier)
+        .environmentObject(session)
+        // 按原型要求让「大字号」作用于全站视图；通过 LessonReadingTextSize 只抬高下限，不压低系统辅助大字号。
+        .modifier(LessonReadingTextSize(largeText: preferences.largeText))
+        #else
         RootTabView(service: studyService, history: session.lessonHistory)
             // 身份代次变化时强制重建，旧账号的卡片与待确认答案不会显示给新账号。
             .id(session.sessionIdentifier)
             .environmentObject(session)
             // 按原型要求让「大字号」作用于全站视图；通过 LessonReadingTextSize 只抬高下限，不压低系统辅助大字号。
             .modifier(LessonReadingTextSize(largeText: preferences.largeText))
+        #endif
     }
 }

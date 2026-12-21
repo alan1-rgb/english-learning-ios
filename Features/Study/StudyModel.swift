@@ -68,6 +68,16 @@ final class StudyModel: ObservableObject {
     private let sessionIdentifier: UUID
     private var pending: PendingReview?
     private var needsMoreQueue = false
+    #if DEBUG
+    /// 仅用于调试截图直达「闪卡背面评分」态：首张卡详情与间隔就绪后自动翻面一次，不影响普通学习与单测。
+    private var debugAutoFlipPending = false
+
+    /// 供调试种子模式在进入页面前设置初始学习模式（闪卡/拼写）及是否自动翻开首张闪卡。
+    func configureDebugSeed(mode: Mode, autoFlipFirstCard: Bool) {
+        self.mode = mode
+        self.debugAutoFlipPending = autoFlipFirstCard
+    }
+    #endif
 
     init(service: StudyService, sessionContext: SessionContext = .shared) {
         self.service = service
@@ -435,6 +445,12 @@ final class StudyModel: ObservableObject {
             // 已冻结的首次答案禁止刷新；正式 409/404 则由专门恢复分支清除旧轮次。
             self.word = word
             self.preview = preview
+            #if DEBUG
+            if debugAutoFlipPending && mode == .flashcard && !isImmersive {
+                debugAutoFlipPending = false
+                isFlipped = true
+            }
+            #endif
         } catch is CancellationError {
         } catch {
             guard isCurrentSession else { return }
