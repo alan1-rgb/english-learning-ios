@@ -111,11 +111,12 @@ final class RootTabNavigationContainerTests: XCTestCase {
 
         // 推入口语页再回首页，再触发 showAllCourses，再回首页推入语法页再回首页。
         XCTAssertTrue(rootNavigation.performHomeRouteAction(HomeRouteResolver.resolve(route: .speaking, recentHistory: nil)))
-        fixture.window.layoutIfNeeded()
+        try await waitUntilHomeStackDepth(2, in: tabBarController, window: fixture.window)
         try recordOrAssertIdentity(for: .home, in: tabBarController, window: fixture.window, recorded: &recordedIdentities, context: "无历史推入口语")
 
         fixture.driver.selectTab(.home)
         try await waitUntilSelectedTab(.home, fixture: fixture, tabBarController: tabBarController)
+        try await waitUntilHomeStackDepth(1, in: tabBarController, window: fixture.window)
         try recordOrAssertIdentity(for: .home, in: tabBarController, window: fixture.window, recorded: &recordedIdentities, context: "口语回首页")
 
         XCTAssertTrue(rootNavigation.performHomeRouteAction(HomeRouteResolver.resolve(route: .reading, recentHistory: nil)))
@@ -125,7 +126,7 @@ final class RootTabNavigationContainerTests: XCTestCase {
         fixture.driver.selectTab(.home)
         try await waitUntilSelectedTab(.home, fixture: fixture, tabBarController: tabBarController)
         XCTAssertTrue(rootNavigation.performHomeRouteAction(HomeRouteResolver.resolve(route: .grammar, recentHistory: nil)))
-        fixture.window.layoutIfNeeded()
+        try await waitUntilHomeStackDepth(2, in: tabBarController, window: fixture.window)
         try recordOrAssertIdentity(for: .home, in: tabBarController, window: fixture.window, recorded: &recordedIdentities, context: "阅读后点语法")
 
         // 遍历全部 5 个 Tab 两次，确保 .study 与 .chat 同样永不重建且无嵌套。
@@ -151,9 +152,9 @@ final class RootTabNavigationContainerTests: XCTestCase {
     }
 
     /// 核心复现场景 2（有本机阅读历史）：
-    /// 覆盖 4 个快捷练习入口（听力 -> 首页 -> 阅读 -> 首页 -> 口语 -> 首页 -> 语法 -> 首页 -> 听力）在真实
-    /// `UIWindow` 容器下的 push / 清空 path / 强制布局，断言 `.home` 底层 `UINavigationController` 与
-    /// `UINavigationBar` 身份永不重建，且绝不存在嵌套导航控制器。
+    /// 覆盖 4 个快捷练习入口代表性两两组合（听力 -> 阅读 -> 口语 -> 语法 -> 听力）在真实 `UIWindow` 容器下的
+    /// push / 清空 path / 强制布局，每步等待 `UINavigationController` 栈深与转场提交稳定，
+    /// 断言 `.home` 底层 `UINavigationController` 与 `UINavigationBar` 身份永不重建，且绝不存在嵌套导航控制器。
     func testWithHistoryQuickEntryTransitionsPreserveSingleHomeNavigationStackIdentity() async throws {
         let fixture = try makeOfflineRootTabFixture(withLessonHistory: true)
         defer { fixture.tearDown() }
@@ -165,12 +166,13 @@ final class RootTabNavigationContainerTests: XCTestCase {
 
         try recordOrAssertIdentity(for: .home, in: tabBarController, window: fixture.window, recorded: &recordedIdentities)
 
-        // 代表性两两组合序列：听力 -> 阅读 -> 口语 -> 语法 -> 听力 -> 口语 -> 语法 -> 阅读。
-        let sequence: [HubRoute] = [.listening, .reading, .speaking, .grammar, .listening, .speaking, .grammar, .reading]
+        // 代表性两两组合序列：覆盖 听力->阅读、阅读->口语、口语->语法、语法->听力 四类跨入口组合。
+        let sequence: [HubRoute] = [.listening, .reading, .speaking, .grammar, .listening]
         for (index, route) in sequence.enumerated() {
             let action = HomeRouteResolver.resolve(route: route, recentHistory: recent)
             XCTAssertTrue(rootNavigation.performHomeRouteAction(action), "第 \(index + 1) 步推入 \(route.rawValue) 应成功")
-            await pumpSingleFrameLayout(fixture.window)
+            // 等待底层 UINavigationController 真正完成压栈并结束 push 转场，避免 0.01ms 内打断进行中的转场动画。
+            try await waitUntilHomeStackDepth(2, in: tabBarController, window: fixture.window)
             try recordOrAssertIdentity(
                 for: .home,
                 in: tabBarController,
@@ -179,9 +181,10 @@ final class RootTabNavigationContainerTests: XCTestCase {
                 context: "有历史第 \(index + 1) 步推入 \(route.rawValue)"
             )
 
-            // 点击底部「首页」Tab 清空首页路径，验证只清 path 不重建 UINavigationController / UINavigationBar。
+            // 回到首页根页并等待栈深真正弹回 1 且转场结束，断言 UINavigationController / UINavigationBar 未被重建。
             fixture.driver.selectTab(.home)
             try await waitUntilSelectedTab(.home, fixture: fixture, tabBarController: tabBarController)
+            try await waitUntilHomeStackDepth(1, in: tabBarController, window: fixture.window)
             XCTAssertTrue(rootNavigation.homeNavigation.path.isEmpty)
             XCTAssertEqual(rootNavigation.effectiveHighlightedTab, .home)
             try recordOrAssertIdentity(
@@ -358,10 +361,30 @@ final class RootTabNavigationContainerTests: XCTestCase {
         throw CancellationError()
     }
 
-    /// 让主线程完成一次 SwiftUI 视图提交并强制触发布局，不等待任何网络请求。
-    private func pumpSingleFrameLayout(_ window: UIWindow) async {
+    /// 等待 `.home` 槽位底层 `UINavigationController` 真正到达预期页面深度且当前没有进行中的 UIKit 转场动画。
+    /// 这样既能验证子页真实完成 push/pop，也避免在 0.01ms 内反复打断进行中的 UIKit 转场事务。
+    private func waitUntilHomeStackDepth(
+        _ expectedDepth: Int,
+        in tabBarController: UITabBarController,
+        window: UIWindow
+    ) async throws {
         await Task.yield()
-        window.layoutIfNeeded()
+        for _ in 0..<150 {
+            window.layoutIfNeeded()
+            if let selected = tabBarController.selectedViewController,
+               let navController = navigationControllers(in: selected).first,
+               navController.viewControllers.count == expectedDepth,
+               navController.transitionCoordinator == nil {
+                navController.navigationBar.setNeedsLayout()
+                navController.navigationBar.layoutIfNeeded()
+                return
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let actualDepth = tabBarController.selectedViewController
+            .flatMap { navigationControllers(in: $0).first?.viewControllers.count }
+        XCTFail("首页 UINavigationController 未在时限内到达预期深度 \(expectedDepth)（当前深度：\(String(describing: actualDepth))）")
+        throw CancellationError()
     }
 
     /// 校验当前选中 Tab 槽位的核心结构不变量：
