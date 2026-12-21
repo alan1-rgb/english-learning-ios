@@ -158,7 +158,10 @@ struct APIClient {
         let request = try await requestBuilder.makeRequest(
             path: path, method: .get, queryItems: queryItems, accept: accept
         )
+        // 在真正交由 URLSession 创建底层任务前，先同时校验登录代次和任务取消状态；
+        // 如果页面已退出或测试会话即将销毁，提前抛出 CancellationError，避免向已失效的 URLSession 创建任务。
         try checkSession()
+        try Task.checkCancellation()
         do {
             let (temporaryURL, response) = try await session.download(for: request)
             defer { try? FileManager.default.removeItem(at: temporaryURL) }
@@ -197,7 +200,9 @@ struct APIClient {
         )
         // 后端 Fish 高峰期生成可能接近 29 秒；35 秒给后端 30 秒时限留出传输余量。
         request.timeoutInterval = 35
+        // 同样在启动流式请求前检查取消，防止视图离屏后残留任务访问已失效的会话。
         try checkSession()
+        try Task.checkCancellation()
         do {
             let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
@@ -277,7 +282,10 @@ struct APIClient {
         // 只在显式传入时覆盖 JSON 类型；旧调用保持原有请求格式。
         if let contentType = contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         request.timeoutInterval = timeout
+        // 构造请求头和超时配置后、调用 session.bytes(for:) 之前再次确认任务未被取消；
+        // 这样即使调用方刚刚取消了异步任务（例如卡片离屏或测试清理窗口），也不会再向已关闭的 URLSession 建新任务。
         try checkSession()
+        try Task.checkCancellation()
         do {
             // bytes(for:) 在响应头到达时返回；不等整个响应体读完，断流或长响应也不会漏掉 401。
             // 仍然只建立一次请求，收集完整响应体后才做普通 JSON 解码。

@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// 点击区域按卡片状态划分：正面上半区听音、下半区翻面；背面和沉浸整卡听音。
-/// 左右边缘按钮位于卡面之外的覆盖层，点箭头不会同时触发卡面的播放或翻转。
+/// 闪卡视图（对齐原型 `.flash` 同面展开结构）：
+/// - 共用 `StudyCardShell` 呈现顶行（来源/序号/收藏）、可滚动中区和底行（上一词/翻面/下一词）；
+/// - 翻面或沉浸模式均保留英文单词与音标发音按钮，在下方展开中文释义、英文释义块与「完整释义 ›」；
+/// - 正面（`model.showsAnswer == false`）绝不创建释义视图，避免向 VoiceOver 泄露答案。
 @MainActor
 struct StudyFlashcardView: View {
     let card: StudyCard
@@ -9,64 +11,53 @@ struct StudyFlashcardView: View {
     @ObservedObject var model: StudyModel
     let width: CGFloat
     let isShowingPreviousCard: Bool
+    /// 可选跳转回调：由 `StudyView` 传入时走外层 NavigationStack 推入完整的 `DictionaryWordDetailView`。
+    let onOpenDefinition: ((String) -> Void)?
     let navigate: (StudySwipeDirection) -> Void
     @StateObject private var pronunciation: DictionaryPronunciationModel
     @EnvironmentObject private var session: AuthSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @State private var showingDefinition = false
     @GestureState(resetTransaction: Transaction(animation: Tokens.Motion.standard))
     private var drag = StudyCardGesture()
 
     init(card: StudyCard, word: StudyWord?, model: StudyModel, width: CGFloat,
          isShowingPreviousCard: Bool, pronunciation: DictionaryPronunciationModel? = nil,
+         onOpenDefinition: ((String) -> Void)? = nil,
          navigate: @escaping (StudySwipeDirection) -> Void) {
         self.card = card
         self.word = word
         self.model = model
         self.width = width
         self.isShowingPreviousCard = isShowingPreviousCard
+        self.onOpenDefinition = onOpenDefinition
         self.navigate = navigate
         // 测试可注入播放器；生产仍复用词典真人音频、TTS 回退和当前登录的发音偏好。
         _pronunciation = StateObject(wrappedValue: pronunciation ?? DictionaryPronunciationModel(service: model.dictionaryService))
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let compact = geometry.size.height < 260
-            ZStack {
-                if model.isImmersive {
-                    listeningFace(compact: compact, immersive: true)
-                } else {
-                    // 隐藏面不接受触摸，也不向 VoiceOver 提供节点；初始正面不创建答案文字。
-                    frontFace(compact: compact)
-                        .modifier(CardFaceRotation(angle: model.isFlipped ? Tokens.Flashcard.flipAngle : 0,
-                                                   reduceMotion: reduceMotion))
-                        .allowsHitTesting(!model.isFlipped)
-                        .accessibilityHidden(model.isFlipped)
-                    if model.isFlipped {
-                        listeningFace(compact: compact, immersive: false)
-                            .modifier(CardFaceRotation(angle: 0, reduceMotion: reduceMotion))
-                            .transition(.modifier(
-                                active: CardFaceRotation(angle: -Tokens.Flashcard.flipAngle, reduceMotion: reduceMotion),
-                                identity: CardFaceRotation(angle: 0, reduceMotion: reduceMotion)
-                            ))
-                    }
-                }
+        StudyCardShell(
+            scopeTitle: model.scope.rawValue,
+            positionText: "\(model.currentIndex + 1) / \(max(1, model.cards.count))",
+            wordID: card.wordId,
+            dictionaryService: model.dictionaryService,
+            canGoPrevious: model.canGoPrevious,
+            canGoNext: model.canGoNext,
+            onNavigate: { direction in
+                pronunciation.stop()
+                navigate(direction)
+            },
+            centerControl: {
+                bottomCenterControl
+            },
+            content: {
+                cardBody
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.isFlipped)
-            .overlay {
-                StudyCardEdgeNavigation(canGoPrevious: model.canGoPrevious, canGoNext: model.canGoNext) { direction in
-                    pronunciation.stop()
-                    navigate(direction)
-                }
-            }
-        }
+        )
         .foregroundStyle(Tokens.Colors.textPrimary)
-        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
-        // 短按交给各区域，达到水平位移阈值才切词；纵拖和边界拖动沿用原有回弹规则。
-        .gesture(cardDrag)
+        // 使用 simultaneousGesture：竖向拖动交给卡片内 ScrollView 阅读长释义，横向拖动达到阈值触发切词。
+        .simultaneousGesture(cardDrag)
         .offset(x: CGFloat(drag.offset))
         .rotation3DEffect(.degrees(reduceMotion ? 0 : Double(drag.offset / max(Double(width), 1)) * 18),
                           axis: (x: 0, y: 1, z: 0), perspective: Tokens.Flashcard.perspective)
@@ -76,134 +67,204 @@ struct StudyFlashcardView: View {
         .onChange(of: model.isImmersive) { _ in enterCard() }
         .onChange(of: card.id) { _ in enterCard() }
         .onChange(of: isShowingPreviousCard) { if $0 { pronunciation.stop() } }
-        .onChange(of: showingDefinition) { if $0 { pronunciation.stop() } }
         .onChange(of: session.readingPreferences.pronunciationAccent) { _ in pronunciation.stop() }
         .onChange(of: scenePhase) { if $0 != .active { pronunciation.stop() } }
         .onDisappear { pronunciation.stop() }
-        .sheet(isPresented: $showingDefinition) { definitionSheet }
     }
 
-    private func frontFace(compact: Bool) -> some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                Button(action: play) {
-                    VStack(spacing: Tokens.Spacing.xxs) {
-                        Spacer(minLength: 0)
-                        wordTitle(compact: compact)
-                        pronunciationLabel
-                            // 背面保留正面用于翻转动画，但只为当前可见的音标添加测量节点。
-                            .studyMeasured(model.isFlipped ? "study.pronunciation.hidden" : "study.pronunciation")
-                    }
-                    .padding(.horizontal, 44)
-                    .padding(.bottom, Tokens.Spacing.xs)
-                    .frame(maxWidth: .infinity, minHeight: geometry.size.height / 2,
-                           maxHeight: geometry.size.height / 2)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(word?.word ?? card.word)，播放单词发音")
-                .accessibilityIdentifier("study.front.play")
-                Button { model.flip() } label: {
-                    VStack {
-                        Spacer(minLength: 0)
-                        Text("点下半区翻面")
-                            .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.primary)
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("翻面看释义")
-                .studyMeasured(model.isFlipped ? "study.recall.hidden" : "study.recall")
+    /// 卡片主体内容：无论正面、背面还是沉浸态，顶部都保留单词与音标发音按钮；
+    /// 点击主体空白区在非沉浸态触发翻面，在沉浸态播放发音，内部独立按钮优先响应且不冒泡。
+    private var cardBody: some View {
+        // 正面只有单词和音标，用 10pt 保持居中舒展；
+        // 揭晓释义后音标按钮（44pt 触控热区）上下本身已有透明留白，改为 4pt 间距可让小屏短释义免滚动一屏完整可见。
+        VStack(spacing: model.showsAnswer ? 4 : 10) {
+            wordTitle
+            pronunciationButton
+            if model.showsAnswer {
+                answerSection
+                    // 使用纯淡入淡出转场而非 .move(edge: .bottom)：
+                    // .move(edge: .bottom) 在翻面起始帧会把释义块向下偏移整个区块高度，
+                    // 既容易在小屏上短暂滑出卡片底栏与安全区，又会让布局测量读到未落位的过渡坐标。
+                    .transition(reduceMotion ? .identity : .opacity)
             }
         }
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-    }
-
-    private func listeningFace(compact: Bool, immersive: Bool) -> some View {
-        VStack(spacing: compact ? Tokens.Spacing.xxs : Tokens.Spacing.sm) {
-            Spacer(minLength: 0)
-            if immersive { wordTitle(compact: compact) }
-            pronunciationLabel.studyMeasured("study.pronunciation")
-            answer(compact: compact)
-            Spacer(minLength: 0)
-        }
-        // 两端留出边缘箭头的点击区域，长释义不会与箭头重叠。
-        .padding(.horizontal, 44)
-        .padding(.vertical, compact ? 44 : 52)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
-        .onTapGesture(perform: play)
-        .accessibilityAction(named: Text("播放单词发音"), play)
-        .overlay(alignment: .topLeading) {
-            if !immersive {
-                // 小图标拥有独立按钮，不让“翻回”穿透到整卡播放手势。
-                Button { model.flip() } label: {
-                    Text("⟲").font(.system(size: 26))
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Tokens.Colors.primary)
-                .accessibilityLabel("翻回正面")
-                .studyMeasured("study.flip.back")
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if model.isImmersive {
+                play()
+            } else {
+                model.flip()
             }
         }
-        .overlay(alignment: .bottom) {
-            Button("完整释义") { showingDefinition = true }
-                .frame(minWidth: 44, minHeight: 44)
-                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.primary)
-                .accessibilityIdentifier("study.definition.open")
-        }
+        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.showsAnswer)
     }
 
-    private func wordTitle(compact: Bool) -> some View {
-        Text(word?.word ?? card.word)
-            .designFont(compact ? Tokens.Typography.titleSize : Tokens.Typography.headlineLarge.size,
-                        relativeTo: .largeTitle, weight: .bold)
-            .lineLimit(1)
-            .minimumScaleFactor(0.4)
-            .frame(maxWidth: .infinity)
+    /// 单词主标题：正面保持原型 `2.3em`（约 36pt，超过 14 字符降到 25pt）；
+    /// 揭晓释义后柔和收紧到 28pt（长词 22pt），把更多纵向空间留给中英文释义和「完整释义」入口。
+    private var wordTitle: some View {
+        let text = word?.word ?? card.word
+        let fontSize: CGFloat = model.showsAnswer
+            ? (text.count > 14 ? 22 : 28)
+            : (text.count > 14 ? 25 : 36)
+        return Text(text)
+            .designFont(fontSize, relativeTo: .largeTitle, weight: .bold)
+            .tracking(-0.8)
+            .lineLimit(2)
+            .minimumScaleFactor(0.7)
             .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .studyMeasured("study.word")
     }
 
-    private var pronunciationLabel: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Tokens.Spacing.xs) {
-                Text(StudyText.readable(word?.phonetic) ?? "暂无音标")
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                if pronunciation.isBusy && !pronunciation.isPlaying { ProgressView().scaleEffect(0.7) }
-                Image(systemName: "speaker.wave.2.fill")
+    /// 独立音标发音按钮：最小触控高度 44pt，点击只播音、不触发外层翻面。
+    private var pronunciationButton: some View {
+        Button(action: play) {
+            VStack(spacing: 2) {
+                HStack(spacing: Tokens.Spacing.xs) {
+                    Text(formattedPhonetic)
+                        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    if pronunciation.isBusy && !pronunciation.isPlaying {
+                        ProgressView().scaleEffect(0.7)
+                    }
+                    Image(systemName: "speaker.wave.2.fill")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, Tokens.Spacing.sm)
+                .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+                if let notice = pronunciation.notice {
+                    Text(notice)
+                        .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-            if let notice = pronunciation.notice {
-                Text(notice)
-                    .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                    .lineLimit(1).minimumScaleFactor(0.6)
-            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .foregroundStyle(Tokens.Colors.primary)
+        .accessibilityLabel("\(word?.word ?? card.word)，播放单词发音")
         .accessibilityValue(pronunciation.notice ?? (pronunciation.isPlaying ? "播放中" : "听发音"))
+        .studyMeasured("study.pronunciation")
     }
 
-    private func answer(compact: Bool) -> some View {
-        VStack(spacing: Tokens.Spacing.xxs) {
+    /// 如果后端返回的音标没有自带斜杠或中括号，补齐为 `/phonetic/` 贴合原型风格。
+    private var formattedPhonetic: String {
+        guard let raw = StudyText.readable(word?.phonetic) else { return "暂无音标" }
+        if raw.hasPrefix("/") || raw.hasPrefix("[") { return raw }
+        return "/\(raw)/"
+    }
+
+    /// 揭晓后的释义区块：
+    /// 1) 居中中文释义；
+    /// 2) 仅当后端有真实英文释义或词性时展示左对齐次级块（绝不编造例句）；
+    /// 3) 「完整释义 ›」链接，跳转至完整的 `DictionaryWordDetailView`。
+    private var answerSection: some View {
+        // 内部块之间使用紧凑间距（8pt；「完整释义」按钮本身有 44pt 触控热区，上下自带透明留白），
+        // 确保 375×667 小屏下常规词条翻面后无需滚动即可完整看到中文、英文释义块与「完整释义」按钮。
+        VStack(spacing: Tokens.Spacing.xs) {
             Text(StudyText.readable(word?.translation) ?? StudyText.readable(card.translation) ?? "暂无中文释义")
-                .designFont(Tokens.Typography.headingSize, relativeTo: .title3, weight: .semibold)
-                .lineLimit(compact ? 2 : 4)
-                .minimumScaleFactor(0.8)
+                .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .studyMeasured("study.answer")
-            if !compact, let definition = StudyText.readable(word?.definition) {
-                Text(definition).lineLimit(3)
+
+            if let definition = StudyText.readable(word?.definition) ?? StudyText.readable(word?.pos) {
+                let extraPos = StudyText.readable(word?.definition) != nil ? StudyText.readable(word?.pos) : nil
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(definition)
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let pos = extraPos {
+                        Text(pos)
+                            .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+                }
+                .studyMeasured("study.definition.block")
             }
-            if !compact, let pos = StudyText.readable(word?.pos) {
-                Text(pos).designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-            }
+
+            definitionLink
         }
-        .multilineTextAlignment(.center)
+    }
+
+    /// 「完整释义 ›」入口：优先使用外层 `StudyView` 的 NavigationStack 路由，独立挂载时用 NavigationLink 兜底。
+    @ViewBuilder
+    private var definitionLink: some View {
+        let label = HStack(spacing: 3) {
+            Text("完整释义")
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+        }
+        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .medium)
+        .foregroundStyle(Tokens.Colors.primary)
+        .padding(.horizontal, Tokens.Spacing.sm)
+        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+        .contentShape(Rectangle())
+
+        if let onOpenDefinition {
+            Button {
+                pronunciation.stop()
+                onOpenDefinition(card.wordId)
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+            .studyMeasured("study.definition.open")
+        } else {
+            NavigationLink {
+                DictionaryWordDetailView(wordID: card.wordId, service: model.dictionaryService)
+                    .toolbar(.visible, for: .navigationBar)
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded { pronunciation.stop() })
+            .studyMeasured("study.definition.open")
+        }
+    }
+
+    /// 卡片底行中间区：
+    /// - 非沉浸闪卡显示「翻面图标 + 点击翻面 / 翻回正面」按钮，保留 study.recall / study.flip.back 测量点；
+    /// - 沉浸闪卡直接展示译文，底行中间提示「左右滑动切换单词」。
+    @ViewBuilder
+    private var bottomCenterControl: some View {
+        if model.isImmersive {
+            Text("左右滑动切换单词")
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        } else {
+            Button {
+                model.flip()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.medium))
+                    Text(model.isFlipped ? "翻回正面" : "点击翻面")
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .medium)
+                }
+                .foregroundStyle(Tokens.Colors.primary)
+                .padding(.horizontal, Tokens.Spacing.sm)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.isFlipped ? "翻回正面" : "翻面看释义")
+            .studyMeasured(model.isFlipped ? "study.flip.back" : "study.recall")
+        }
     }
 
     private var cardDrag: some Gesture {
@@ -232,7 +293,7 @@ struct StudyFlashcardView: View {
     private func enterCard() {
         pronunciation.stop()
         guard model.mode == .flashcard, model.isImmersive, scenePhase != .background,
-              !isShowingPreviousCard, !showingDefinition else { return }
+              !isShowingPreviousCard else { return }
         play()
     }
 
@@ -243,28 +304,5 @@ struct StudyFlashcardView: View {
         return DictionaryWord(id: current.wordId, word: detail?.word ?? current.word, phonetic: detail?.phonetic,
                               definition: nil, translation: nil, pos: nil, collins: nil, oxford: nil,
                               bnc: nil, frq: nil, exchange: nil, tags: nil, source: nil)
-    }
-
-    private var definitionSheet: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                    Text(word?.word ?? card.word).font(.largeTitle.bold())
-                    Text(StudyText.readable(word?.translation) ?? StudyText.readable(card.translation) ?? "暂无中文释义")
-                    if let definition = StudyText.readable(word?.definition) { Text(definition) }
-                    if let pos = StudyText.readable(word?.pos) { Text(pos) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Tokens.Spacing.md)
-            }
-            .background(Tokens.Colors.background)
-            .navigationTitle("完整释义")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showingDefinition = false }
-                }
-            }
-        }
     }
 }

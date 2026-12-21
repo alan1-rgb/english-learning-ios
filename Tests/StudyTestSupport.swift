@@ -20,8 +20,11 @@ final class StudyMockServer {
     var spellingResponses: [MockHTTPResponse] = []
     var onPractice: (() -> Void)?
     var onSpelling: (() -> Void)?
+    // 卡片右上角收藏按钮会读取和更新生词本收藏状态；这里提供可配置集合，既兼容既有测试，也便于验证收藏交互。
+    var favoriteWordIDs: Set<String> = []
     private var recordedPracticeBodies: [Data] = []
     private var recordedSpellingBodies: [Data] = []
+    private var recordedFavoriteUpdates: [(wordId: String, favorite: Bool)] = []
     private let lock = NSLock()
     private var queueReads = 0
     private var reviews = 0
@@ -44,6 +47,12 @@ final class StudyMockServer {
         lock.lock()
         defer { lock.unlock() }
         return recordedSpellingBodies
+    }
+
+    var favoriteUpdates: [(wordId: String, favorite: Bool)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedFavoriteUpdates
     }
 
     /// practice 的完整回包必须包含 normalizedAnswer；它不能代替用户原始输入进入正式请求。
@@ -144,8 +153,30 @@ final class StudyMockServer {
                 "snapshot": NSNull(), "firstCorrect": NSNull()
             ])
             return MockHTTPResponse(chunks: [data])
+        case "/api/v1/me/words":
+            // 卡片收藏按钮通过 NotebookService.wordState 依次查询各分类；仅 favorite 分类返回已收藏词条。
+            let queryItems = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
+            let filter = queryItems?.first { $0.name == "filter" }?.value
+            let rows: [[String: Any]] = filter == "favorite"
+                ? favoriteWordIDs.sorted().map { notebookWordFixture($0, version: 7, status: .active, favorite: true, mistaken: false) }
+                : []
+            let data = try JSONSerialization.data(withJSONObject: ["items": rows, "nextAfterId": NSNull()])
+            return MockHTTPResponse(chunks: [data])
         default:
             let parts = path.split(separator: "/")
+            if path.hasPrefix("/api/v1/me/words/"), request.httpMethod == "PATCH" {
+                let id = String(try XCTUnwrap(parts.last))
+                let bodyData = try requestBodyData(request)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+                let favorite = try XCTUnwrap(body["favorite"] as? Bool)
+                if favorite {
+                    favoriteWordIDs.insert(id)
+                } else {
+                    favoriteWordIDs.remove(id)
+                }
+                recordedFavoriteUpdates.append((wordId: id, favorite: favorite))
+                return MockHTTPResponse(statusCode: 204)
+            }
             if path.hasPrefix("/api/v1/words/") {
                 if let response = wordResponse { return response }
                 let id = String(try XCTUnwrap(parts.last))

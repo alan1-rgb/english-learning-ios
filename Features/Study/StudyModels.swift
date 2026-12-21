@@ -42,13 +42,14 @@ enum StudyRating: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// 学习页使用简短中文，网络仍发送 rawValue；因此改按钮文字不会改变后端评分契约。
+    /// 学习页使用原型规定的简短中文（重来/困难/良好/简单），
+    /// 网络请求仍发送 rawValue（Again/Hard/Good/Easy），改按钮文案不会影响后端评分契约。
     var compactTitle: String {
         switch self {
-        case .again: return "忘记"
+        case .again: return "重来"
         case .hard: return "困难"
         case .good: return "良好"
-        case .easy: return "轻松"
+        case .easy: return "简单"
         }
     }
 
