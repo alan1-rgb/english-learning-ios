@@ -7,13 +7,53 @@ enum AppRoute: String, Hashable {
     case learningHistory
     case statistics
     case notebook
+    /// 词书管理路由：与原型的“内容管理 -> 词书管理”对应，复用已有的 WordbookView。
+    case wordbook
     case importHelp
     case offlineStatus
     case settings
+
+    /// 离线内容与导入提示的真实 iOS 说明文案；弹层与兜底路由共用同一份文案，避免两处不同步。
+    var noticeContent: AppNavigationNotice? {
+        switch self {
+        case .importHelp:
+            return AppNavigationNotice(
+                id: rawValue,
+                title: "导入提示",
+                symbol: "info.circle",
+                message: "请在 Web 端登录同一账号并导入学习内容。iOS 端暂不支持导入。"
+            )
+        case .offlineStatus:
+            // 这里只说明功能状态，不把系统临时缓存当作可用的离线下载内容，也不请求下载接口。
+            return AppNavigationNotice(
+                id: rawValue,
+                title: "离线内容",
+                symbol: "wifi.slash",
+                message: "离线下载暂未开放。目前查看学习内容需要网络连接。"
+            )
+        default:
+            return nil
+        }
+    }
+}
+
+/// “我的”页中“离线内容”和“导入提示”的底部说明弹层数据，保持纯值类型以便绑定 .sheet(item:)。
+struct AppNavigationNotice: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let symbol: String
+    let message: String
+}
+
+/// “我的”页面的分组结构：界面按分组渲染圆角卡片，测试也直接读取这份分组配置。
+struct AppNavigationSection: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let entries: [AppNavigationEntry]
 }
 
 /// 把入口文案与目标路由放在一起，界面和测试读取同一份配置，避免显示“生词”却打开词书。
-struct AppNavigationEntry: Identifiable {
+struct AppNavigationEntry: Identifiable, Equatable {
     let title: String
     let symbol: String
     let route: AppRoute
@@ -31,15 +71,37 @@ struct AppNavigationEntry: Identifiable {
         .init(title: "学习统计", symbol: "chart.bar.xaxis", route: .statistics)
     ]
 
-    // 数组顺序就是“我的”列表顺序；尚未开放的导入、离线功能仍有可返回的说明页。
-    static let meEntries: [AppNavigationEntry] = [
-        .init(title: "学习历史", symbol: "clock.arrow.circlepath", route: .learningHistory),
-        .init(title: "学习统计", symbol: "chart.bar.xaxis", route: .statistics),
-        .init(title: "生词本", symbol: "book.closed", route: .notebook),
-        .init(title: "导入提示", symbol: "info.circle", route: .importHelp),
-        .init(title: "离线内容", symbol: "wifi.slash", route: .offlineStatus),
-        .init(title: "设置", symbol: "gearshape", route: .settings)
+    /// 按原型拆分为“学习记录 / 内容管理 / 系统”三组，数组顺序决定卡片与行的展示顺序。
+    static let meSections: [AppNavigationSection] = [
+        AppNavigationSection(
+            id: "records",
+            title: "学习记录",
+            entries: [
+                .init(title: "学习历史", symbol: "clock.arrow.circlepath", route: .learningHistory),
+                .init(title: "学习统计", symbol: "chart.bar.xaxis", route: .statistics),
+                .init(title: "生词本", symbol: "book.closed", route: .notebook)
+            ]
+        ),
+        AppNavigationSection(
+            id: "content",
+            title: "内容管理",
+            entries: [
+                .init(title: "词书管理", symbol: "books.vertical", route: .wordbook),
+                .init(title: "离线内容", symbol: "wifi.slash", route: .offlineStatus),
+                .init(title: "导入提示", symbol: "info.circle", route: .importHelp)
+            ]
+        ),
+        AppNavigationSection(
+            id: "system",
+            title: "系统",
+            entries: [
+                .init(title: "偏好设置", symbol: "gearshape", route: .settings)
+            ]
+        )
     ]
+
+    // 扁平列表直接由三分组展开生成，确保单测与旧代码读取的顺序和分组页面完全一致。
+    static let meEntries: [AppNavigationEntry] = meSections.flatMap(\.entries)
 }
 
 /// 集中把路由解析为现有页面；client 已在根视图绑定登录代次，子服务继续沿用同一账号。
@@ -53,23 +115,33 @@ struct AppDestinationView: View {
     let history: LessonHistoryStore
     let showAllCourses: () -> Void
     let showChatHistory: () -> Void
+    /// 可选的切换学习 Tab 闭包与今日摘要模型：默认值为 nil 以兼容只需基础路由的调用点。
+    var showStudy: (() -> Void)? = nil
+    var today: TodayModel? = nil
 
     var body: some View {
         switch route {
         case .dictionary:
             DictionaryView(service: DictionaryService(client: client))
         case .learningHistory:
-            LearningHistoryView(history: history, service: lessonsService,
-                                showAllCourses: showAllCourses, showChatHistory: showChatHistory)
+            LearningHistoryView(
+                history: history,
+                service: lessonsService,
+                showAllCourses: showAllCourses,
+                showChatHistory: showChatHistory,
+                showStudy: showStudy,
+                today: today
+            )
         case .statistics:
             StatisticsView(service: StatisticsService(client: client))
         case .notebook:
             NotebookView(service: NotebookService(client: client))
-        case .importHelp:
-            notice(title: "导入提示", message: "请在 Web 端登录同一账号并导入学习内容。iOS 端暂不支持导入。")
-        case .offlineStatus:
-            // 这里只说明功能状态，不把系统临时缓存当作可用的离线下载内容，也不请求下载接口。
-            notice(title: "离线内容", message: "离线下载暂未开放。目前查看学习内容需要网络连接。")
+        case .wordbook:
+            WordbookView(service: WordbookService(client: client))
+        case .importHelp, .offlineStatus:
+            // 保留旧路由的兜底页面，确保通过 NavigationLink(value:) 直接跳转时仍可展示真实说明并返回。
+            let content = route.noticeContent
+            notice(title: content?.title ?? "", message: content?.message ?? "")
         case .settings:
             SettingsView(service: SettingsService(client: client))
         }

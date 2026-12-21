@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// “我的”只聚合导航入口；进入统计、笔记本或设置后，由已有页面加载各自的数据。
+/// “我的”页面：顶部展示只读“学习概览”卡片，下方按原型分为“学习记录 / 内容管理 / 系统”三组。
+/// 所有颜色与圆角均取自 Speaker 令牌，不修改账号会话隔离与子页面业务逻辑。
 @MainActor
 struct MeView: View {
     let client: APIClient
@@ -9,30 +10,262 @@ struct MeView: View {
     let history: LessonHistoryStore
     let showAllCourses: () -> Void
     let showChatHistory: () -> Void
+    /// 可选传入的切换学习 Tab 动作与今日摘要，供二级“学习历史”页的单词入口复用。
+    let showStudy: (() -> Void)?
+    let today: TodayModel?
+
+    @StateObject private var overviewModel: MeOverviewModel
+    /// 点击“离线内容”或“导入提示”时按原型弹出底部说明 Sheet，而不是推入空白占位页。
+    @State private var presentedNotice: AppNavigationNotice?
+
+    init(
+        client: APIClient,
+        lessonsService: LessonsService,
+        history: LessonHistoryStore,
+        showAllCourses: @escaping () -> Void,
+        showChatHistory: @escaping () -> Void,
+        showStudy: (() -> Void)? = nil,
+        today: TodayModel? = nil
+    ) {
+        self.client = client
+        self.lessonsService = lessonsService
+        self.history = history
+        self.showAllCourses = showAllCourses
+        self.showChatHistory = showChatHistory
+        self.showStudy = showStudy
+        self.today = today
+        _overviewModel = StateObject(wrappedValue: MeOverviewModel(client: client))
+    }
 
     var body: some View {
         NavigationStack {
-            List(AppNavigationEntry.meEntries) { entry in
-                // 使用与 XCTest 相同的入口配置；NavigationLink 的值由下方 destination 统一解析。
-                NavigationLink(value: entry.route) {
-                    Label(entry.title, systemImage: entry.symbol)
-                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
+                    overviewCard
+
+                    // 严格按原型“学习记录 / 内容管理 / 系统”三分组展示，数据定义来自 AppNavigationEntry.meSections。
+                    ForEach(AppNavigationEntry.meSections) { section in
+                        sectionBlock(section)
+                    }
                 }
-                .listRowBackground(Tokens.Colors.card)
-                .accessibilityIdentifier("me.\(entry.id)")
+                .padding(.horizontal, Tokens.Spacing.md)
+                .padding(.vertical, Tokens.Spacing.md)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
             .background(Tokens.Colors.background)
             .foregroundStyle(Tokens.Colors.textPrimary)
             .tint(Tokens.Colors.primary)
             .designFont(Tokens.Typography.bodySize, relativeTo: .body)
             .navigationTitle("我的")
+            .navigationBarTitleDisplayMode(.large)
+            // 首次进入自动加载顶部概览，下拉刷新可同步最新统计与收藏计数。
+            .task { await overviewModel.refresh() }
+            .refreshable { await overviewModel.refresh() }
+            .sheet(item: $presentedNotice) { notice in
+                MeNoticeSheet(notice: notice)
+            }
             .navigationDestination(for: AppRoute.self) { route in
-                AppDestinationView(route: route, client: client, lessonsService: lessonsService,
-                                   history: history, showAllCourses: showAllCourses,
-                                   showChatHistory: showChatHistory)
+                AppDestinationView(
+                    route: route,
+                    client: client,
+                    lessonsService: lessonsService,
+                    history: history,
+                    showAllCourses: showAllCourses,
+                    showChatHistory: showChatHistory,
+                    showStudy: showStudy,
+                    today: today
+                )
             }
         }
+    }
+
+    /// 顶部“学习概览”卡片：标题 + 连续学习天数胶囊 + 三列大数字指标（今日新词 / 待复习 / 已收藏）。
+    private var overviewCard: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            // 顶行：普通字号左右排布，辅助大字号下自动折成上下排布防止胶囊被挤压裁切。
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: Tokens.Spacing.xs) {
+                    overviewTitle
+                    Spacer(minLength: Tokens.Spacing.xs)
+                    streakBadge
+                }
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    overviewTitle
+                    streakBadge
+                }
+            }
+
+            // 三列大数字指标：水平空间足够时并排均布，辅助大字号下自动改为纵向堆叠防截断。
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: Tokens.Spacing.md) {
+                    metricItem(value: overviewModel.newWordsText, label: "今日新词")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    metricItem(value: overviewModel.dueWordsText, label: "待复习")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    metricItem(value: overviewModel.favoriteWordsText, label: "已收藏")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                    metricItem(value: overviewModel.newWordsText, label: "今日新词")
+                    metricItem(value: overviewModel.dueWordsText, label: "待复习")
+                    metricItem(value: overviewModel.favoriteWordsText, label: "已收藏")
+                }
+            }
+
+            if overviewModel.isLoading && overviewModel.overview == nil && overviewModel.counts == nil {
+                ProgressView("正在读取学习概览…")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+            }
+
+            if let message = overviewModel.errorMessage {
+                // 概览失败只在本卡片内给出轻量提示和重试，绝不阻塞用户点击下方的各项导航入口。
+                HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+                    Text(message)
+                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Tokens.Spacing.xs)
+                    Button("重试") {
+                        Task { await overviewModel.refresh() }
+                    }
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .disabled(overviewModel.isLoading)
+                    .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .speakerCard()
+        .accessibilityIdentifier("me.overview")
+    }
+
+    private var overviewTitle: some View {
+        Text("学习概览")
+            .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
+            .foregroundStyle(Tokens.Colors.textPrimary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private var streakBadge: some View {
+        if let text = overviewModel.streakDaysBadgeText {
+            SpeakerStreakPill(text: text)
+                .accessibilityIdentifier("me.overview.streak")
+        }
+    }
+
+    /// 单个大数字指标项：使用等宽数字（monospacedDigit）避免刷新数字时横向跳动。
+    private func metricItem(value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+            Text(value)
+                .designFont(Tokens.Typography.titleSize, relativeTo: .title2, weight: .bold)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+            Text(label)
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 渲染单个分组：卡外分区标题 + 单张圆角灰卡 + 60pt 最小行高 + 行间 1pt 分隔线。
+    private func sectionBlock(_ section: AppNavigationSection) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+            SpeakerSectionHeader(title: section.title)
+
+            VStack(spacing: 0) {
+                ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
+                    entryRow(entry)
+
+                    if index < section.entries.count - 1 {
+                        SpeakerGroupDivider()
+                    }
+                }
+            }
+            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        }
+        .accessibilityIdentifier("me.section.\(section.id)")
+    }
+
+    /// 离线内容和导入提示弹出底部说明弹层；其余入口保持原生 NavigationLink 推入子页面。
+    @ViewBuilder
+    private func entryRow(_ entry: AppNavigationEntry) -> some View {
+        if let notice = entry.route.noticeContent {
+            Button {
+                presentedNotice = notice
+            } label: {
+                SpeakerGroupRow(title: entry.title, symbol: entry.symbol)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("me.\(entry.id)")
+        } else {
+            NavigationLink(value: entry.route) {
+                SpeakerGroupRow(title: entry.title, symbol: entry.symbol)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("me.\(entry.id)")
+        }
+    }
+}
+
+/// 底部信息说明弹层：对应原型中“离线内容”与“导入提示”的底部弹窗交互。
+private struct MeNoticeSheet: View {
+    let notice: AppNavigationNotice
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
+            HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+                Image(systemName: notice.symbol)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .frame(width: 40, height: 40)
+                    .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                    .accessibilityHidden(true)
+
+                Text(notice.title)
+                    .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.textPrimary)
+
+                Spacer(minLength: Tokens.Spacing.xs)
+
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+            }
+
+            Text(notice.message)
+                .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
+
+            Button {
+                dismiss()
+            } label: {
+                Text("知道了")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.appPrimary)
+            .accessibilityIdentifier("me.notice.confirm")
+        }
+        .padding(Tokens.Spacing.lg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Tokens.Colors.background)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+        .accessibilityIdentifier("me.notice.\(notice.id)")
     }
 }
