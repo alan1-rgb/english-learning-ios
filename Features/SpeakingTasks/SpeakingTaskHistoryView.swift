@@ -14,61 +14,42 @@ struct SpeakingTaskHistoryView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                // 说明文案按入口区分：全局历史明确告知接口最多返回最近 100 条，单任务历史聚焦当前任务复盘。
                 Text(taskId == nil
                     ? "自评由你本人填写，用于回顾每次口语练习；列表展示最近 100 条完成记录。"
                     : "自评由你本人填写，用于回顾每次口语练习。")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
                     .foregroundStyle(Tokens.Colors.textTertiary)
 
-                if model.isLoadingHistory && records.isEmpty {
-                    VStack(spacing: Tokens.Spacing.sm) {
-                        ProgressView()
-                            .tint(Tokens.Colors.primary)
-                        Text("正在读取完成历史…")
-                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 230)
-                    .speakerCard()
-                } else if model.isLoadingHistory {
-                    ProgressView("正在更新完成历史…")
-                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                // 加载态复用全站统一 AppStateView：首次空白时展示标准 230pt 卡片，已有记录刷新时切换为紧凑形态避免挤占列表。
+                if model.isLoadingHistory {
+                    AppStateView.loading(
+                        message: records.isEmpty ? "正在读取完成历史…" : "正在更新完成历史…",
+                        compact: !records.isEmpty
+                    )
                 }
 
+                // 错误态复用全站统一 AppStateView.error：保留重试加载动作，并在重试请求进行时禁用按钮防止重复提交。
                 if let message = model.historyError {
-                    VStack(spacing: Tokens.Spacing.sm) {
-                        Text(message)
-                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(Tokens.Colors.error)
-                            .multilineTextAlignment(.center)
-                        Button("重试加载") { Task { await model.refreshHistory() } }
-                            .buttonStyle(.appSecondary)
-                            .disabled(model.isLoadingHistory)
+                    AppStateView.error(
+                        title: "完成历史加载失败",
+                        message: message,
+                        actionTitle: "重试加载",
+                        isRetrying: model.isLoadingHistory,
+                        compact: !records.isEmpty
+                    ) {
+                        Task { await model.refreshHistory() }
                     }
-                    .frame(maxWidth: .infinity)
-                    .speakerCard()
                 }
 
+                // 仅在加载完成、列表为空且未出错时显示空状态卡片，避免接口报错时与错误卡片重叠展示。
                 if model.hasLoadedHistory && records.isEmpty && model.historyError == nil {
-                    VStack(spacing: Tokens.Spacing.sm) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(Tokens.Colors.primary)
-                            .frame(width: 60, height: 60)
-                            .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: 20))
-                            .accessibilityHidden(true)
-                        Text("暂无完成记录")
-                            .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .bold)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
-                            .accessibilityIdentifier("speakingTasks.history.empty")
-                        Text("完成任意口语任务并保存自评后，记录会显示在这里。")
-                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 230)
-                    .speakerCard()
+                    AppStateView.empty(
+                        symbol: "clock.arrow.circlepath",
+                        title: "暂无完成记录",
+                        message: "完成任意口语任务并保存自评后，记录会显示在这里。"
+                    )
+                    .accessibilityIdentifier("speakingTasks.history.empty")
                 }
 
                 ForEach(records) { record in
@@ -94,6 +75,7 @@ struct SpeakingTaskHistoryView: View {
                             .textSelection(.enabled)
 
                         if let date = record.date {
+                            // 时间戳统一使用小号 caption 字体和三级文字色，与 P7 卡片层级及 P11 色彩体系保持一致。
                             Text(date, format: .dateTime.year().month().day().hour().minute().second())
                                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
                                 .foregroundStyle(Tokens.Colors.textTertiary)

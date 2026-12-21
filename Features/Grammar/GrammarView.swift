@@ -21,16 +21,18 @@ struct GrammarView: View {
                 if let message = model.errorMessage { errorNotice(message) }
                 if let message = model.summaryError { errorNotice(message) }
                 if model.isLoading {
-                    ProgressView("正在读取语法点与个人汇总…")
-                        .progressViewStyle(AppProgressViewStyle())
+                    AppStateView.loading(
+                        message: "正在读取语法点与个人汇总…",
+                        compact: !model.points.isEmpty
+                    )
                 }
                 if model.hasLoaded && model.points.isEmpty {
-                    Label("暂无语法点", systemImage: "text.book.closed")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, Tokens.Spacing.xl)
-                        .speakerCard()
-                        .accessibilityIdentifier("grammar.empty")
+                    AppStateView.empty(
+                        symbol: "text.book.closed",
+                        title: "暂无语法点",
+                        message: "当前还没有可练习的语法点，请稍后下拉刷新。"
+                    )
+                    .accessibilityIdentifier("grammar.empty")
                 }
 
                 // 每个语法分类由“卡外小标题 + 单张圆角灰卡容器”组成，容器内多行之间画 1pt 细分隔线。
@@ -84,22 +86,17 @@ struct GrammarView: View {
         .task { await model.refresh() }
     }
 
-    /// 加载或汇总报错卡片：文字用错误色提示，重试按钮复用 Speaker 次按钮。
+    /// 加载或汇总报错卡片：无列表数据时使用标准 230pt 错误卡，已有列表数据时使用紧凑态避免挤占列表。
     private func errorNotice(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            Text(message)
-                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.error)
-            Button {
-                Task { await model.refresh() }
-            } label: {
-                Text("重试加载").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.appSecondary)
-            .disabled(model.isLoading)
+        AppStateView.error(
+            title: "语法练习加载失败",
+            message: message,
+            actionTitle: "重试加载",
+            isRetrying: model.isLoading,
+            compact: !model.points.isEmpty
+        ) {
+            Task { await model.refresh() }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
         .accessibilityIdentifier("grammar.list.error")
     }
 }

@@ -73,11 +73,11 @@ struct ChatHistoryView: View {
                                     .padding(.bottom, 3)
 
                                 if model.turns.isEmpty {
-                                    Text("对话已创建，发送一句话开始交流。")
-                                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
-                                        .frame(maxWidth: .infinity, alignment: .center)
-                                        .padding(.vertical, Tokens.Spacing.xl)
+                                    AppStateView.empty(
+                                        symbol: "bubble.left.and.bubble.right",
+                                        title: "开始对话",
+                                        message: "对话已创建，发送一句话开始交流。"
+                                    )
                                 }
 
                                 LazyVStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
@@ -105,18 +105,20 @@ struct ChatHistoryView: View {
                             }
 
                             if let message = model.errorMessage {
-                                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                                    Text(message)
-                                    Button("重试加载历史") { Task { await model.load() } }
-                                        .disabled(model.isLoading)
+                                AppStateView.error(
+                                    title: "对话历史加载失败",
+                                    message: message,
+                                    actionTitle: "重试加载历史",
+                                    isRetrying: model.isLoading,
+                                    compact: model.conversation != nil
+                                ) {
+                                    Task { await model.load() }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                // 提示卡共用普通卡片容器；聊天消息气泡采用独立的非对称气泡形状。
-                                .speakerCard()
                             } else if model.conversation == nil || model.isLoading {
-                                ProgressView("正在读取对话历史…")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, Tokens.Spacing.xl)
+                                AppStateView.loading(
+                                    message: "正在读取对话历史…",
+                                    compact: model.conversation != nil
+                                )
                             }
                         }
                     } draft: {

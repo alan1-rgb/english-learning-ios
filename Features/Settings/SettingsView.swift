@@ -1,48 +1,81 @@
 import SwiftUI
 
-/// 设置通过首页进入；账号快照由页面模型管理，本机偏好继续观察登录会话中的原有对象。
+/// 偏好设置页（对齐原型 `settings` 布局与分组顺序，保留全部服务端账号设置与本机偏好业务逻辑）。
+/// 颜色全部使用 Speaker 语义令牌（Core/DesignSystem/Tokens.swift），不改动 SettingsService / SettingsModel 接口协议。
 @MainActor
 struct SettingsView: View {
     @EnvironmentObject private var session: AuthSession
     @StateObject private var model: SettingsModel
-    @State private var isChoosingTimezone = false
-
-    // 首页使用原型标题，其他入口继续沿用原来的“设置”。
+    @ObservedObject private var displayPreferences: AppDisplayPreferences
+    @ObservedObject private var chatPreferences: ChatReplyPreferences
     private let title: String
-    init(service: SettingsService, title: String = "设置") {
+
+    init(
+        service: SettingsService,
+        title: String = "偏好设置",
+        displayPreferences: AppDisplayPreferences = .shared,
+        chatPreferences: ChatReplyPreferences = .shared
+    ) {
         self.title = title
+        self.displayPreferences = displayPreferences
+        self.chatPreferences = chatPreferences
         _model = StateObject(wrappedValue: SettingsModel(service: service))
     }
 
     var body: some View {
-        List {
-            accountSettings
-            // 两个分区不共用保存按钮：修改本机偏好立即写入本机存储，不触发账号 PATCH。
-            ReadingPreferenceControls(preferences: session.readingPreferences)
-            Section {
-                // 与课文页共用控件及账号对象，切换后立即持久化，无需保存服务端时区。
-                LessonReadingPreferenceControls(preferences: session.readingPreferences)
-            } header: {
-                Text("阅读偏好（本机）")
-            } footer: {
-                Text("大字号随系统文字大小缩放。自动下一句从选中句连续播放，关闭后播放一句即停止；修改后需重新开始播放。盲听隐藏课文图文，保留播放操作。偏好按账号保存在此设备。")
+        // 通过子视图直接观察 session.readingPreferences，确保开关切换后设置页立即刷新，
+        // 不会因为 AuthSession 未转发子对象变更而停留在旧界面状态。
+        SettingsContentView(
+            title: title,
+            session: session,
+            model: model,
+            readingPreferences: session.readingPreferences,
+            displayPreferences: displayPreferences,
+            chatPreferences: chatPreferences
+        )
+    }
+}
+
+/// 偏好设置页内可弹出的底部面板类型；使用单一枚举驱动 `.sheet(item:)`，避免 iOS 16 同级多 `.sheet` 冲突。
+private enum SettingsSheet: Identifiable {
+    case timezone
+    case readingSpeed
+
+    var id: Self { self }
+}
+
+@MainActor
+private struct SettingsContentView: View {
+    let title: String
+    @ObservedObject var session: AuthSession
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var readingPreferences: TTSReadingPreferences
+    @ObservedObject var displayPreferences: AppDisplayPreferences
+    @ObservedObject var chatPreferences: ChatReplyPreferences
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var activeSheet: SettingsSheet?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                displaySection
+                lessonReadingSection
+                chatSection
+                speechSection
+                accountSection
+                logoutButton
+                    .padding(.top, Tokens.Spacing.lg)
             }
-            Section {
-                Button(role: .destructive) {
-                    // 此任务不依赖页面的 .task 生命周期；登出移除视图时仍能完成本地清理。
-                    Task { await session.logout() }
-                } label: {
-                    HStack(spacing: Tokens.Spacing.sm) {
-                        if session.isSigningOut { ProgressView() }
-                        Text(session.isSigningOut ? "正在退出…" : "退出登录")
-                    }
-                }
-                .disabled(session.isSigningOut)
-                .accessibilityIdentifier("settings.logout")
-            }
+            // 对齐原型 `.scroll { padding: 8px 16px 14px }`，使用 Speaker 间距阶梯。
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.top, Tokens.Spacing.xs)
+            .padding(.bottom, Tokens.Spacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .scrollContentBackground(.hidden)
         .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.refresh() }
@@ -51,85 +84,499 @@ struct SettingsView: View {
             guard session.phase == .signedIn else { return }
             await model.refresh()
         }
-        .sheet(isPresented: $isChoosingTimezone) {
-            // 用独立弹层搜索较长的 IANA 列表，关闭弹层不会触发设置页重新加载并清掉草稿。
-            SettingsTimezonePicker(identifiers: model.timezoneChoices, selection: $model.selectedTimezone)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .timezone:
+                // 用独立弹层搜索较长的 IANA 列表，关闭弹层不会触发设置页重新加载并清掉草稿。
+                SettingsTimezonePicker(identifiers: model.timezoneChoices, selection: $model.selectedTimezone)
+            case .readingSpeed:
+                SettingsReadingSpeedSheet(selection: $readingPreferences.readingSpeed)
+            }
         }
     }
 
-    private var accountSettings: some View {
-        Section {
-            if let user = model.user {
-                accountValue("账号", value: user.username, identifier: "settings.username")
-                accountValue("当前有效时区", value: user.timezone, identifier: "settings.timezone")
-                accountValue("每日新词上限", value: String(user.dailyNewLimit), identifier: "settings.dailyNewLimit")
-                accountValue("设置版本", value: String(user.settingsVersion), identifier: "settings.version")
-                if let notice = user.pendingNotice {
-                    // pending 信息始终来自同一份服务端快照，设备时钟到点也不会自行隐藏它。
-                    Text(notice)
-                        .font(.footnote)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("settings.pendingTimezone")
+    // MARK: - 分组 1：显示
+
+    private var displaySection: some View {
+        SettingsSection(title: "显示") {
+            SettingsGroupCard {
+                SettingsToggleRow(
+                    title: "深色模式",
+                    isOn: Binding(
+                        get: { displayPreferences.isDark(resolvedSystemScheme: colorScheme) },
+                        set: { displayPreferences.setDarkMode($0) }
+                    ),
+                    identifier: "settings.darkMode"
+                )
+                SettingsDivider()
+                SettingsToggleRow(
+                    title: "大字号",
+                    isOn: $readingPreferences.largeText,
+                    identifier: "reading.largeText"
+                )
+            }
+        }
+    }
+
+    // MARK: - 分组 2：课文阅读
+
+    private var lessonReadingSection: some View {
+        SettingsSection(
+            title: "课文阅读",
+            footer: "大字号随系统文字大小缩放并作用于全站界面。自动下一句从选中句连续播放，关闭后播放一句即停止；盲听隐藏课文图文，保留播放操作。以上阅读偏好按登录账号保存在此设备。"
+        ) {
+            SettingsGroupCard {
+                SettingsToggleRow(
+                    title: "舒适排版",
+                    subtitle: "加大英文和段间距",
+                    isOn: $readingPreferences.comfortableReading,
+                    identifier: "reading.comfortable"
+                )
+                SettingsDivider()
+                SettingsToggleRow(
+                    title: "显示中文翻译",
+                    isOn: $readingPreferences.showTranslation,
+                    identifier: "reading.showTranslation"
+                )
+                SettingsDivider()
+                SettingsToggleRow(
+                    title: "单句循环",
+                    isOn: $readingPreferences.repeatSentence,
+                    identifier: "reading.repeatSentence"
+                )
+                SettingsDivider()
+                SettingsNavigationRow(
+                    title: "朗读倍速",
+                    detail: "\(readingPreferences.readingSpeed.formatted())×",
+                    identifier: "settings.readingSpeed"
+                ) {
+                    activeSheet = .readingSpeed
                 }
-                if model.needsRefresh {
-                    Text("上方为上次读取的设置，请刷新确认后再保存。")
-                        .font(.footnote)
-                        .foregroundStyle(Tokens.Colors.textSecondary)
-                }
-                Button {
-                    isChoosingTimezone = true
-                } label: {
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                        Text("选择账号时区")
-                        Text(model.selectedTimezone)
-                            .foregroundStyle(Tokens.Colors.textSecondary)
+                SettingsDivider()
+                SettingsToggleRow(
+                    title: "自动下一句",
+                    isOn: $readingPreferences.autoNext,
+                    identifier: "reading.autoNext"
+                )
+                SettingsDivider()
+                SettingsToggleRow(
+                    title: "盲听模式",
+                    isOn: $readingPreferences.blindMode,
+                    identifier: "reading.blindMode"
+                )
+            }
+        }
+    }
+
+    // MARK: - 分组 3：聊天
+
+    private var chatSection: some View {
+        SettingsSection(title: "聊天") {
+            SettingsGroupCard {
+                SettingsToggleRow(
+                    title: "自动朗读回复",
+                    isOn: $chatPreferences.autoReadReplies,
+                    identifier: "settings.chatAutoRead"
+                )
+                SettingsDivider()
+                SettingsToggleRow(
+                    title: "显示回复翻译",
+                    subtitle: "当前服务暂未返回独立译文（未验收）",
+                    isOn: $chatPreferences.showReplyTranslation,
+                    identifier: "settings.chatShowTranslation"
+                )
+            }
+        }
+    }
+
+    // MARK: - 分组 4：语音与发音（本机）
+
+    private var speechSection: some View {
+        SettingsSection(
+            title: "语音与发音（本机）",
+            footer: "开启前瞻后，第一组会等下一组开始准备再播放；正文结束时直接放行。课文逐句朗读，聊天回复按两句分组。以上偏好仅保存在此设备，按登录账号分别记忆，不会同步到服务端。"
+        ) {
+            SettingsGroupCard {
+                SettingsToggleRow(
+                    title: "朗读前瞻一组",
+                    isOn: $readingPreferences.lookAhead,
+                    identifier: "settings.ttsLookAhead"
+                )
+                SettingsDivider()
+                // 词典与这里共享账号偏好，不另建一个仅在当前查词页生效的口音开关。
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    Text("单词发音")
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                    Picker("单词发音", selection: $readingPreferences.pronunciationAccent) {
+                        ForEach(DictionaryAccent.allCases) { accent in
+                            Text(accent.title).tag(accent)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings.pronunciationAccent")
                 }
-                .disabled(model.isBusy || model.needsRefresh)
-                .accessibilityIdentifier("settings.chooseTimezone")
-                Button {
-                    Task { await model.save() }
-                } label: {
-                    // 选择当前时区可以撤销尚未生效的变更，用按钮文案提前解释这次操作的含义。
-                    Text(model.isSaving ? "正在保存…" : (
-                        user.pendingTimezone != nil && model.selectedTimezone == user.timezone
-                            ? "取消待生效变更" : "保存时区"
-                    ))
-                }
-                .disabled(!model.canSave || session.isSigningOut)
-                .accessibilityIdentifier("settings.saveTimezone")
+                .padding(.vertical, Tokens.Spacing.sm)
+                .frame(minHeight: 60, alignment: .leading)
             }
-            if model.isBusy {
-                ProgressView(model.isSaving ? "正在保存并核对账号设置…" : "正在读取账号设置…")
-            }
-            if model.conflictDetected {
-                Text("账号设置已被其他设备修改。请核对最新设置，重新选择时区后再保存。")
-                    .accessibilityIdentifier("settings.conflict")
-            }
-            if let message = model.errorMessage {
-                Text(message).accessibilityIdentifier("settings.error")
-            }
-            if let message = model.statusMessage {
-                Text(message).accessibilityIdentifier("settings.status")
-            }
-            Button("刷新账号设置") { Task { await model.refresh() } }
-                .disabled(model.isBusy || session.isSigningOut)
-                .accessibilityIdentifier("settings.refresh")
-        } header: {
-            Text("账号设置（服务端）")
-        } footer: {
-            Text("每日学习日期按当前有效时区计算。时区修改可能延后生效，具体时间以服务端返回为准；时间中的 Z 表示 UTC。每日新词上限由服务端管理。")
         }
     }
 
-    /// 采用上下排列，让长 IANA 名称及大字体不会与标题挤在同一行。
-    private func accountValue(_ title: String, value: String, identifier: String) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Text(title).foregroundStyle(Tokens.Colors.textSecondary)
-            Text(value).textSelection(.enabled)
+    // MARK: - 分组 5：账号设置（服务端）
+
+    private var accountSection: some View {
+        SettingsSection(
+            title: "账号设置（服务端）",
+            footer: "每日学习日期按当前有效时区计算。时区修改可能延后生效，具体时间以服务端返回为准；时间中的 Z 表示 UTC。每日新词上限由服务端管理。"
+        ) {
+            if let user = model.user {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                    SettingsGroupCard {
+                        accountValueRow("账号", value: user.username, identifier: "settings.username")
+                        SettingsDivider()
+                        accountValueRow("当前有效时区", value: user.timezone, identifier: "settings.timezone")
+                        SettingsDivider()
+                        accountValueRow("每日新词上限", value: String(user.dailyNewLimit), identifier: "settings.dailyNewLimit")
+                        SettingsDivider()
+                        accountValueRow("设置版本", value: String(user.settingsVersion), identifier: "settings.version")
+                        SettingsDivider()
+                        SettingsNavigationRow(
+                            title: "选择账号时区",
+                            subtitle: model.selectedTimezone,
+                            isDisabled: model.isBusy || model.needsRefresh,
+                            identifier: "settings.chooseTimezone"
+                        ) {
+                            activeSheet = .timezone
+                        }
+                    }
+
+                    if let notice = user.pendingNotice {
+                        // pending 信息始终来自同一份服务端快照，设备时钟到点也不会自行隐藏它。
+                        Text(notice)
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .speakerCard()
+                            .accessibilityIdentifier("settings.pendingTimezone")
+                    }
+
+                    if model.needsRefresh {
+                        Text("上方为上次读取的设置，请刷新确认后再保存。")
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                    }
+
+                    if model.isBusy {
+                        ProgressView(model.isSaving ? "正在保存并核对账号设置…" : "正在读取账号设置…")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .speakerCard()
+                    }
+
+                    if model.conflictDetected {
+                        Text("账号设置已被其他设备修改。请核对最新设置，重新选择时区后再保存。")
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.error)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .speakerCard()
+                            .accessibilityIdentifier("settings.conflict")
+                    }
+
+                    if let message = model.errorMessage {
+                        Text(message)
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.error)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .speakerCard()
+                            .accessibilityIdentifier("settings.error")
+                    }
+
+                    if let message = model.statusMessage {
+                        Text(message)
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.success)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .speakerCard()
+                            .accessibilityIdentifier("settings.status")
+                    }
+
+                    Button {
+                        Task { await model.save() }
+                    } label: {
+                        // 选择当前时区可以撤销尚未生效的变更，用按钮文案提前解释这次操作的含义。
+                        Text(model.isSaving ? "正在保存…" : (
+                            user.pendingTimezone != nil && model.selectedTimezone == user.timezone
+                                ? "取消待生效变更" : "保存时区"
+                        ))
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.appPrimary)
+                    .disabled(!model.canSave || session.isSigningOut)
+                    .accessibilityIdentifier("settings.saveTimezone")
+
+                    Button {
+                        Task { await model.refresh() }
+                    } label: {
+                        Text("刷新账号设置").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.appSecondary)
+                    .disabled(model.isBusy || session.isSigningOut)
+                    .accessibilityIdentifier("settings.refresh")
+                }
+            } else if model.isBusy {
+                AppStateView.loading(message: "正在读取账号设置…", compact: true)
+            } else if let message = model.errorMessage {
+                AppStateView.error(
+                    title: "账号设置加载失败",
+                    message: message,
+                    actionTitle: "刷新账号设置",
+                    isRetrying: model.isBusy || session.isSigningOut,
+                    actionIdentifier: "settings.refresh",
+                    compact: true
+                ) {
+                    Task { await model.refresh() }
+                }
+                .accessibilityIdentifier("settings.error")
+            } else {
+                AppStateView.empty(
+                    symbol: "person.crop.circle",
+                    title: "尚未读取账号设置",
+                    message: "登录后可在此查看并同步你的服务端学习时区与每日新词上限。",
+                    actionTitle: "刷新账号设置",
+                    actionDisabled: model.isBusy || session.isSigningOut,
+                    actionIdentifier: "settings.refresh",
+                    compact: true
+                ) {
+                    Task { await model.refresh() }
+                }
+            }
         }
+    }
+
+    // MARK: - 页底危险操作：退出登录
+
+    private var logoutButton: some View {
+        Button(role: .destructive) {
+            // 此任务不依赖页面的 .task 生命周期；登出移除视图时仍能完成本地清理。
+            Task { await session.logout() }
+        } label: {
+            HStack(spacing: Tokens.Spacing.sm) {
+                if session.isSigningOut {
+                    ProgressView()
+                        .progressViewStyle(AppProgressViewStyle(tint: Tokens.Colors.error))
+                }
+                Text(session.isSigningOut ? "正在退出…" : "退出登录")
+                    .designFont(Tokens.Typography.labelLarge.size, relativeTo: .body, weight: .semibold)
+            }
+            .foregroundStyle(session.isSigningOut ? Tokens.Colors.textTertiary : Tokens.Colors.error)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .padding(.horizontal, Tokens.Spacing.lg)
+            .padding(.vertical, Tokens.Spacing.sm)
+            .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+            .overlay {
+                RoundedRectangle(cornerRadius: Tokens.Radius.button)
+                    .strokeBorder(
+                        session.isSigningOut ? Tokens.Colors.border : Tokens.Colors.error,
+                        lineWidth: 1
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.button))
+        }
+        .buttonStyle(.plain)
+        .disabled(session.isSigningOut)
+        .accessibilityIdentifier("settings.logout")
+    }
+
+    /// 账号设置只读字段行：采用上下排列，确保长 IANA 时区名称与大字号完整换行不截断。
+    private func accountValueRow(_ title: String, value: String, identifier: String) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+            Text(title)
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+            Text(value)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, Tokens.Spacing.sm)
+        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
+    }
+}
+
+// MARK: - 偏好设置页私有原型布局组件
+
+/// 分节容器（对应原型 `.section`）：上方 45pt 最小高度的加粗小标题 + 主体内容 + 可选脚注文案。
+private struct SettingsSection<Content: View>: View {
+    let title: String
+    var footer: String? = nil
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
+                .padding(.top, 9)
+                .padding(.horizontal, 2)
+                .accessibilityAddTraits(.isHeader)
+
+            content()
+
+            if let footer {
+                Text(footer)
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Tokens.Spacing.xs)
+                    .padding(.horizontal, 4)
+            }
+        }
+    }
+}
+
+/// 分组卡片容器（对应原型 `.card.group`）：Speaker 灰卡背景 + 16pt 圆角 + 左右 14pt 内边距。
+private struct SettingsGroupCard<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+    }
+}
+
+/// 分组卡片行间 1pt 细分隔线，统一取 Speaker border 令牌。
+private struct SettingsDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Tokens.Colors.border)
+            .frame(height: 1)
+    }
+}
+
+/// 设置页开关行（对应原型 `.item` 60pt 最小高度）：左侧主标题与可选副标题，右侧复用 Speaker AppToggleStyle。
+private struct SettingsToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    @Binding var isOn: Bool
+    let identifier: String
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .foregroundStyle(Tokens.Colors.textPrimary)
+                if let subtitle {
+                    Text(subtitle)
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                }
+            }
+        }
+        .toggleStyle(AppToggleStyle())
+        .padding(.vertical, Tokens.Spacing.xs)
+        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+/// 设置页跳转/弹层选择行（对应原型 `.item`）：左侧标题与可选副标题，右侧当前值 + 推进箭头。
+private struct SettingsNavigationRow: View {
+    let title: String
+    var subtitle: String? = nil
+    var detail: String? = nil
+    var isDisabled: Bool = false
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Tokens.Spacing.sm) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundStyle(isDisabled ? Tokens.Colors.textTertiary : Tokens.Colors.textPrimary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                    }
+                }
+                Spacer(minLength: Tokens.Spacing.xs)
+                if let detail {
+                    Text(detail)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, Tokens.Spacing.xs)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+/// 朗读倍速底部选择面板（对应原型 5 档倍速 sheet：0.75× / 1× / 1.25× / 1.5× / 2×）。
+private struct SettingsReadingSpeedSheet: View {
+    @Binding var selection: Float
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                SettingsGroupCard {
+                    ForEach(Array(TTSReadingPreferences.supportedReadingSpeeds.enumerated()), id: \.element) { index, rate in
+                        Button {
+                            selection = rate
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text("\(rate.formatted())×")
+                                    .foregroundStyle(Tokens.Colors.textPrimary)
+                                Spacer()
+                                if selection == rate {
+                                    Image(systemName: "checkmark")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(Tokens.Colors.primary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .padding(.vertical, Tokens.Spacing.xs)
+                            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selection == rate ? .isSelected : [])
+                        .accessibilityIdentifier("settings.readingSpeed.\(rate.formatted())")
+
+                        if index < TTSReadingPreferences.supportedReadingSpeeds.count - 1 {
+                            SettingsDivider()
+                        }
+                    }
+                }
+                .padding(Tokens.Spacing.md)
+            }
+            .background(Tokens.Colors.background)
+            .navigationTitle("朗读倍速")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .tint(Tokens.Colors.primary)
+        .presentationDetents([.medium])
     }
 }
 
@@ -177,41 +624,26 @@ private struct SettingsTimezonePicker: View {
     }
 }
 
-/// 开关只影响下一轮朗读；当前正在播放的队列保留开始时的选择。
-@MainActor
-private struct ReadingPreferenceControls: View {
-    @ObservedObject var preferences: TTSReadingPreferences
-
-    var body: some View {
-        Section {
-            Toggle("朗读前瞻一组", isOn: $preferences.lookAhead)
-                // 只替换开关外观；绑定仍写入原来的账号本机偏好，不触发账号 PATCH。
-                .toggleStyle(AppToggleStyle())
-                .accessibilityIdentifier("settings.ttsLookAhead")
-            // 词典与这里共享账号偏好，不另建一个仅在当前查词页生效的口音开关。
-            Picker("单词发音", selection: $preferences.pronunciationAccent) {
-                ForEach(DictionaryAccent.allCases) { accent in
-                    Text(accent.title).tag(accent)
-                }
-            }
-            .accessibilityIdentifier("settings.pronunciationAccent")
-        } header: {
-            Text("本机偏好")
-        } footer: {
-            // 课文一组一句，聊天通常一组两句；用“组”解释同一个开关，避免让聊天用户误以为逐句请求。
-            Text("开启前瞻后，第一组会等下一组开始准备再播放；正文结束时直接放行。课文逐句朗读，聊天回复按两句分组。以上偏好仅保存在此设备，按登录账号分别记忆，不会同步到服务端。")
-        }
-    }
-}
-
 struct SettingsView_Previews: PreviewProvider {
     @MainActor static var previews: some View {
         // 预览使用内存存储，不触碰开发者设备中的 Keychain，也不会自动请求接口。
         let store = InMemoryTokenStore()
         let client = APIClient(tokenStore: store)
         let session = AuthSession(tokenStore: store, service: AuthService(client: client))
-        NavigationStack {
-            SettingsView(service: SettingsService(client: client)).environmentObject(session)
+        Group {
+            NavigationStack {
+                SettingsView(service: SettingsService(client: client))
+                    .environmentObject(session)
+            }
+            .preferredColorScheme(.light)
+            .previewDisplayName("偏好设置 · 浅色")
+
+            NavigationStack {
+                SettingsView(service: SettingsService(client: client))
+                    .environmentObject(session)
+            }
+            .preferredColorScheme(.dark)
+            .previewDisplayName("偏好设置 · 深色")
         }
     }
 }

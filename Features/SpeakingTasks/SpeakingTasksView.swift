@@ -183,29 +183,40 @@ struct SpeakingTasksView: View {
                 Text("先听参考表达，再进入对应场景练习。")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
                     .foregroundStyle(Tokens.Colors.textTertiary)
-
                 if let ttsNotice = audio.notice {
                     ttsNoticeCard(ttsNotice)
                 }
 
+                // 任务目录与完成历史分别上报错误，统一使用全站 AppStateView.error 展示并支持一键重试。
                 if let message = model.tasksError {
-                    errorStateCard(title: "无法加载口语任务", message: message)
+                    errorNotice(title: "无法加载口语任务", message: message)
                 }
                 if let message = model.historyError {
-                    errorStateCard(title: "完成历史同步失败", message: message)
+                    errorNotice(title: "完成历史同步失败", message: message)
                 }
 
-                if (model.isLoading || model.isLoadingHistory) && model.tasks.isEmpty {
-                    loadingStateCard
-                } else if model.isLoading || model.isLoadingHistory {
-                    ProgressView("正在更新口语任务与完成记录…")
-                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
-                        .padding(.vertical, Tokens.Spacing.xxs)
+                // 加载态复用全站统一 AppStateView.loading：无缓存任务时展示标准占位卡，已有任务刷新时用紧凑态避免整页跳动。
+                if model.isLoading || model.isLoadingHistory {
+                    AppStateView.loading(
+                        message: model.tasks.isEmpty
+                            ? "正在读取口语任务与完成记录…"
+                            : "正在更新口语任务与完成记录…",
+                        compact: !model.tasks.isEmpty
+                    )
                 }
 
+                // 空状态仅在加载成功且无任务时展示，复用 AppStateView.empty 并保留「重试加载」按钮与无障碍标识符。
                 if model.hasLoadedTasks && model.tasks.isEmpty && model.tasksError == nil {
-                    emptyStateCard
+                    AppStateView.empty(
+                        symbol: "mic",
+                        title: "暂无口语任务",
+                        message: "当前还没有可用的口语练习场景，可下拉刷新或稍后重试。",
+                        actionTitle: "重试加载",
+                        actionDisabled: model.isLoading || model.isLoadingHistory
+                    ) {
+                        Task { await model.refresh() }
+                    }
+                    .accessibilityIdentifier("speakingTasks.empty")
                 }
 
                 // 按服务端返回顺序分组展示，每组由原型 `.section` 标题和若干 `.card.col` 卡片组成。
@@ -261,9 +272,23 @@ struct SpeakingTasksView: View {
         .refreshable { await model.refresh() }
         // 进页仅刷新任务目录与完成历史，绝不提前发 TTS 或聊天请求。
         .task { await model.refresh() }
+        // 离页或应用切到后台时立即停止列表页参考回答朗读，避免音频继续在后台播放。
         .onDisappear { audio.stop() }
         .onChange(of: scenePhase) { phase in
             if phase != .active { audio.stop() }
+        }
+    }
+
+    /// 统一错误态卡片：复用全站 AppStateView.error，并区分任务目录与完成历史各自的错误标题。
+    private func errorNotice(title: String, message: String) -> some View {
+        AppStateView.error(
+            title: title,
+            message: message,
+            actionTitle: "重试加载",
+            isRetrying: model.isLoading || model.isLoadingHistory,
+            compact: !model.tasks.isEmpty
+        ) {
+            Task { await model.refresh() }
         }
     }
 
@@ -359,68 +384,6 @@ struct SpeakingTasksView: View {
             .disabled(audio.isChecking)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
-    }
-
-    /// 居中加载态卡片：对齐原型 `.empty`（minHeight 230）的视觉节奏。
-    private var loadingStateCard: some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            ProgressView()
-                .tint(Tokens.Colors.primary)
-            Text("正在读取口语任务与完成记录…")
-                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.textTertiary)
-        }
-        .frame(maxWidth: .infinity, minHeight: 230)
-        .speakerCard()
-    }
-
-    /// 居中空态卡片：对齐原型 `.empty` 的 60×60 图标块 + 粗体标题 + 次级说明 + 次级重试按钮。
-    private var emptyStateCard: some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            Image(systemName: "mic")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(Tokens.Colors.primary)
-                .frame(width: 60, height: 60)
-                .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: 20))
-                .accessibilityHidden(true)
-            Text("暂无口语任务")
-                .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
-                .accessibilityIdentifier("speakingTasks.empty")
-            Text("下拉刷新或稍后重试加载。")
-                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.textTertiary)
-                .multilineTextAlignment(.center)
-            Button("重试加载") { Task { await model.refresh() } }
-                .buttonStyle(.appSecondary)
-                .disabled(model.isLoading || model.isLoadingHistory)
-        }
-        .frame(maxWidth: .infinity, minHeight: 230)
-        .speakerCard()
-    }
-
-    /// 错误态卡片：使用 Speaker 错误色明确提示问题，并提供统一的次级重试按钮。
-    private func errorStateCard(title: String, message: String) -> some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(Tokens.Colors.error)
-                .frame(width: 60, height: 60)
-                .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: 20))
-                .accessibilityHidden(true)
-            Text(title)
-                .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
-            Text(message)
-                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.error)
-                .multilineTextAlignment(.center)
-            Button("重试加载") { Task { await model.refresh() } }
-                .buttonStyle(.appSecondary)
-                .disabled(model.isLoading || model.isLoadingHistory)
-        }
-        .frame(maxWidth: .infinity)
         .speakerCard()
     }
 }

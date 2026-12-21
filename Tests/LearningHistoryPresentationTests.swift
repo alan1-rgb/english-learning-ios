@@ -100,6 +100,38 @@ final class LearningHistoryPresentationTests: XCTestCase {
         XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
     }
 
+    func testFilterControlsSectionVisibilityAndLessonEmptyState() {
+        // 验证四段筛选顺序严格对齐原型：全部 / 课文 / 单词 / 对话。
+        XCTAssertEqual(LearningHistoryFilter.allCases.map(\.title), ["全部", "课文", "单词", "对话"])
+
+        let emptyPage = LearningHistoryPresentation(entries: [])
+        XCTAssertTrue(emptyPage.showsLessons(for: .all))
+        XCTAssertTrue(emptyPage.showsWords(for: .all))
+        XCTAssertTrue(emptyPage.showsChat(for: .all))
+        XCTAssertTrue(emptyPage.showsLessonEmptyState(for: .all))
+
+        XCTAssertTrue(emptyPage.showsLessons(for: .lessons))
+        XCTAssertFalse(emptyPage.showsWords(for: .lessons))
+        XCTAssertFalse(emptyPage.showsChat(for: .lessons))
+        XCTAssertTrue(emptyPage.showsLessonEmptyState(for: .lessons))
+
+        XCTAssertFalse(emptyPage.showsLessons(for: .words))
+        XCTAssertTrue(emptyPage.showsWords(for: .words))
+        XCTAssertFalse(emptyPage.showsChat(for: .words))
+        XCTAssertFalse(emptyPage.showsLessonEmptyState(for: .words))
+
+        XCTAssertFalse(emptyPage.showsLessons(for: .chat))
+        XCTAssertFalse(emptyPage.showsWords(for: .chat))
+        XCTAssertTrue(emptyPage.showsChat(for: .chat))
+        XCTAssertFalse(emptyPage.showsLessonEmptyState(for: .chat))
+
+        // 只要存在至少一条本机课文记录，所有筛选态下都不应再展示空课文引导。
+        let nonEmptyPage = LearningHistoryPresentation(entries: [LessonHistoryEntry(lesson: lesson("10"))])
+        for filter in LearningHistoryFilter.allCases {
+            XCTAssertFalse(nonEmptyPage.showsLessonEmptyState(for: filter))
+        }
+    }
+
     /// 每个测试创建独立 UserDefaults 空间，测试结束时清理，避免污染用户真实历史。
     private func makeStore() throws -> LessonHistoryStore {
         let suite = "LearningHistoryPresentationTests.\(UUID())"
