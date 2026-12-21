@@ -107,8 +107,17 @@ struct RootTabView: View {
             StudyView(model: study, hubs: hubDependencies)
                 .id(studyNavigationID)
         case .lessons:
-            LessonsView(service: lessonsService, history: history)
-                .id(coursesNavigationID)
+            // 注入与首页/“我的”同一登录代次的导航依赖，打通“我的课程”右上角“学习历史”入口及其子路由。
+            LessonsView(
+                service: lessonsService,
+                history: history,
+                navigationClient: navigationClient,
+                showAllCourses: showAllCourses,
+                showChatHistory: { selectTab(.chat) },
+                showStudy: { selectTab(.study) },
+                today: today
+            )
+            .id(coursesNavigationID)
         case .chat: ChatView(service: chat.service, shared: chat).id(chatNavigationID)
         case .me:
             // 同时保留 P10 的学习 Tab 跳转与今日摘要依赖，以及 P1 的 meNavigationID 根页重置能力。
