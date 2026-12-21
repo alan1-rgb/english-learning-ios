@@ -34,10 +34,13 @@ struct ChatView: View {
         ZStack {
             if fromPractice {
                 if let id = practiceID {
+                    // 会话详情页 ChatHistoryView 自带顶部页头并声明 .toolbar(.hidden, for: .navigationBar)，
+                    // 外层不再重复叠加 .visible，避免同一页面出现导航栏显隐冲突。
                     conversation(id)
                 } else {
-                    // 练习中心无当前会话或切回列表时保留外层系统返回栏，不额外隐藏导航栏。
+                    // 练习中心无当前会话或切回列表时，显式声明系统返回栏可见，保证导航栏状态一致。
                     conversationListScreen
+                        .toolbar(.visible, for: .navigationBar)
                 }
             } else {
                 NavigationStack(path: $path) {

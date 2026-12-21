@@ -178,7 +178,14 @@ struct LearningScroll<Content: View>: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 14)
             }
-            .onAppear { proxy.scrollTo("learning.top", anchor: .top) }
+            .onAppear {
+                // 延后到下一个主线程 RunLoop tick 再滚动回顶部，避免在 UINavigationController
+                // pop/push 导航栏过渡同一帧内同步驱动 ScrollView 布局而触发布局重入冲突。
+                Task { @MainActor in
+                    await Task.yield()
+                    proxy.scrollTo("learning.top", anchor: .top)
+                }
+            }
         }
     }
 }

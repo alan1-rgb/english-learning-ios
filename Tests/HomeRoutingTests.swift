@@ -161,4 +161,154 @@ final class HomeRoutingTests: XCTestCase {
         model.didOpenConversation(activeID)
         XCTAssertEqual(model.currentConversationID, activeID)
     }
+
+    func testHomeNavigationStatePushDeduplicatesAndUpdatesHighlight() {
+        var recordedBreadcrumbs: [String] = []
+        let state = HomeNavigationState { recordedBreadcrumbs.append($0) }
+
+        let entries: [(HomePage, AppTab, String)] = [
+            (.reader(id: "lesson-1", course: "course-1", title: "课文一", blind: false), .lessons, "push:reader"),
+            (.reader(id: "lesson-1", course: "course-1", title: "课文一", blind: true), .lessons, "push:listening"),
+            (.speaking, .chat, "push:speaking"),
+            (.grammar, .home, "push:grammar")
+        ]
+
+        for (page, expectedTab, expectedBreadcrumb) in entries {
+            let initialStackID = state.stackID
+            // 每次从干净根栈推入单个快捷练习入口。
+            let pushed = state.push(page)
+            XCTAssertTrue(pushed, "首次推入 \(page) 应成功")
+            XCTAssertEqual(state.path.count, 1)
+            XCTAssertEqual(state.pushedPages, [page])
+            XCTAssertEqual(state.highlightedTab, expectedTab)
+            XCTAssertEqual(state.stackID, initialStackID, "普通 push 不应重建 NavigationStack")
+            XCTAssertEqual(recordedBreadcrumbs.last, expectedBreadcrumb)
+
+            // 快速双击同一入口必须被去重拦截，避免重复推入两层相同页面。
+            let duplicated = state.push(page)
+            XCTAssertFalse(duplicated, "连续重复推入相同页面 \(page) 必须被拦截")
+            XCTAssertEqual(state.path.count, 1)
+            XCTAssertEqual(state.pushedPages, [page])
+
+            // 重置回首页根页应清空路径、复位高亮并更换 stackID 以彻底重建底层 UINavigationController。
+            state.resetToRoot()
+            XCTAssertTrue(state.path.isEmpty)
+            XCTAssertTrue(state.pushedPages.isEmpty)
+            XCTAssertEqual(state.highlightedTab, .home)
+            XCTAssertNotEqual(state.stackID, initialStackID, "非空栈重置必须生成新的 stackID")
+            XCTAssertEqual(recordedBreadcrumbs.last, "reset:home")
+        }
+
+        // 面包屑只记录静态路由名，绝不含课文 ID、课程 ID 或标题等业务内容。
+        XCTAssertFalse(recordedBreadcrumbs.joined(separator: "\n").contains("lesson-1"))
+        XCTAssertFalse(recordedBreadcrumbs.joined(separator: "\n").contains("course-1"))
+        XCTAssertFalse(recordedBreadcrumbs.joined(separator: "\n").contains("课文一"))
+    }
+
+    func testHomeNavigationStateResetToRootIsIdempotentWhenAlreadyAtRoot() {
+        var recordedBreadcrumbs: [String] = []
+        let state = HomeNavigationState { recordedBreadcrumbs.append($0) }
+        let initialStackID = state.stackID
+
+        // 已在首页根页且高亮为 .home 时，重复点击底部“首页”Tab 不得更换 stackID 或触发多余重建。
+        state.resetToRoot()
+        XCTAssertEqual(state.stackID, initialStackID)
+        XCTAssertTrue(state.path.isEmpty)
+        XCTAssertTrue(state.pushedPages.isEmpty)
+        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertTrue(recordedBreadcrumbs.isEmpty, "幂等空重置不应产生多余面包屑或重建")
+    }
+
+    func testHomeNavigationStateSyncPathCountTrimsMirrorStackAndRestoresHighlight() {
+        let state = HomeNavigationState { _ in }
+        let initialStackID = state.stackID
+
+        // 模拟两级跳转：首页 -> 练习中心(.home) -> 口语(.chat)
+        XCTAssertTrue(state.push(.practice))
+        XCTAssertTrue(state.push(.speaking))
+        XCTAssertEqual(state.path.count, 2)
+        XCTAssertEqual(state.pushedPages, [.practice, .speaking])
+        XCTAssertEqual(state.highlightedTab, .chat)
+
+        // 模拟系统右滑返回一层（从口语回到练习中心）：镜像栈应裁成 1 层，底栏高亮恢复 .home。
+        state.path.removeLast()
+        state.syncPathCount(state.path.count)
+        XCTAssertEqual(state.pushedPages, [.practice])
+        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertEqual(state.stackID, initialStackID, "系统返回手势不应重建 stackID")
+
+        // 继续推入语法再全部退回首页根页。
+        XCTAssertTrue(state.push(.grammar))
+        XCTAssertEqual(state.pushedPages, [.practice, .grammar])
+        state.path.removeLast(state.path.count)
+        state.syncPathCount(0)
+        XCTAssertTrue(state.pushedPages.isEmpty)
+        XCTAssertEqual(state.highlightedTab, .home)
+    }
+
+    func testHomeNavigationStateBlocksReentryPushUntilRebuiltStackMounts() {
+        let state = HomeNavigationState { _ in }
+        state.markStackMounted(state.stackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+
+        // 推入页面后触发 resetToRoot：stackID 更新，但在新栈触发 onAppear 前必须拦截重入 push。
+        XCTAssertTrue(state.push(.speaking))
+        state.resetToRoot()
+        XCTAssertFalse(state.isReadyForNavigation, "新 NavigationStack 尚未完成挂载前必须阻止重入 push")
+        XCTAssertFalse(state.push(.grammar))
+        XCTAssertTrue(state.path.isEmpty)
+
+        // 新栈完成挂载后恢复可推入状态。
+        state.markStackMounted(state.stackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+        XCTAssertTrue(state.push(.grammar))
+        XCTAssertEqual(state.pushedPages, [.grammar])
+    }
+
+    func testStaleStackOnAppearCallbacksCannotOverwriteHomeHighlightOrMountNewStack() {
+        let state = HomeNavigationState { _ in }
+        let oldStackID = state.stackID
+        state.handleRootAppear(for: oldStackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+
+        // 先推入口语页（底栏高亮切到 .chat），再立即点击首页 Tab 重置回根页（生成全新 stackID）。
+        XCTAssertTrue(state.push(.speaking))
+        XCTAssertEqual(state.highlightedTab, .chat)
+        state.resetToRoot()
+        let newStackID = state.stackID
+        XCTAssertNotEqual(newStackID, oldStackID)
+        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertFalse(state.isReadyForNavigation, "新栈尚未完成挂载前必须保持拦截状态")
+
+        // 模拟已被替换卸载的旧栈延迟触发各种 onAppear 回调：
+        // 1. 旧栈口语/阅读子页的 onAppear 不得把首页 .home 高亮覆写回 .chat / .lessons；
+        // 2. 旧栈二级 AppRoute 的 onAppear 不得把首页 .home 高亮覆写回 .study；
+        // 3. 旧栈根页的 onAppear 不得误把新栈标为已挂载。
+        state.handleDestinationAppear(.speaking, for: oldStackID)
+        state.handleDestinationAppear(.reader(id: "20", course: "7", title: "测试课程", blind: false), for: oldStackID)
+        state.handleAppRouteAppear(.notebook, for: oldStackID)
+        state.handleRootAppear(for: oldStackID)
+
+        XCTAssertEqual(state.highlightedTab, .home, "废弃旧栈延迟触发的 onAppear 不得覆写首页 .home 高亮")
+        XCTAssertEqual(state.mountedStackID, oldStackID, "旧栈回调不得把新 stackID 提前标为已挂载")
+        XCTAssertFalse(state.isReadyForNavigation)
+
+        // 只有新栈根页真正挂载后，才恢复可推入状态且高亮保持 .home。
+        state.handleRootAppear(for: newStackID)
+        XCTAssertEqual(state.mountedStackID, newStackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+        XCTAssertEqual(state.highlightedTab, .home)
+    }
+
+    func testRootAppearWithPrefilledSubpageMarksStackMountedWithoutResettingSubpageHighlight() {
+        // 模拟带预推入子页（如调试截图或深链落页）启动首页栈：初始底栏高亮应为 .chat。
+        let state = HomeNavigationState(initialPages: [.speaking])
+        XCTAssertEqual(state.highlightedTab, .chat)
+
+        // 根页触发 onAppear 时应登记当前 stackID 已挂载，但因栈顶仍在 .speaking，不得把高亮误改回 .home。
+        state.handleRootAppear(for: state.stackID)
+        XCTAssertEqual(state.mountedStackID, state.stackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+        XCTAssertEqual(state.highlightedTab, .chat)
+    }
 }
