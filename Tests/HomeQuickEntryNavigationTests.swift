@@ -13,12 +13,23 @@ import XCTest
 /// 5. 最小化 `RootTabView` 装配冒烟测试。
 @MainActor
 final class HomeQuickEntryNavigationTests: XCTestCase {
+    /// 引用类型面包屑记录器：避免在测试中既通过闭包捕获修改值类型数组又通过 `inout` 传入辅助方法而触发 Swift 独占访问冲突。
+    private final class BreadcrumbRecorder {
+        var items: [String] = []
+        var last: String? { items.last }
+        var count: Int { items.count }
+
+        func append(_ item: String) {
+            items.append(item)
+        }
+    }
+
     /// D.1-1：无本机阅读历史 × 4 快捷入口全矩阵（`4 × 4 = 16` 组有序两两组合）。
     /// 每组依次执行：`打开 entryA -> 点底部首页 Tab -> 打开 entryB -> 点底部首页 Tab`。
     /// 特别验证无历史时「阅读/听力」走 `showAllCourses()` 切去 `.lessons` 并幂等清栈，
     /// 而「口语/语法」在 `.home` 单一永久栈内推入并在点首页时安全清栈。
     func testNoHistoryQuickEntriesAllSixteenOrderedPairs() {
-        var breadcrumbs: [String] = []
+        let breadcrumbs = BreadcrumbRecorder()
         let root = RootTabNavigationState(initialTab: .home) { breadcrumbs.append($0) }
         let entries = HubRoute.quickEntries
         XCTAssertEqual(entries, [.reading, .listening, .speaking, .grammar])
@@ -30,7 +41,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
                 let label = "无历史组合 #\(pairCount)(\(firstEntry.rawValue) -> home -> \(secondEntry.rawValue) -> home)"
 
                 // 第一步：从首页点击 entryA。
-                verifyNoHistoryEntry(firstEntry, on: root, breadcrumbs: &breadcrumbs, label: "\(label) [首步]")
+                verifyNoHistoryEntry(firstEntry, on: root, breadcrumbs: breadcrumbs, label: "\(label) [首步]")
 
                 // 第二步：点击底部「首页」Tab 返回首页根页。
                 let generationBeforeHome1 = root.homeNavigation.navigationGeneration
@@ -51,7 +62,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
                 XCTAssertEqual(root.effectiveHighlightedTab, .home)
 
                 // 第三步：点击 entryB（当 firstEntry == .listening && secondEntry == .reading 时即本次真机必现闪退路径）。
-                verifyNoHistoryEntry(secondEntry, on: root, breadcrumbs: &breadcrumbs, label: "\(label) [次步]")
+                verifyNoHistoryEntry(secondEntry, on: root, breadcrumbs: breadcrumbs, label: "\(label) [次步]")
 
                 // 第四步：再次点击底部「首页」Tab 完成闭环。
                 root.selectTab(.home)
@@ -69,7 +80,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
     /// 验证阅读（`blind: false`）、听力（`blind: true`）、口语、语法全部在 `.home` 单一永久栈内推入，
     /// 同时逐组校验听写草稿重置触发条件、双击去重、过期 `onAppear` 代次过滤与系统手势返回同步。
     func testWithHistoryQuickEntriesAllSixteenOrderedPairs() {
-        var breadcrumbs: [String] = []
+        let breadcrumbs = BreadcrumbRecorder()
         let root = RootTabNavigationState(initialTab: .home) { breadcrumbs.append($0) }
         let sampleLesson = LessonDetail(
             id: "20",
@@ -95,7 +106,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
                     recent: recent,
                     courses: courses,
                     on: root,
-                    breadcrumbs: &breadcrumbs,
+                    breadcrumbs: breadcrumbs,
                     label: "\(label) [首步]"
                 )
                 let generationBeforeReset1 = root.homeNavigation.navigationGeneration
@@ -110,10 +121,10 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
 
                 // 空根页重复点首页严格幂等，不递增代次也不多记 reset:home。
                 let generationAfterReset1 = root.homeNavigation.navigationGeneration
-                let resetCountBeforeIdempotent = breadcrumbs.filter { $0 == "reset:home" }.count
+                let resetCountBeforeIdempotent = breadcrumbs.items.filter { $0 == "reset:home" }.count
                 root.homeNavigation.resetToRoot()
                 XCTAssertEqual(root.homeNavigation.navigationGeneration, generationAfterReset1)
-                XCTAssertEqual(breadcrumbs.filter { $0 == "reset:home" }.count, resetCountBeforeIdempotent)
+                XCTAssertEqual(breadcrumbs.items.filter { $0 == "reset:home" }.count, resetCountBeforeIdempotent)
 
                 // 模拟旧代次出栈子页延迟回调 onAppear，必须全部拦截。
                 root.homeNavigation.handleDestinationAppear(firstPage, for: generationBeforeReset1)
@@ -127,7 +138,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
                     recent: recent,
                     courses: courses,
                     on: root,
-                    breadcrumbs: &breadcrumbs,
+                    breadcrumbs: breadcrumbs,
                     label: "\(label) [次步]"
                 )
                 if pairCount.isMultiple(of: 2) {
@@ -155,7 +166,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         XCTAssertEqual(pairCount, 16, "必须完整覆盖 4×4 = 16 组有序两两组合")
 
         // 脱敏保护断言：全部面包屑只允许静态脱敏路由名，绝不能泄漏课文 ID、课程 ID 或标题。
-        let joined = breadcrumbs.joined(separator: "\n")
+        let joined = breadcrumbs.items.joined(separator: "\n")
         XCTAssertFalse(joined.contains("20"), "脱敏面包屑不得包含课文 ID")
         XCTAssertFalse(joined.contains("7"), "脱敏面包屑不得包含课程 ID")
         XCTAssertFalse(joined.contains("测试课程"), "脱敏面包屑不得包含课程标题")
@@ -165,7 +176,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
     /// D.1-3：非首页 4 个 Tab（`.lessons` / `.me` / `.study` / `.chat`）的深层导航重置与幂等性，
     /// 以及首页多级栈（含 `AppRoute` 与 `LessonsRoute`）系统右滑逐层回退验证。
     func testNonHomeTabsDeepResetIdempotencyAndHomeMultiLevelBackSync() {
-        var breadcrumbs: [String] = []
+        let breadcrumbs = BreadcrumbRecorder()
         let root = RootTabNavigationState(initialTab: .home) { breadcrumbs.append($0) }
         let sampleCourse = LessonCourse(id: "course-9", title: "深层课程", description: "测试", lessonCount: 5, completedCount: 2)
 
@@ -258,7 +269,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         XCTAssertEqual(root.effectiveHighlightedTab, .home)
 
         // 脱敏校验：所有面包屑不含业务 ID 与中文课程名。
-        let joined = breadcrumbs.joined(separator: "\n")
+        let joined = breadcrumbs.items.joined(separator: "\n")
         XCTAssertFalse(joined.contains("course-9"))
         XCTAssertFalse(joined.contains("lesson-99"))
         XCTAssertFalse(joined.contains("深层课程"))
@@ -302,7 +313,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
     private func verifyNoHistoryEntry(
         _ entry: HubRoute,
         on root: RootTabNavigationState,
-        breadcrumbs: inout [String],
+        breadcrumbs: BreadcrumbRecorder,
         label: String
     ) {
         let action = HomeRouteResolver.resolve(route: entry, recentHistory: nil)
@@ -348,7 +359,7 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         recent: LessonHistoryEntry,
         courses: [LessonCourse],
         on root: RootTabNavigationState,
-        breadcrumbs: inout [String],
+        breadcrumbs: BreadcrumbRecorder,
         label: String
     ) -> HomePage {
         let action = HomeRouteResolver.resolve(route: entry, recentHistory: recent, courses: courses)

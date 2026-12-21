@@ -196,8 +196,18 @@ final class RootTabNavigationContainerTests: XCTestCase {
 
     // MARK: - 离线宿主夹具与结构断言工具
 
+    /// 测试类级常驻离线 URLSession（统一经由 `MockURLProtocol` 拦截，绝不触碰真实网络）：
+    /// 不在单个测试用例结束时调用 `invalidateAndCancel()`，避免 `UIWindow` 刚拆除时
+    /// SwiftUI 子视图尚未退场的异步 `.task` 发起请求命中已失效 session 而抛出 `NSGenericException`。
+    private static let sharedOfflineSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
     private final class OfflineRootTabFixture {
-        let harness: NetworkTestHarness
+        let host: String
         let history: LessonHistoryStore
         let driver: RootTabTestDriver
         let window: UIWindow
@@ -205,14 +215,14 @@ final class RootTabNavigationContainerTests: XCTestCase {
         let suiteName: String?
 
         init(
-            harness: NetworkTestHarness,
+            host: String,
             history: LessonHistoryStore,
             driver: RootTabTestDriver,
             window: UIWindow,
             controller: UIHostingController<AnyView>,
             suiteName: String?
         ) {
-            self.harness = harness
+            self.host = host
             self.history = history
             self.driver = driver
             self.window = window
@@ -222,8 +232,11 @@ final class RootTabNavigationContainerTests: XCTestCase {
 
         @MainActor
         func tearDown() {
+            // 先移除窗口根视图以触发 SwiftUI 视图树及其 `.task` 的正常取消与卸载；
+            // 保留常驻离线 session 有效，即使有极晚到达的异步任务也只会收到普通 URLError 而不会崩溃。
             window.isHidden = true
             window.rootViewController = nil
+            MockURLProtocol.unregister(host: host)
             if let suiteName {
                 UserDefaults.standard.removePersistentDomain(forName: suiteName)
             }
@@ -233,7 +246,9 @@ final class RootTabNavigationContainerTests: XCTestCase {
     /// 构造完全离线的真实 `RootTabView` 宿主：
     /// 所有网络请求均经由 `MockURLProtocol` 立即同步返回合法静态空 JSON，杜绝外部网络和轮询超时。
     private func makeOfflineRootTabFixture(withLessonHistory: Bool) throws -> OfflineRootTabFixture {
-        let harness = try NetworkTestHarness { request in
+        let host = "\(UUID().uuidString.lowercased()).container-test.invalid"
+        let baseURL = try XCTUnwrap(URL(string: "https://\(host)"))
+        MockURLProtocol.register(host: host) { request in
             let path = request.url?.path ?? ""
             let payload: Data
             if path.hasSuffix("/courses") || (path.contains("/lessons") && !path.contains("/progress")) {
@@ -251,8 +266,8 @@ final class RootTabNavigationContainerTests: XCTestCase {
         let tokenStore = InMemoryTokenStore(token: "container-test-token")
         let client = APIClient(
             tokenStore: tokenStore,
-            session: harness.session,
-            baseURL: harness.baseURL.deletingLastPathComponent().deletingLastPathComponent(),
+            session: Self.sharedOfflineSession,
+            baseURL: baseURL,
             notificationCenter: NotificationCenter(),
             sessionContext: SessionContext()
         )
@@ -292,7 +307,7 @@ final class RootTabNavigationContainerTests: XCTestCase {
         window.makeKeyAndVisible()
 
         return OfflineRootTabFixture(
-            harness: harness,
+            host: host,
             history: history,
             driver: driver,
             window: window,
