@@ -216,7 +216,10 @@ final class DebugSeedTests: XCTestCase {
         defer { connection.cancel() }
 
         var iterator = connection.events.makeAsyncIterator()
-        let firstResult = try XCTUnwrap(await iterator.next())
+        // XCTUnwrap 的第一个参数是同步自动闭包（@autoclosure），不支持直接写 await；
+        // 因此先把异步迭代器的首条结果取到临时常量，再交给 XCTUnwrap 做非空校验与解包。
+        let firstEvent = await iterator.next()
+        let firstResult = try XCTUnwrap(firstEvent)
         let sseEvent = try firstResult.get()
         let parsed = try ChatConversationEvent.parse(sseEvent)
         if case .ready(let seq, let reset) = parsed {
