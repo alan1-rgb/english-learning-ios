@@ -1,72 +1,215 @@
 import SwiftUI
 
-/// 默认显示课程卡；展开搜索并输入文字后，同时搜索所有课程名和课文名。
+/// 「我的课程」页面（对齐原型 `courses` 布局，保留超三门课程的游标分页、跨页搜索与三档筛选策略）。
+/// - 顶栏：系统大标题「我的课程」+ 右上角搜索按钮与「学习历史」时钟入口。
+/// - 主内容：默认收起搜索栏与分段器，首屏依次呈现「继续学习」卡（有本机历史时）、「全部课程」分区头与独立圆角课程卡片。
+/// - 搜索态：点放大镜展开搜索框与三档分段筛选，输入关键词后无缝切换至跨页全目录搜索结果。
 @MainActor
 struct LessonsView: View {
     @StateObject private var model: CursorListModel<LessonCourse>
     @StateObject private var search: LessonCatalogSearchModel
+    /// 复用首页的最近课文预览模型，获取服务端真实阅读进度百分比与课次，不改任何后端接口。
+    @StateObject private var resumeModel: HomeLessonModel
     @ObservedObject var history: LessonHistoryStore
     @State private var query = ""
     @State private var showsSearch = false
     @State private var filter: LessonRecordFilter = .all
-    private let service: LessonsService
+    /// 监听本机历史变化时单独维护刷新任务，离页时及时取消避免悬空任务。
+    @State private var resumeTask: Task<Void, Never>?
 
-    init(service: LessonsService, history: LessonHistoryStore) {
+    private let service: LessonsService
+    /// 以下导航依赖均带默认 nil，保持 LearningHubView 等既有调用点零改动兼容；
+    /// 根标签栏 RootTabView 会注入完整依赖以打通右上角「学习历史」及其二级页面。
+    private let navigationClient: APIClient?
+    private let showAllCourses: (() -> Void)?
+    private let showChatHistory: (() -> Void)?
+    private let showStudy: (() -> Void)?
+    private let today: TodayModel?
+
+    init(
+        service: LessonsService,
+        history: LessonHistoryStore,
+        navigationClient: APIClient? = nil,
+        showAllCourses: (() -> Void)? = nil,
+        showChatHistory: (() -> Void)? = nil,
+        showStudy: (() -> Void)? = nil,
+        today: TodayModel? = nil
+    ) {
         self.service = service
         self.history = history
+        self.navigationClient = navigationClient
+        self.showAllCourses = showAllCourses
+        self.showChatHistory = showChatHistory
+        self.showStudy = showStudy
+        self.today = today
         _model = StateObject(wrappedValue: CursorListModel(
             failureMessage: "课程加载失败，请重试。", fetch: service.courses
         ))
         _search = StateObject(wrappedValue: LessonCatalogSearchModel(
             fetchCourses: service.courses, fetchLessons: { try await service.lessons(courseId: $0, afterId: $1) }
         ))
+        _resumeModel = StateObject(wrappedValue: HomeLessonModel(service: service))
     }
 
     private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// 结合本机最近打开历史、已加载课程列表和服务端详情快照生成「继续学习」卡展示数据。
+    /// 没有本机历史时返回 nil，不在界面上编造假数据。
+    private var resumeSummary: LessonResumeSummary? {
+        LessonResumeSummary(
+            history: history.entries,
+            courses: model.items,
+            loadedDetail: resumeModel.detail,
+            loadedCourseTitle: resumeModel.courseTitle,
+            loadedLessonNumber: resumeModel.lessonNumber,
+            loadedPercent: resumeModel.percent
+        )
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if hasQuery {
-                    CatalogSearchResultsView(model: search, query: query, filter: filter,
-                                             service: service, history: history)
+                    CatalogSearchResultsView(
+                        model: search,
+                        query: query,
+                        filter: filter,
+                        service: service,
+                        history: history
+                    )
                 } else {
-                    ContentListView(model: model, items: LessonCatalogFilter.courses(
-                        model.items, query: "", filter: filter, history: history.entries
-                    ), searchKey: filter.rawValue, isFiltering: filter != .all,
-                                    loadingText: "正在读取课程…", emptyText: "暂无课程或匹配记录。",
-                                    beforeRefresh: { await flushCatalogProgress(service: service, history: history) }) { course in
-                        NavigationLink {
-                            CourseLessonsView(course: course, service: service, history: history)
-                        } label: {
-                            LessonCatalogCourseRow(course: course)
+                    let filteredCourses = LessonCatalogFilter.courses(
+                        model.items,
+                        query: "",
+                        filter: filter,
+                        history: history.entries
+                    )
+                    CatalogContentScrollView(
+                        model: model,
+                        items: filteredCourses,
+                        searchKey: filter.rawValue,
+                        isFiltering: filter != .all,
+                        loadingText: "正在读取课程…",
+                        emptySymbol: "books.vertical",
+                        emptyTitle: filter == .all ? "暂无课程" : "没有匹配课程",
+                        emptyText: filter == .all
+                            ? "当前还没有可学习的课程，可稍后下拉刷新查看。"
+                            : "当前筛选条件下暂无课程，可切换为「全部」查看。",
+                        resetFilter: filter == .all ? nil : { filter = .all },
+                        beforeRefresh: { await flushCatalogProgress(service: service, history: history) },
+                        afterRefresh: { await resumeModel.refresh(history.entries.first, courses: model.items) }
+                    ) {
+                        // 有本机学习历史时，首屏第一项呈现原型「继续学习」卡，点击直达最近课文阅读页。
+                        if let summary = resumeSummary {
+                            NavigationLink {
+                                LessonView(
+                                    lessonId: summary.lessonId,
+                                    courseId: summary.courseId,
+                                    courseTitle: summary.navigationCourseTitle,
+                                    service: service
+                                )
+                            } label: {
+                                LessonResumeCard(summary: summary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("catalog.resumeLesson")
+                        }
+
+                        // 「全部课程」分区头；未展开搜索时把三档筛选收纳在右侧轻量菜单，避免常驻分段条挤占首屏。
+                        CatalogSectionHeader(
+                            title: "全部课程",
+                            filter: $filter,
+                            showsFilterMenu: !showsSearch
+                        )
+                    } content: { courses in
+                        // 每门课程独立成一张 Speaker 圆角灰卡，卡片之间保持原型 14pt 垂直间距。
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            ForEach(courses) { course in
+                                NavigationLink {
+                                    CourseLessonsView(course: course, service: service, history: history)
+                                } label: {
+                                    LessonCatalogCourseRow(course: course)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("catalog.course.\(course.id)")
+                            }
                         }
                     }
                 }
             }
-            .safeAreaInset(edge: .top) {
-                CatalogSearchControls(query: $query, filter: $filter, showsSearch: $showsSearch,
-                                      prompt: "搜索课程名或课文名")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                // 仅在点击右上角放大镜后展示搜索框与三档分段筛选，默认首屏干净对齐原型。
+                if showsSearch {
+                    CatalogSearchControls(
+                        query: $query,
+                        filter: $filter,
+                        showsSearch: $showsSearch,
+                        prompt: "搜索课程名或课文名"
+                    )
+                }
             }
+            .background(Tokens.Colors.background)
+            .foregroundStyle(Tokens.Colors.textPrimary)
+            .designFont(Tokens.Typography.bodySize, relativeTo: .body)
             .navigationTitle("我的课程")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { showsSearch = true } label: { Image(systemName: "magnifyingglass") }
-                        .accessibilityLabel("搜索课程和课文")
-                        .accessibilityIdentifier("catalog.search.open")
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { showsSearch = true } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("搜索课程和课文")
+                    .accessibilityIdentifier("catalog.search.open")
+
+                    // 对齐原型右上角「学习历史」时钟入口；仅在注入会话客户端时展示，点击推入 LearningHistoryView。
+                    if navigationClient != nil {
+                        NavigationLink(value: AppRoute.learningHistory) {
+                            Image(systemName: "clock")
+                        }
+                        .accessibilityLabel("学习历史")
+                        .accessibilityIdentifier("catalog.history.open")
+                    }
                 }
             }
             .tint(Tokens.Colors.primary)
+            .navigationDestination(for: AppRoute.self) { route in
+                if let navigationClient {
+                    AppDestinationView(
+                        route: route,
+                        client: navigationClient,
+                        lessonsService: service,
+                        history: history,
+                        showAllCourses: showAllCourses ?? {},
+                        showChatHistory: showChatHistory ?? {},
+                        showStudy: showStudy,
+                        today: today
+                    )
+                    .toolbar(.visible, for: .navigationBar)
+                }
+            }
             .onChange(of: hasQuery) { active in
                 // 用户清空或取消时彻底清除搜索缓存；仅导航进详情时才保留行，维持 NavigationLink 稳定。
                 if !active { search.cancel() }
+            }
+            .onChange(of: history.entries.first) { latest in
+                // 当用户在其他入口（如首页/学习历史）打开了新课文时，即时同步继续学习卡的真实进度。
+                resumeTask?.cancel()
+                resumeTask = Task {
+                    await resumeModel.refresh(latest, courses: model.items)
+                }
+            }
+            .onDisappear {
+                resumeTask?.cancel()
             }
         }
     }
 }
 
-/// 首页课程卡和课文 Tab 复用同一个目录页，完成统计始终重新读取服务器。
+/// 「课程目录」页面（对齐原型 `catalog` 布局，首页课程卡和课文 Tab 共用同一个目录页）。
+/// - 导航栏：显示当前课程名称 + 右上角搜索放大镜按钮。
+/// - 主内容：顶部 155pt 主题封面横幅 + 真实课时统计/简介 + 「课程目录」分区头（右侧筛选菜单）+ 单张圆角分组课文卡。
+/// - 返回或下拉刷新时始终重新排空保存队列并向服务器刷新完成数。
 @MainActor
 struct CourseLessonsView: View {
     let course: LessonCourse
@@ -78,9 +221,15 @@ struct CourseLessonsView: View {
     @State private var showsSearch = false
     @State private var filter: LessonRecordFilter = .all
 
-    // 从首页预览直接打开时，以课程名作页头，课文 Tab 自己的目录仍使用原标题。
+    /// 保留 `showsCourseTitle` 参数兼容首页调用；按 P8 原型要求默认以课程名作为导航栏标题。
     private let showsCourseTitle: Bool
-    init(course: LessonCourse, service: LessonsService, history: LessonHistoryStore, showsCourseTitle: Bool = false) {
+
+    init(
+        course: LessonCourse,
+        service: LessonsService,
+        history: LessonHistoryStore,
+        showsCourseTitle: Bool = true
+    ) {
         self.showsCourseTitle = showsCourseTitle
         self.course = course
         self.service = service
@@ -95,47 +244,131 @@ struct CourseLessonsView: View {
     }
 
     private var currentCourse: LessonCourse { coursePages.items.first { $0.id == course.id } ?? course }
+    private var hasFilterOrQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter != .all }
 
     var body: some View {
-        ContentListView(model: model, items: LessonCatalogFilter.lessons(
-            model.items, courseTitle: currentCourse.title, query: query, filter: filter, history: history.entries
-        ), searchKey: query + filter.rawValue, isFiltering: !query.isEmpty || filter != .all,
-                        loadingText: "正在读取课文目录…", emptyText: "暂无课文或匹配记录。",
-                        beforeRefresh: refreshCourse) { lesson in
-            NavigationLink {
-                // 搜索与目录都直接复用 LessonView，保留同课程上一课、下一课所需的导航参数。
-                LessonView(lessonId: lesson.id, courseId: course.id, courseTitle: currentCourse.title, service: service)
-            } label: {
-                LessonCatalogLessonRow(lesson: lesson,
-                                       number: (model.items.firstIndex { $0.id == lesson.id } ?? 0) + 1)
-            }
-        }
-        .safeAreaInset(edge: .top, alignment: .leading) {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
-                    Text(currentCourse.title)
-                        .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
-                        .foregroundStyle(Tokens.Colors.textPrimary)
-                    Text("\(currentCourse.lessonCount) 课 · 已完成 \(currentCourse.completedCount) 课")
+        let filteredLessons = LessonCatalogFilter.lessons(
+            model.items,
+            courseTitle: currentCourse.title,
+            query: query,
+            filter: filter,
+            history: history.entries
+        )
+
+        CatalogContentScrollView(
+            model: model,
+            items: filteredLessons,
+            searchKey: query + filter.rawValue,
+            isFiltering: hasFilterOrQuery,
+            loadingText: "正在读取课文目录…",
+            emptySymbol: "doc.text",
+            emptyTitle: hasFilterOrQuery ? "没有匹配课文" : "暂无课文",
+            emptyText: hasFilterOrQuery
+                ? "当前搜索或筛选条件下暂无课文，可重置条件后查看全部。"
+                : "这门课程下暂时还没有课文。",
+            resetFilter: hasFilterOrQuery ? {
+                query = ""
+                filter = .all
+            } : nil,
+            beforeRefresh: refreshCourse
+        ) {
+            // 顶部 155pt 主题封面横幅：与课程卡片同源，使用纯 Speaker 蓝白灰动态配色。
+            LessonCourseArtwork(courseId: currentCourse.id, kind: .banner)
+
+            // 封面下方保留真实完成统计、可选课程简介与完成数更新失败提示；
+            // 不叠在插画上，保证在深浅模式与辅助大字号下文字始终清晰且完整换行。
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                HStack(spacing: Tokens.Spacing.xs) {
+                    Text(LessonCatalogCourseSubtitle.statsText(for: currentCourse))
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
                         .foregroundStyle(Tokens.Colors.textTertiary)
-                    if let message = coursePages.errorMessage {
-                        Text(message).foregroundStyle(Tokens.Colors.error)
+                    if currentCourse.isCompleted {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Tokens.Colors.success)
+                            .accessibilityLabel("课程已完成")
                     }
                 }
-                .padding(.horizontal, Tokens.Spacing.lg)
-                CatalogSearchControls(query: $query, filter: $filter, showsSearch: $showsSearch,
-                                      prompt: "搜索课文名")
+                if let description = LessonCatalogCourseSubtitle.trimmedDescription(for: currentCourse) {
+                    Text(description)
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let message = coursePages.errorMessage {
+                    Text(message)
+                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .background(Tokens.Colors.background)
+            .padding(.horizontal, 2)
+            .padding(.top, 10)
+
+            // 「课程目录」分区头：按原型位于封面下方，右侧承载默认态的三档筛选菜单。
+            CatalogSectionHeader(
+                title: "课程目录",
+                filter: $filter,
+                showsFilterMenu: !showsSearch
+            )
+        } content: { lessons in
+            // 课文列表采用单张 Speaker 圆角灰卡包裹，行间用 1pt 左缩进分隔线隔开（对齐原型 .card.group）。
+            VStack(spacing: 0) {
+                ForEach(Array(lessons.enumerated()), id: \.element.id) { index, lesson in
+                    NavigationLink {
+                        // 搜索与目录都直接复用 LessonView，保留同课程上一课、下一课所需的导航参数。
+                        LessonView(
+                            lessonId: lesson.id,
+                            courseId: course.id,
+                            courseTitle: currentCourse.title,
+                            service: service
+                        )
+                    } label: {
+                        LessonCatalogLessonRow(
+                            lesson: lesson,
+                            number: (model.items.firstIndex { $0.id == lesson.id } ?? index) + 1,
+                            history: history.entries
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("catalog.lesson.\(lesson.id)")
+
+                    if index < lessons.count - 1 {
+                        CatalogGroupDivider()
+                    }
+                }
+            }
+            .background(
+                Tokens.Colors.card,
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
+            )
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showsSearch {
+                CatalogSearchControls(
+                    query: $query,
+                    filter: $filter,
+                    showsSearch: $showsSearch,
+                    prompt: "搜索课文名"
+                )
+            }
+        }
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle(showsCourseTitle ? currentCourse.title : "课程目录")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button { showsSearch = true } label: { Image(systemName: "magnifyingglass") }
-                    .accessibilityLabel("搜索课文")
+                Button { showsSearch = true } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("搜索课文")
+                .accessibilityIdentifier("catalog.course.search.open")
             }
         }
+        .tint(Tokens.Colors.primary)
     }
 
     private func refreshCourse() async {
@@ -160,6 +393,77 @@ private func flushCatalogProgress(service: LessonsService, history: LessonHistor
     }
 }
 
+/// 分区标题栏（对齐原型 `.section`：最小高度 45pt、顶部留白 9pt、左侧 18pt 加粗标题）。
+/// 当未展开顶部搜索框时，右侧提供轻量三档记录筛选菜单，既保留超三门筛选策略又不挤占首屏空间。
+private struct CatalogSectionHeader: View {
+    let title: String
+    @Binding var filter: LessonRecordFilter
+    let showsFilterMenu: Bool
+
+    var body: some View {
+        HStack(spacing: Tokens.Spacing.xs) {
+            Text(title)
+                .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: Tokens.Spacing.xs)
+
+            if showsFilterMenu {
+                Menu {
+                    ForEach(LessonRecordFilter.allCases) { option in
+                        Button {
+                            filter = option
+                        } label: {
+                            if filter == option {
+                                Label(option.title, systemImage: "checkmark")
+                            } else {
+                                Text(option.title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: Tokens.Spacing.xxs) {
+                        Text(filter.title)
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .medium)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .padding(.horizontal, filter == .all ? Tokens.Spacing.xs : Tokens.Spacing.sm)
+                    .padding(.vertical, 6)
+                    .background {
+                        if filter != .all {
+                            // 启用筛选时用 Speaker 浅蓝胶囊提示当前并非「全部」视图，避免用户误以为丢课。
+                            Capsule().fill(Tokens.Colors.surfaceBlue)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("记录筛选，当前：\(filter.title)")
+                .accessibilityIdentifier("catalog.filter")
+            }
+        }
+        .frame(minHeight: 45)
+        .padding(.horizontal, 2)
+        .padding(.top, 9)
+    }
+}
+
+/// 单张圆角分组卡片内的行间 1pt 细分隔线，左侧缩进对齐课文标题起始位置（14pt 内边距 + 40pt 图标块 + 12pt 间距）。
+private struct CatalogGroupDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Tokens.Colors.border)
+            .frame(height: 1)
+            .padding(.leading, 14 + 40 + Tokens.Spacing.sm)
+    }
+}
+
+/// 展开搜索时挂载在页面顶部的输入栏与三档筛选条。
+/// 复用全站统一的 `SpeakerSegmentedControl` 与 `speakerInputStyle`，关闭后彻底撤出首屏布局。
 private struct CatalogSearchControls: View {
     @Binding var query: String
     @Binding var filter: LessonRecordFilter
@@ -169,38 +473,49 @@ private struct CatalogSearchControls: View {
 
     var body: some View {
         VStack(spacing: Tokens.Spacing.sm) {
-            if showsSearch {
-                HStack(spacing: Tokens.Spacing.xs) {
-                    TextField(prompt, text: $query)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .speakerInputStyle(label: prompt)
-                        .focused($searchFocused)
-                        .accessibilityIdentifier("catalog.search")
-                    Button("取消") {
-                        // 收起与清空一起执行；空查询会移除搜索视图，并取消它持有的分页任务。
-                        query = ""
-                        showsSearch = false
-                        searchFocused = false
-                    }
-                    .fixedSize()
-                    .accessibilityIdentifier("catalog.search.cancel")
+            HStack(alignment: .bottom, spacing: Tokens.Spacing.xs) {
+                TextField(prompt, text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .speakerInputStyle(label: prompt)
+                    .focused($searchFocused)
+                    .accessibilityIdentifier("catalog.search")
+
+                Button("取消") {
+                    // 收起与清空一起执行；空查询会移除搜索视图，并取消它持有的分页任务。
+                    query = ""
+                    showsSearch = false
+                    searchFocused = false
                 }
-                .onAppear { searchFocused = true }
+                .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .medium)
+                .foregroundStyle(Tokens.Colors.primary)
+                .frame(minHeight: 44)
+                .fixedSize()
+                .accessibilityIdentifier("catalog.search.cancel")
             }
-            Picker("记录筛选", selection: $filter) {
-                ForEach(LessonRecordFilter.allCases) { value in Text(value.title).tag(value) }
-            }
-            .pickerStyle(.segmented)
+            .onAppear { searchFocused = true }
+
+            SpeakerSegmentedControl(
+                options: LessonRecordFilter.allCases,
+                selection: $filter,
+                title: \.title,
+                identifierPrefix: "catalog.filter",
+                accessibilityLabelText: "记录筛选"
+            )
             .accessibilityIdentifier("catalog.filter")
         }
-        .padding(.horizontal, Tokens.Spacing.lg)
+        .padding(.horizontal, Tokens.Spacing.md)
         .padding(.vertical, Tokens.Spacing.xs)
         .background(Tokens.Colors.background)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+        }
     }
 }
 
+/// 跨页全局搜索结果视图：保留完整搜索遍历、增量渲染、失败显式重试与下拉刷新逻辑，
+/// 样式同步为「课程」独立圆角卡片分区与「课文」单张圆角分组卡片。
 @MainActor
 private struct CatalogSearchResultsView: View {
     @ObservedObject var model: LessonCatalogSearchModel
@@ -212,65 +527,106 @@ private struct CatalogSearchResultsView: View {
     var body: some View {
         let courses = LessonCatalogFilter.courses(model.courses, query: query, filter: filter, history: history.entries)
         let results = model.matchingResults(query: query, filter: filter, history: history.entries)
-        List {
-            if !courses.isEmpty {
-                Section("课程") {
-                    ForEach(courses) { course in
-                        NavigationLink {
-                            CourseLessonsView(course: course, service: service, history: history)
-                        } label: { LessonCatalogCourseRow(course: course) }
-                        .listRowBackground(Tokens.Colors.card)
-                    }
-                }
-            }
-            if !results.isEmpty {
-                Section("课文") {
-                    ForEach(results) { result in
-                        NavigationLink {
-                            LessonView(lessonId: result.lesson.id, courseId: result.course.id,
-                                       courseTitle: result.course.title, service: service)
-                        } label: {
-                            LessonCatalogLessonRow(lesson: result.lesson, number: result.number,
-                                                   courseTitle: result.course.title)
+        let hasAnyMatch = !courses.isEmpty || !results.isEmpty
+
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if !courses.isEmpty {
+                    searchSectionTitle("课程")
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        ForEach(courses) { course in
+                            NavigationLink {
+                                CourseLessonsView(course: course, service: service, history: history)
+                            } label: {
+                                LessonCatalogCourseRow(course: course)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .listRowBackground(Tokens.Colors.card)
                     }
                 }
-            }
-            if let message = model.errorMessage {
-                // 已有部分搜索结果时用紧凑错误态，空白时用标准 230pt 错误卡片。
-                AppStateView.error(
-                    title: "搜索暂时失败",
-                    message: message,
-                    actionTitle: "重试搜索",
-                    isRetrying: model.isLoading,
-                    inCard: false,
-                    compact: !courses.isEmpty || !results.isEmpty
-                ) {
-                    model.retry()
+
+                if !results.isEmpty {
+                    searchSectionTitle("课文")
+                    VStack(spacing: 0) {
+                        ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
+                            NavigationLink {
+                                LessonView(
+                                    lessonId: result.lesson.id,
+                                    courseId: result.course.id,
+                                    courseTitle: result.course.title,
+                                    service: service
+                                )
+                            } label: {
+                                LessonCatalogLessonRow(
+                                    lesson: result.lesson,
+                                    number: result.number,
+                                    courseTitle: result.course.title,
+                                    history: history.entries
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            if index < results.count - 1 {
+                                CatalogGroupDivider()
+                            }
+                        }
+                    }
+                    .background(
+                        Tokens.Colors.card,
+                        in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
+                    )
                 }
-                .listRowBackground(Tokens.Colors.card)
-            } else if model.isLoading || !model.isComplete {
-                AppStateView.loading(
-                    message: "正在搜索全部课程与课文…",
-                    inCard: false,
-                    compact: !courses.isEmpty || !results.isEmpty
-                )
-                .listRowBackground(Tokens.Colors.card)
-            } else if courses.isEmpty && results.isEmpty {
-                AppStateView.empty(
-                    symbol: "magnifyingglass",
-                    title: "没有匹配结果",
-                    message: "没有匹配的课程或课文，可尝试换个关键词或调整筛选。",
-                    inCard: false
-                )
-                .listRowBackground(Tokens.Colors.card)
+
+                if let message = model.errorMessage {
+                    // 已有部分搜索结果时使用紧凑错误态，空白时使用标准 230pt 错误卡片。
+                    AppStateView.error(
+                        title: "搜索暂时失败",
+                        message: message,
+                        actionTitle: "重试搜索",
+                        isRetrying: model.isLoading,
+                        inCard: true,
+                        compact: hasAnyMatch
+                    ) {
+                        model.retry()
+                    }
+                    .padding(.top, hasAnyMatch ? 14 : Tokens.Spacing.xs)
+                } else if model.isLoading || !model.isComplete {
+                    AppStateView.loading(
+                        message: "正在搜索全部课程与课文…",
+                        inCard: true,
+                        compact: hasAnyMatch
+                    )
+                    .padding(.top, hasAnyMatch ? 14 : Tokens.Spacing.xs)
+                } else if !hasAnyMatch {
+                    AppStateView.empty(
+                        symbol: "magnifyingglass",
+                        title: "没有匹配结果",
+                        message: "没有匹配的课程或课文，可尝试换个关键词或调整筛选。",
+                        inCard: true
+                    )
+                    .padding(.top, Tokens.Spacing.xs)
+                }
             }
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.top, Tokens.Spacing.xs)
+            .padding(.bottom, 14)
         }
-        .catalogListStyle()
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
         .task { await refresh() }
         .refreshable { await refresh(); await model.waitForCurrentLoad() }
         .onDisappear { model.cancel(clearResults: false) }
+    }
+
+    private func searchSectionTitle(_ title: String) -> some View {
+        Text(title)
+            .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
+            .foregroundStyle(Tokens.Colors.textPrimary)
+            .frame(minHeight: 45, alignment: .leading)
+            .padding(.horizontal, 2)
+            .padding(.top, 9)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func refresh() async {
@@ -280,65 +636,90 @@ private struct CatalogSearchResultsView: View {
     }
 }
 
-/// 筛选时自动读完分页；正常浏览保留手动加载入口，返回页面时重新请求服务器状态。
+/// 课程页与目录页共用的滚动列表容器：
+/// 保留游标分页、筛选自动拉满全部页、下拉刷新与任务代次取消逻辑，
+/// 并将旧的 insetGrouped List 升级为符合原型的 ScrollView 卡片流 + 通用 AppStateView 状态卡。
 @MainActor
-private struct ContentListView<Item: Decodable & Identifiable, Row: View>: View {
+private struct CatalogContentScrollView<Item: Decodable & Identifiable, Header: View, ItemsContent: View>: View {
     @ObservedObject var model: CursorListModel<Item>
     let items: [Item]
     let searchKey: String
     let isFiltering: Bool
     let loadingText: String
+    let emptySymbol: String
+    let emptyTitle: String
     let emptyText: String
+    var resetFilter: (() -> Void)? = nil
     let beforeRefresh: () async -> Void
-    @ViewBuilder let row: (Item) -> Row
+    var afterRefresh: () async -> Void = {}
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let content: ([Item]) -> ItemsContent
     @State private var actionTask: Task<Void, Never>?
 
     var body: some View {
-        List {
-            ForEach(items) { item in row(item).listRowBackground(Tokens.Colors.card) }
-            if let message = model.errorMessage {
-                // 无数据时展示标准 230pt 错误重试卡片；已有列表项时使用紧凑形态避免遮挡已有内容。
-                AppStateView.error(
-                    title: "暂时无法加载",
-                    message: message,
-                    actionTitle: "重试加载",
-                    isRetrying: model.isLoading,
-                    inCard: false,
-                    compact: !items.isEmpty
-                ) {
-                    actionTask?.cancel()
-                    actionTask = Task {
-                        await model.retry()
-                        if isFiltering { await model.loadRemainingPages() }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header()
+
+                if !items.isEmpty {
+                    content(items)
+                }
+
+                // 底部状态区：无数据时使用标准 230pt 居中状态卡，已有数据时切换紧凑态或显示「加载更多」次按钮。
+                if let message = model.errorMessage {
+                    AppStateView.error(
+                        title: "暂时无法加载",
+                        message: message,
+                        actionTitle: "重试加载",
+                        isRetrying: model.isLoading,
+                        inCard: true,
+                        compact: !items.isEmpty
+                    ) {
+                        actionTask?.cancel()
+                        actionTask = Task {
+                            await model.retry()
+                            if isFiltering { await model.loadRemainingPages() }
+                        }
                     }
+                    .padding(.top, items.isEmpty ? Tokens.Spacing.xs : 14)
+                } else if !model.hasLoaded || model.isLoading {
+                    AppStateView.loading(
+                        message: loadingText,
+                        inCard: true,
+                        compact: !items.isEmpty
+                    )
+                    .padding(.top, items.isEmpty ? Tokens.Spacing.xs : 14)
+                } else if model.nextAfterId != nil {
+                    // 课程或课文超出一页时，提供显式的「加载更多」次按钮，保留原有手动分页策略。
+                    Button("加载更多") {
+                        actionTask?.cancel()
+                        actionTask = Task { await model.loadMore() }
+                    }
+                    .buttonStyle(.appSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 14)
+                    .accessibilityIdentifier("catalog.loadMore")
+                } else if items.isEmpty {
+                    AppStateView.empty(
+                        symbol: emptySymbol,
+                        title: emptyTitle,
+                        message: emptyText,
+                        actionTitle: resetFilter != nil ? "查看全部" : nil,
+                        inCard: true,
+                        action: resetFilter
+                    )
+                    .padding(.top, Tokens.Spacing.xs)
                 }
-                .listRowBackground(Tokens.Colors.card)
-            } else if !model.hasLoaded || model.isLoading {
-                AppStateView.loading(
-                    message: loadingText,
-                    inCard: false,
-                    compact: !items.isEmpty
-                )
-                .listRowBackground(Tokens.Colors.card)
-            } else if model.nextAfterId != nil {
-                Button("加载更多") {
-                    actionTask?.cancel()
-                    actionTask = Task { await model.loadMore() }
-                }
-                .frame(maxWidth: .infinity)
-                .listRowBackground(Tokens.Colors.background)
-            } else if items.isEmpty {
-                AppStateView.empty(
-                    symbol: "books.vertical",
-                    title: "暂无内容",
-                    message: emptyText,
-                    inCard: false
-                )
-                .listRowBackground(Tokens.Colors.card)
             }
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.top, Tokens.Spacing.xs)
+            .padding(.bottom, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .catalogListStyle()
-        // task 随页面消失或搜索条件改变而取消；刷新代次由 CursorListModel 隔离旧响应。
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+        // task 随页面消失或筛选条件改变而取消；刷新代次由 CursorListModel 隔离旧响应。
         .task(id: searchKey) { await refresh() }
         .refreshable { await refresh() }
         .onDisappear { actionTask?.cancel() }
@@ -350,17 +731,7 @@ private struct ContentListView<Item: Decodable & Identifiable, Row: View>: View 
         guard !Task.isCancelled else { return }
         await model.refresh()
         if isFiltering { await model.loadRemainingPages() }
-    }
-}
-
-private extension View {
-    /// 普通目录与搜索结果共用原生列表及同一套动态颜色，切换深色外观无需额外分支。
-    func catalogListStyle() -> some View {
-        listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Tokens.Colors.background)
-            .foregroundStyle(Tokens.Colors.textPrimary)
-            .tint(Tokens.Colors.primary)
-            .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+        guard !Task.isCancelled else { return }
+        await afterRefresh()
     }
 }
