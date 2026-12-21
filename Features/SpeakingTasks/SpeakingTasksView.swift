@@ -132,20 +132,20 @@ final class SpeakingTaskAudioCoordinator: ObservableObject {
     }
 
     private func startReadingNow(taskID: String, text: String) {
-        activeTaskID = taskID
+        // 先触发底层朗读再写入 activeTaskID：TTSReadingModel.read 内部会先调用一次 stop()，
+        // 避免该前置 stop() 触发的 isReading = false 回调把刚选中的任务 ID 清空。
         reading.read(sentences: [(index: 0, text: text)], lookAhead: false)
-        // 若因权限失效等原因未能进入播放态，立刻复位选中任务，避免按钮卡在「停止」。
-        if !reading.isReading {
-            activeTaskID = nil
-        }
+        // 若因权限失效等原因未能进入播放态，不标记激活任务，避免按钮卡在「停止」。
+        activeTaskID = reading.isReading ? taskID : nil
     }
 
     private func bindReadingState() {
         reading.$isReading.sink { [weak self] value in
             guard let self = self else { return }
+            let wasReading = self.isReading
             self.isReading = value
-            // 音频自然播放结束时自动复位任务高亮；正在准备下一条时不误清。
-            if !value && !self.isPreparing {
+            // 仅在“正在播放 -> 停止”的自然结束或异常中止转换时复位任务高亮，避免初始/重复 false 误清。
+            if wasReading && !value && !self.isPreparing {
                 self.activeTaskID = nil
             }
         }.store(in: &cancellables)
