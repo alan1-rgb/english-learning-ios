@@ -13,53 +13,213 @@ final class StudyPageLayoutTests: XCTestCase {
         await model.loadIfNeeded()
         let (window, _) = try host(StudyView(model: model), harness: harness)
         defer { window.isHidden = true; window.rootViewController = nil }
-        let controls = StudyRating.allCases.map { "study.rating.\($0.rawValue)" } +
-            ["study.previous", "study.next", "study.pronunciation"]
-        try await waitUntil(window) { controls.allSatisfy { self.element($0, in: window) != nil } }
+
+        let frontControls = [
+            "study.word", "study.pronunciation", "study.favorite",
+            "study.card.scope", "study.card.index",
+            "study.previous", "study.next", "study.recall"
+        ]
+        try await waitUntil(window, stage: "闪卡正面就位") {
+            frontControls.allSatisfy { self.element($0, in: window) != nil }
+        }
 
         XCTAssertEqual(window.bounds.size, CGSize(width: 375, height: 667))
-        XCTAssertFalse(descendants(window).contains { $0 is UIScrollView },
-                       "闪卡页面不能依靠纵向滚动才能找到评分和切词操作")
-        for identifier in controls { try assertVisible(identifier, in: window) }
-        // 箭头嵌入卡片边缘，评分至少 64pt；不能用挪到屏幕外的旧导航行冒充紧凑布局。
-        let card = try frame("study.flashcard", in: window)
-        for identifier in ["study.previous", "study.next"] {
-            XCTAssertTrue(card.contains(try frame(identifier, in: window)))
-        }
+        for identifier in frontControls { try assertVisible(identifier, in: window) }
+
+        // 闪卡正面不展示四档评分按钮，避免未回忆前误点；同时正面绝不创建答案节点。
         for rating in StudyRating.allCases {
-            XCTAssertGreaterThanOrEqual(try frame("study.rating.\(rating.rawValue)", in: window).height, 64)
+            XCTAssertNil(element("study.rating.\(rating.rawValue)", in: window),
+                         "闪卡正面不应提前展示评分按钮")
         }
-        XCTAssertLessThanOrEqual(try frame("study.header", in: window).height, 40)
-        XCTAssertLessThanOrEqual(try frame("study.modes", in: window).height, 40)
+        XCTAssertNil(element("study.answer", in: window), "学习正面不能向辅助功能泄露答案")
+
+        // 允许卡片内部 ScrollView 承接超长释义，但外层主框架不得依赖页面级纵向滚动。
+        let card = try frame("study.flashcard", in: window)
+        assertOnlyInnerCardScrollViews(cardFrame: card, in: window)
+
+        // 顶行信息与底行切词/翻面按钮均应完整留在卡片壳内，且核心图标保持 44pt 触控区。
+        for identifier in ["study.card.scope", "study.card.index", "study.favorite",
+                           "study.previous", "study.recall", "study.next"] {
+            XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(try frame(identifier, in: window)),
+                          "\(identifier) 必须位于卡片外壳内部")
+        }
+        let favoriteFrame = try frame("study.favorite", in: window)
+        XCTAssertGreaterThanOrEqual(favoriteFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(favoriteFrame.height, 44)
+
+        // 顶栏与模式行升级为原型 44pt 触控高度，同时保持紧凑不挤压卡面。
+        let headerFrame = try frame("study.header", in: window)
+        XCTAssertGreaterThanOrEqual(headerFrame.height, 44)
+        XCTAssertLessThanOrEqual(headerFrame.height, 52)
+        XCTAssertLessThanOrEqual(try frame("study.modes", in: window).height, 52)
+
         let progressIDs = ["study.progress.learned", "study.progress.bar", "study.progress.remaining", "study.progress.scope"]
         let progressFrames = try progressIDs.map { try frame($0, in: window) }
         for (left, right) in zip(progressFrames, progressFrames.dropFirst()) {
-            XCTAssertLessThanOrEqual(left.maxX, right.minX)
-            XCTAssertEqual(left.midY, right.midY, accuracy: 1, "已学数、进度条、剩余数和范围必须同行")
+            XCTAssertLessThanOrEqual(left.maxX, right.minX + 1)
+            XCTAssertEqual(left.midY, right.midY, accuracy: 2, "已学、进度条、剩余和范围必须同行")
         }
+
         let pronunciation = try frame("study.pronunciation", in: window)
         XCTAssertGreaterThanOrEqual(pronunciation.width, 44)
         XCTAssertGreaterThanOrEqual(pronunciation.height, 44)
-        XCTAssertNil(element("study.answer", in: window), "学习正面不能向辅助功能泄露答案")
-        XCTAssertNotNil(element("study.recall", in: window))
 
+        // 翻面后：保留单词标题与音标，展开中文释义、英文释义块、完整释义入口，并在卡外下方出现 4 档评分。
         model.flip()
-        try await waitUntil(window) { self.element("study.answer", in: window) != nil }
-        try assertVisible("study.answer", in: window)
-        try assertVisible("study.flip.back", in: window)
-        for identifier in controls { try assertVisible(identifier, in: window) }
-        XCTAssertFalse(descendants(window).contains { $0 is UIScrollView })
+        let ratingIDs = StudyRating.allCases.map { "study.rating.\($0.rawValue)" }
+        let backControls = ratingIDs + [
+            "study.word", "study.pronunciation", "study.answer",
+            "study.definition.block", "study.definition.open",
+            "study.flip.back", "study.previous", "study.next"
+        ]
+        try await waitUntil(window, stage: "闪卡背面与四档评分就位") {
+            backControls.allSatisfy { self.element($0, in: window) != nil }
+        }
+        for identifier in backControls { try assertVisible(identifier, in: window) }
+        for rating in StudyRating.allCases {
+            XCTAssertGreaterThanOrEqual(try frame("study.rating.\(rating.rawValue)", in: window).height, 67,
+                                        "常规字号评分按钮应达到原型 67pt 最小高度")
+        }
+        assertOnlyInnerCardScrollViews(cardFrame: try frame("study.flashcard", in: window), in: window)
+
+        // 翻回正面后应隐藏答案与评分区，并恢复底行翻面按钮。
         model.flip()
-        try await waitUntil(window) { self.element("study.answer", in: window) == nil }
-        XCTAssertNotNil(element("study.recall", in: window), "翻回正面后应恢复下半区翻面入口")
+        try await waitUntil(window, stage: "翻回闪卡正面") {
+            self.element("study.answer", in: window) == nil &&
+                self.element("study.recall", in: window) != nil &&
+                self.element("study.rating.Good", in: window) == nil
+        }
+    }
+
+    func testAccessibilityLargeTypeUsesTwoByTwoRatingGridInsideSafeArea() async throws {
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        model.flip()
+
+        let (window, _) = try host(
+            StudyView(model: model).environment(\.dynamicTypeSize, .accessibility3),
+            harness: harness
+        )
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let ratingIDs = StudyRating.allCases.map { "study.rating.\($0.rawValue)" }
+        try await waitUntil(window, stage: "辅助大字号 2x2 评分区就位") {
+            ratingIDs.allSatisfy { self.element($0, in: window) != nil }
+        }
+
+        let again = try frame("study.rating.Again", in: window)
+        let hard = try frame("study.rating.Hard", in: window)
+        let good = try frame("study.rating.Good", in: window)
+        let easy = try frame("study.rating.Easy", in: window)
+
+        for identifier in ratingIDs {
+            try assertVisible(identifier, in: window)
+            XCTAssertGreaterThanOrEqual(try frame(identifier, in: window).height, 48)
+        }
+        // 第一行：重来 + 困难；第二行：良好 + 简单。
+        XCTAssertEqual(again.midY, hard.midY, accuracy: 2, "大字号下重来与困难应位于第一行")
+        XCTAssertLessThanOrEqual(again.maxX, hard.minX + 1)
+        XCTAssertEqual(good.midY, easy.midY, accuracy: 2, "大字号下良好与简单应位于第二行")
+        XCTAssertLessThanOrEqual(good.maxX, easy.minX + 1)
+        XCTAssertLessThanOrEqual(again.maxY, good.minY + 1, "第二行评分按钮必须位于第一行下方")
     }
 
     func testCorrectSpellingResultKeepsSubmitVisibleOnSmallScreen() async throws {
-        try await assertSpellingSubmitVisible(answer: "word-101", correct: true)
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer("word-101")
+        await model.checkSpelling()
+        XCTAssertEqual(model.spellingCheck?.correct, true)
+        XCTAssertTrue(model.canSubmitSpelling)
+
+        let (window, _) = try host(StudyView(model: model), harness: harness)
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let ratingIDs = model.shownSpellingRatings.map { "study.spelling.rating.\($0.rawValue)" }
+        try await waitUntil(window, stage: "拼写首答正确卡外三档评分就位") {
+            ratingIDs.allSatisfy { self.element($0, in: window) != nil }
+                && self.element("study.spelling.solution", in: window) != nil
+        }
+
+        XCTAssertLessThanOrEqual(try frame("study.header", in: window).height, 52)
+        XCTAssertLessThanOrEqual(try frame("study.modes", in: window).height, 52)
+        try assertVisible("study.wordsCenter", in: window)
+        try assertVisible("study.spelling.solution", in: window)
+        // 首答正确严格遵循后端协议：卡外只提供困难/良好/简单三档，不出现 Again。
+        XCTAssertNil(element("study.spelling.rating.Again", in: window))
+        let card = try frame("study.spelling.card", in: window)
+        for identifier in ratingIDs {
+            try assertVisible(identifier, in: window)
+            let rect = try frame(identifier, in: window)
+            XCTAssertGreaterThanOrEqual(rect.height, 67)
+            XCTAssertGreaterThanOrEqual(rect.minY, card.maxY - 1, "拼写评分区应位于卡片外部下方")
+        }
     }
 
     func testIncorrectSpellingResultKeepsSubmitVisibleOnSmallScreen() async throws {
-        try await assertSpellingSubmitVisible(answer: "wrong", correct: false)
+        let server = try StudyMockServer()
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+        model.changeMode(.spelling)
+        model.updateAnswer("wrong")
+        await model.checkSpelling()
+        XCTAssertEqual(model.spellingCheck?.correct, false)
+        XCTAssertTrue(model.canSubmitSpelling)
+
+        let (window, _) = try host(StudyView(model: model), harness: harness)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitUntil(window, stage: "拼写首答错误反馈与卡外提交按钮就位") {
+            self.element("study.spelling.next", in: window) != nil
+                && self.element("study.spelling.correction", in: window) != nil
+        }
+
+        XCTAssertLessThanOrEqual(try frame("study.header", in: window).height, 52)
+        XCTAssertLessThanOrEqual(try frame("study.modes", in: window).height, 52)
+        try assertVisible("study.wordsCenter", in: window)
+        try assertVisible("study.spelling.solution", in: window)
+        try assertVisible("study.spelling.correction", in: window)
+        try assertVisible("study.spelling.next", in: window)
+        let card = try frame("study.spelling.card", in: window)
+        let nextButton = try frame("study.spelling.next", in: window)
+        XCTAssertGreaterThanOrEqual(nextButton.height, 44)
+        XCTAssertGreaterThanOrEqual(nextButton.minY, card.maxY - 1, "重来提交按钮应位于卡片外部下方")
+    }
+
+    func testCardFavoriteLoadsAndTogglesNotebookState() async throws {
+        let server = try StudyMockServer()
+        server.favoriteWordIDs = ["101"]
+        let harness = try NetworkTestHarness(handler: server.handle)
+        let model = StudyModel(service: studyTestService(harness))
+        await model.loadIfNeeded()
+
+        let (window, _) = try host(StudyView(model: model), harness: harness)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitUntil(window, stage: "卡片收藏按钮挂载并读取生词本状态") {
+            self.element("study.favorite", in: window) != nil
+                && harness.requests.contains { $0.url?.path == "/api/v1/me/words" }
+        }
+        try assertVisible("study.favorite", in: window)
+
+        // 直接通过卡片收藏按钮复用的 DictionaryNotebookStateModel 校验读取与切换接口契约。
+        let favoriteModel = DictionaryNotebookStateModel(wordID: "101", service: model.dictionaryService)
+        await favoriteModel.load()
+        XCTAssertTrue(favoriteModel.hasLoaded)
+        XCTAssertTrue(favoriteModel.favorite)
+
+        await favoriteModel.toggleFavorite()
+        XCTAssertFalse(favoriteModel.favorite)
+        XCTAssertEqual(server.favoriteUpdates.last?.wordId, "101")
+        XCTAssertEqual(server.favoriteUpdates.last?.favorite, false)
+
+        await favoriteModel.toggleFavorite()
+        XCTAssertTrue(favoriteModel.favorite)
+        XCTAssertEqual(server.favoriteUpdates.last?.favorite, true)
     }
 
     func testDismissingSpellingKeyboardKeepsLettersUntilLeavingCard() async throws {
@@ -85,7 +245,7 @@ final class StudyPageLayoutTests: XCTestCase {
         signal.dismiss()
         try await waitUntil(window, stage: "卡外点击收起焦点") { !input.isFirstResponder }
         XCTAssertEqual(model.answer, "unfinished")
-        XCTAssertNotNil(element("study.spelling.letters", in: window))
+        XCTAssertNotNil(element("study.spelling.answer", in: window))
         XCTAssertNil(element("study.spelling.solution", in: window), "输入过程中不能揭晓正确拼写")
         XCTAssertTrue(input.becomeFirstResponder())
         try await waitUntil(window, stage: "重新聚焦保留草稿") { input.isFirstResponder }
@@ -152,27 +312,14 @@ final class StudyPageLayoutTests: XCTestCase {
         XCTAssertFalse(pronunciation.isBusy, "离开卡片后不能继续后台播放")
     }
 
-    private func assertSpellingSubmitVisible(answer: String, correct: Bool) async throws {
-        let server = try StudyMockServer()
-        let harness = try NetworkTestHarness(handler: server.handle)
-        let model = StudyModel(service: studyTestService(harness))
-        await model.loadIfNeeded()
-        model.changeMode(.spelling)
-        model.updateAnswer(answer)
-        await model.checkSpelling()
-        XCTAssertEqual(model.spellingCheck?.correct, correct)
-        XCTAssertTrue(model.canSubmitSpelling)
-        let (window, _) = try host(StudyView(model: model), harness: harness)
-        defer { window.isHidden = true; window.rootViewController = nil }
-        try await waitUntil(window) { self.element("study.spelling.next", in: window) != nil }
-        XCTAssertLessThanOrEqual(try frame("study.header", in: window).height, 40)
-        XCTAssertLessThanOrEqual(try frame("study.modes", in: window).height, 40)
-        // 拼写模式下分段行右侧替换为“单词中心”入口，必须完整留在安全区内且不拉高分段行。
-        try assertVisible("study.wordsCenter", in: window)
-        try assertVisible("study.spelling.solution", in: window)
-        try assertVisible("study.spelling.next", in: window)
-        XCTAssertGreaterThanOrEqual(try frame("study.spelling.next", in: window).height, 44)
-        if !correct { try assertVisible("study.spelling.correction", in: window) }
+    private func assertOnlyInnerCardScrollViews(cardFrame: CGRect, in window: UIWindow,
+                                                file: StaticString = #filePath, line: UInt = #line) {
+        for scrollView in descendants(window).compactMap({ $0 as? UIScrollView }) {
+            let scrollFrame = scrollView.convert(scrollView.bounds, to: window)
+            XCTAssertTrue(cardFrame.insetBy(dx: -2, dy: -2).contains(scrollFrame),
+                          "页面只允许卡片内部独立滚动，外层不得滚动：scroll=\(scrollFrame)，card=\(cardFrame)",
+                          file: file, line: line)
+        }
     }
 
     private func host<Content: View>(_ content: Content, harness: NetworkTestHarness) throws
@@ -184,9 +331,8 @@ final class StudyPageLayoutTests: XCTestCase {
             notificationCenter: NotificationCenter(), sessionContext: context
         )), sessionContext: context)
         let controller = UIHostingController(rootView: AnyView(content.environmentObject(session)))
-        // 模拟根页已为自绘底栏扣除的空间；这里不复制或修改 RootTabView 的实现。
-        // 胶囊 46pt + 内部上下各 4pt + 外侧顶部 4pt；底边不再额外抬高。
-        controller.additionalSafeAreaInsets.bottom = 58
+        // 模拟根页已为自绘底栏扣除的空间（按最新 CapsuleTabBar：项高 50 + 上下内边距各 5 + 顶外距 5 = 65pt）。
+        controller.additionalSafeAreaInsets.bottom = 65
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 375, height: 667)

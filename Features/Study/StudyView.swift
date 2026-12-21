@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 学习页“单词工具”弹层与顶栏跳转使用的目标路由。
-/// 使用显式路径枚举配合 NavigationStack(path:)，在 iOS 16 上稳定支持从底部弹层关闭后再推入二级页面。
+/// 学习页顶栏、单词工具弹层与闪卡「完整释义」共用的二级路由。
+/// 使用显式路径枚举配合 `NavigationStack(path:)`，在 iOS 16 上稳定支持关闭底部弹层后再推入目标页面。
 private enum StudyToolDestination: Hashable {
     case wordsCenter
     case dictionary
@@ -9,65 +9,61 @@ private enum StudyToolDestination: Hashable {
     case notebook
     case matching
     case grammar
+    case wordDetail(wordID: String)
 }
 
-/// 根布局已经扣除底栏和键盘；本页将紧凑顶栏、进度、伸缩卡片和评分按顺序排在安全区内。
+/// 单词学习主页面（对齐原型 `study` 与 `spell` 两页）：
+/// - 顶栏：左「单词」标题 + 右 2 个 44×44 图标按钮（生词本 / 单词工具）；
+/// - 模式行：左圆角分段控件（闪卡 | 拼写）+ 右动态控件（闪卡为「沉浸 + Switch」，拼写为「单词中心」）；
+/// - 进度行：已学 N + 6pt 胶囊细进度条 + 剩余 M + 范围按钮（今日/复习，弹出底部「学习范围」sheet）；
+/// - 中央伸缩卡片区 + 底部卡外统一评分热区（闪卡揭晓后显示 4 档，拼写判定后显示 3 档或重来提交钮）。
 @MainActor
 struct StudyView: View {
     @ObservedObject var model: StudyModel
-    /// 可选传入的聚合页依赖：主 Tab 与外部入口传入后，可从本页直接进入 P2 新版“单词中心”。
+    /// 可选传入的聚合页依赖：主 Tab 与外部入口传入后，可从本页直接进入 P2 单词中心。
     /// 默认 nil 以保持单测直接构造 `StudyView(model: model)` 的兼容性。
     var hubs: LearningHubDependencies? = nil
-    /// 当本页本身是从“单词中心”弹层打开时，传入关闭动作即可返回，避免页面反复嵌套。
+    /// 当本页本身是从「单词中心」弹层打开时，传入关闭动作直接返回，避免页面反复嵌套。
     var onOpenWordsCenter: (() -> Void)? = nil
     @State private var toolPath: [StudyToolDestination] = []
     @State private var showingTools = false
+    @State private var showingScopeSheet = false
     @State private var showingPreviousCard = false
     @State private var showingHelp = false
     @State private var showingError = false
     @State private var isSpellingEditing = false
     @State private var dismissKeyboardSignal = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         NavigationStack(path: $toolPath) {
             VStack(spacing: Tokens.Spacing.xxs) {
                 header
-                // 编辑时让出分段行的高度；这只改变布局，不重建模型，也不清除已输入的字母。
+                // 拼写编辑聚焦时收起模式行腾出纵向空间；这只影响布局，不会重建模型或清空已输入的字母。
                 if !isSpellingEditing { modePickers }
                 progress
                 status
                 GeometryReader { geometry in
                     ZStack { cardContent(size: geometry.size) }
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                        // 动画放在身份不变的容器上，新旧卡才会共同参加切词转场。
+                        // 动画挂在身份不变的容器上，新旧卡才会共同参加切词转场。
                         .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.currentCard?.id)
                 }
-                if model.showsRatings, model.currentCard != nil {
-                    StudyRatingButtons(
-                        canRate: model.canRate,
-                        intervalText: { model.preview?.intervalText(for: $0) ?? "读取中…" },
-                        identifierPrefix: "study", compact: true
-                    ) { rating in
-                        Task { await model.rate(rating) }
-                    }
-                }
+                bottomActionArea
             }
             .designFont(Tokens.Typography.bodySize, relativeTo: .body)
             .padding(.horizontal, Tokens.Spacing.md)
             .padding(.vertical, Tokens.Spacing.xxs)
             .background {
-                // 只有卡片外的空白接收这个点击；TextField 自己的光标、选择和粘贴仍正常工作。
+                // 只有卡片外的空白接收收键盘点击；TextField 自身的光标、选区与粘贴不受影响。
                 Tokens.Colors.background
                     .contentShape(Rectangle())
                     .onTapGesture { dismissKeyboardSignal += 1 }
             }
-            .overlay(alignment: .topTrailing) {
-                if showingHelp { helpBubble.padding(Tokens.Spacing.sm) }
-            }
             .navigationTitle("单词")
             .navigationBarTitleDisplayMode(.inline)
-            // 系统导航栏高度固定，根页使用 36pt 自绘标题行；推入的二级页面统一显式恢复系统返回栏。
+            // 根页使用自绘紧凑标题行；推入的二级页面统一显式恢复系统导航返回栏。
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: StudyToolDestination.self) { destination in
                 toolDestinationView(destination)
@@ -76,11 +72,15 @@ struct StudyView: View {
             .task(id: model.scope) { await model.loadIfNeeded() }
             .onChange(of: model.currentCard?.id) { _ in isSpellingEditing = false }
             .onChange(of: model.mode) { _ in isSpellingEditing = false }
-            .sheet(isPresented: $showingTools) {
-                toolsSheet
-            }
+            .sheet(isPresented: $showingTools) { toolsSheet }
+            .sheet(isPresented: $showingScopeSheet) { scopeSheet }
             .sheet(isPresented: $showingPreviousCard) {
                 if let card = model.lastCompletedCard { StudyPreviousCardView(card: card) }
+            }
+            .alert("操作说明", isPresented: $showingHelp) {
+                Button("知道了", role: .cancel) { }
+            } message: {
+                Text("点卡片翻面，点音标听发音。左右滑动只浏览，不会记录成绩。翻面后点下方四个按钮之一评分；拼写答对后也可自选回忆难度。")
             }
             .alert("学习提示", isPresented: $showingError) {
                 Button("知道了", role: .cancel) { }
@@ -90,18 +90,20 @@ struct StudyView: View {
         }
     }
 
-    /// 顶栏按原型收口为左侧标题 + 右侧 2 个图标（生词本 + 单词工具），
-    /// 既有语法、配对、词书、查词、操作说明全部收纳进“单词工具”底部弹层，不删除任何入口。
+    /// 顶栏（对齐原型）：左「单词」18pt 半粗体标题 + 右仅 2 个 44×44 圆形热区按钮（生词本 + 单词工具）。
     private var header: some View {
         HStack(spacing: Tokens.Spacing.xxs) {
             Text("单词")
-                .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .semibold)
+                .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
                 .foregroundStyle(Tokens.Colors.textPrimary)
             Spacer(minLength: Tokens.Spacing.xs)
             Button {
                 openTool(.notebook)
             } label: {
-                Image(systemName: "bookmark").frame(width: 44, height: 36)
+                Image(systemName: "bookmark")
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                    .contentShape(Circle())
             }
             .accessibilityLabel("生词本")
             .accessibilityIdentifier("study.notebook")
@@ -109,7 +111,10 @@ struct StudyView: View {
             Button {
                 showingTools = true
             } label: {
-                Image(systemName: "ellipsis").frame(width: 44, height: 36)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
+                    .contentShape(Circle())
             }
             .accessibilityLabel("单词工具")
             .accessibilityIdentifier("study.tools")
@@ -120,171 +125,366 @@ struct StudyView: View {
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboardSignal += 1 })
     }
 
+    /// 模式切换行（对齐原型）：
+    /// - 左侧：`闪卡 | 拼写` 圆角分段控件（轨道圆角 12pt 内边距 3pt，项圆角 10pt 最小高 35pt）；
+    /// - 右侧：闪卡模式为「沉浸 + 48×29 Switch」，拼写模式切换为可点的「单词中心」链接按钮。
     private var modePickers: some View {
-        HStack(spacing: Tokens.Spacing.xs) {
-            capsule {
-                ForEach(StudyModel.Mode.allCases, id: \.self) { mode in
-                    segment(mode.rawValue, selected: model.mode == mode) { model.changeMode(mode) }
-                }
-            }
-            .disabled(!model.canChangeMode)
-            .accessibilityIdentifier("study.mode")
+        HStack(spacing: Tokens.Spacing.sm) {
+            modeSegmentedControl
+                .disabled(!model.canChangeMode)
+                .accessibilityIdentifier("study.mode")
 
             if model.mode == .spelling {
-                // 原型要求：拼写模式右侧不再放置置灰的“学习/沉浸”胶囊，改为直达“单词中心”的快捷链接。
-                Spacer(minLength: Tokens.Spacing.xs)
                 Button(action: openWordsCenter) {
-                    HStack(spacing: Tokens.Spacing.xxs) {
-                        Text("单词中心")
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .padding(.horizontal, Tokens.Spacing.sm)
-                    .frame(minHeight: 36)
-                    .contentShape(Rectangle())
+                    Text("单词中心")
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .semibold)
+                        .foregroundStyle(Tokens.Colors.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .padding(.horizontal, Tokens.Spacing.xs)
+                        .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel("单词中心")
-                .accessibilityIdentifier("study.wordsCenter")
                 .studyMeasured("study.wordsCenter")
             } else {
-                capsule {
-                    segment("学习", selected: !model.isImmersive) { model.setImmersive(false) }
-                    segment("沉浸", selected: model.isImmersive) { model.setImmersive(true) }
-                }
-                .accessibilityIdentifier("study.presentation")
+                immersiveSwitchControl
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
         .studyMeasured("study.modes")
     }
 
-    private func capsule<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 0, content: content)
-            .padding(2)
-            .background(Tokens.Colors.card, in: Capsule())
+    /// 左侧圆角分段控件：选中项采用 Speaker 页面底色 + 主文字加粗 + 细边框，大字号自动微缩避免折行。
+    private var modeSegmentedControl: some View {
+        let trackShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let segmentFontSize: CGFloat = dynamicTypeSize >= .accessibility1 ? 13 : Tokens.Typography.labelSmall.size
+        return HStack(spacing: 0) {
+            ForEach(StudyModel.Mode.allCases, id: \.self) { mode in
+                let selected = model.mode == mode
+                let itemShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                Button {
+                    model.changeMode(mode)
+                } label: {
+                    Text(mode.rawValue)
+                        .designFont(segmentFontSize, relativeTo: .subheadline, weight: selected ? .semibold : .medium)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, minHeight: 35)
+                        .foregroundStyle(selected ? Tokens.Colors.textPrimary : Tokens.Colors.textTertiary)
+                        .background {
+                            if selected {
+                                itemShape
+                                    .fill(Tokens.Colors.background)
+                                    .overlay { itemShape.strokeBorder(Tokens.Colors.border, lineWidth: 1) }
+                            }
+                        }
+                        .contentShape(itemShape)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Tokens.Colors.card, in: trackShape)
+        .overlay {
+            trackShape.strokeBorder(Tokens.Colors.border, lineWidth: 1)
+        }
     }
 
-    private func segment(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline,
-                            weight: selected ? .semibold : .regular)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, minHeight: 32)
-                .background(selected ? Tokens.Colors.primary : .clear, in: Capsule())
-                .foregroundStyle(selected ? Tokens.Colors.onPrimary : Tokens.Colors.textPrimary)
+    /// 闪卡模式右侧的「沉浸 + Switch」控件：
+    /// 尺寸严格按原型（轨道 48×29pt，白球 23×23pt），配色严格使用 Speaker 主色与边框色（不抄原型绿），
+    /// 并通过 `.accessibilityRepresentation` 向 VoiceOver 暴露原生开关语义。
+    private var immersiveSwitchControl: some View {
+        let isOn = model.isImmersive
+        return Button {
+            model.setImmersive(!isOn)
+        } label: {
+            HStack(spacing: 6) {
+                Text("沉浸")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .medium)
+                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .lineLimit(1)
+                Capsule()
+                    .fill(isOn ? Tokens.Colors.primary : Tokens.Colors.border)
+                    .overlay(alignment: isOn ? .trailing : .leading) {
+                        Circle()
+                            .fill(Tokens.Colors.onPrimary)
+                            .frame(width: 23, height: 23)
+                            .padding(3)
+                    }
+                    .overlay {
+                        Capsule().strokeBorder(Tokens.Colors.border, lineWidth: isOn ? 0 : 1)
+                    }
+                    .frame(width: 48, height: 29)
+                    .animation(reduceMotion ? nil : Tokens.Motion.standard, value: isOn)
+            }
+            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityRepresentation {
+            Toggle("沉浸", isOn: Binding(get: { model.isImmersive }, set: { model.setImmersive($0) }))
+                .toggleStyle(.switch)
+        }
+        .studyMeasured("study.presentation")
     }
 
+    /// 进度与学习范围行（对齐原型）：已学 N + 6pt 胶囊进度条 + 剩余 M + 范围按钮（今日/复习 ⌄）。
     private var progress: some View {
-        HStack(spacing: Tokens.Spacing.xs) {
-            // 左边只读已确认评分数，右边读队列剩余数；浏览切词不会改变这两个数字。
-            Text("\(model.completedCount)")
+        let remaining = max(0, model.totalCount - model.completedCount)
+        let fraction = model.totalCount > 0
+            ? min(1, max(0, Double(model.completedCount) / Double(model.totalCount)))
+            : 0
+        return HStack(spacing: Tokens.Spacing.xs) {
+            // 左边只读已确认评分数，右边读队列剩余数；滑动浏览切词不会改变这两个数字。
+            Text("已学 \(model.completedCount)")
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(Tokens.Colors.textTertiary)
                 .accessibilityLabel("已学 \(model.completedCount) 词")
                 .studyMeasured("study.progress.learned")
-            ProgressView(value: Double(model.completedCount), total: Double(max(1, model.totalCount)))
-                .tint(Tokens.Colors.primary)
-                .accessibilityLabel("学习进度")
-                .studyMeasured("study.progress.bar")
-            Text("\(max(0, model.totalCount - model.completedCount))")
+
+            // 6pt 高胶囊细进度条（对齐原型 `.track`），使用 Speaker 浅蓝轨道 + 主蓝填充。
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Tokens.Colors.surfaceBlue)
+                    Capsule()
+                        .fill(Tokens.Colors.primary)
+                        .frame(width: max(0, proxy.size.width * fraction))
+                }
+            }
+            .frame(minWidth: 30, maxWidth: .infinity, minHeight: 6, maxHeight: 6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("学习进度")
+            .accessibilityValue("\(Int((fraction * 100).rounded()))%")
+            .studyMeasured("study.progress.bar")
+
+            Text("剩余 \(remaining)")
                 .monospacedDigit()
-                .accessibilityLabel("剩余 \(max(0, model.totalCount - model.completedCount)) 词")
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .accessibilityLabel("剩余 \(remaining) 词")
                 .studyMeasured("study.progress.remaining")
-            scopeMenu
-                .studyMeasured("study.progress.scope")
+
+            Button {
+                dismissKeyboardSignal += 1
+                showingScopeSheet = true
+            } label: {
+                HStack(spacing: 3) {
+                    Text(model.scope == .due ? "复习" : "今日")
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(Tokens.Colors.primary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("学习范围：\(model.scope.rawValue)")
+            .accessibilityIdentifier("study.scope")
+            .studyMeasured("study.progress.scope")
         }
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-        .foregroundStyle(Tokens.Colors.textPrimary)
         .accessibilityIdentifier("study.progress")
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboardSignal += 1 })
     }
 
-    private var scopeMenu: some View {
-        Menu {
-            Picker("学习范围", selection: Binding(get: { model.scope }, set: { scope in
-                Task { await model.load(scope: scope) }
-            })) {
-                ForEach(StudyModel.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .disabled(!model.canReload)
-            // 单词中心入口已统一收拢到下方 hasWordsCenterEntry（通过 toolPath 推入 LearningHubView），
-            // 这里不再重复挂载旧的 NavigationLink，避免菜单里出现两个“单词中心”。
-            Button {
-                Task { await model.load(scope: model.scope) }
-            } label: {
-                Label("刷新卡片与间隔", systemImage: "arrow.clockwise")
-            }
-            .disabled(!model.canReload)
-            if model.lastCompletedCard != nil {
-                Button("回看上一词") { showingPreviousCard = true }
-            }
-            Divider()
-            if hasWordsCenterEntry {
-                Button(action: openWordsCenter) {
-                    Label("单词中心", systemImage: "character.book.closed")
+    /// 卡片外下方的统一拇指评分/提交热区：
+    /// - 闪卡模式：翻面前隐藏（留 14pt 间距），揭晓后显示 4 档评分按钮；
+    /// - 拼写模式：判定前隐藏（非编辑态留 14pt 间距），判定后统一展示 3 档自评或重来/重试提交按钮。
+    @ViewBuilder
+    private var bottomActionArea: some View {
+        if model.currentCard != nil {
+            if model.mode == .flashcard {
+                if model.showsAnswer {
+                    StudyRatingButtons(
+                        canRate: model.canRate,
+                        intervalText: { model.preview?.intervalText(for: $0) ?? "读取中…" },
+                        identifierPrefix: "study",
+                        compact: true
+                    ) { rating in
+                        Task { await model.rate(rating) }
+                    }
+                    .padding(.top, Tokens.Spacing.sm)
+                    .padding(.bottom, 5)
+                } else {
+                    Spacer().frame(height: 14)
                 }
-                .accessibilityIdentifier("study.scope.wordsCenter")
+            } else if let check = model.spellingCheck {
+                spellingBottomAction(correct: check.correct)
+                    .padding(.top, Tokens.Spacing.sm)
+                    .padding(.bottom, 5)
+            } else if !isSpellingEditing {
+                Spacer().frame(height: 14)
             }
-            Button {
-                openTool(.wordbook)
-            } label: {
-                Label("词书管理", systemImage: "books.vertical")
-            }
-            .accessibilityIdentifier("study.wordbook")
-        } label: {
-            HStack(spacing: Tokens.Spacing.xxs) {
-                Text(model.scope.rawValue)
-                Image(systemName: "chevron.down").font(.caption2)
-            }
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(minHeight: 32)
         }
-        .accessibilityIdentifier("study.scope")
     }
 
-    /// 底部“单词工具”弹层：收纳单词中心、查词、词书管理、词汇配对、语法练习与操作说明。
-    private var toolsSheet: some View {
+    /// 拼写判定后的卡外底部操作区：
+    /// 1) 存在 pending 失败提交时，只能重发原幂等 UUID，展示「重试保存成绩」；
+    /// 2) 首答正确时，展示 3 档评分按钮（困难/良好/简单，遵循后端首对不可选 Again），点即选中并提交；
+    /// 3) 首答错误时，展示「重来 · <间隔> · 下一词」主按钮，按既有 Again 协议保存。
+    @ViewBuilder
+    private func spellingBottomAction(correct: Bool) -> some View {
+        if model.hasPendingReview {
+            Button {
+                dismissKeyboardSignal += 1
+                Task { await model.retryReview() }
+            } label: {
+                Text(model.isSubmitting ? "正在保存…" : "重试保存成绩")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.appPrimary)
+            .disabled(model.isSubmitting)
+            .studyMeasured("study.spelling.next")
+        } else if correct {
+            StudyRatingButtons(
+                canRate: model.canSubmitSpelling,
+                intervalText: { model.preview?.intervalText(for: $0) ?? "读取中…" },
+                identifierPrefix: "study.spelling",
+                compact: true,
+                ratings: model.shownSpellingRatings
+            ) { rating in
+                dismissKeyboardSignal += 1
+                model.selectSpellingRating(rating)
+                Task { await model.submitSpelling() }
+            }
+        } else {
+            Button {
+                dismissKeyboardSignal += 1
+                Task { await model.submitSpelling() }
+            } label: {
+                Text(model.isSubmitting ? "正在保存…" : "重来 · \(model.spellingIntervalText) · 下一词")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.appPrimary)
+            .disabled(!model.canSubmitSpelling)
+            .accessibilityHint("首次答错按重来保存，纠错不改变成绩")
+            .studyMeasured("study.spelling.next")
+        }
+    }
+
+    /// 底部「学习范围」弹层（对齐原型 `sheet('学习范围')`）：
+    /// 包含今日学习、到期复习、单词中心，并保留 iOS 既有的「刷新卡片与间隔」与「回看上一词」业务操作。
+    private var scopeSheet: some View {
         NavigationStack {
             List {
-                Section("学习入口") {
-                    if hasWordsCenterEntry {
-                        toolRow(title: "单词中心", subtitle: "今日学习、复习与词汇工具", symbol: "character.book.closed",
-                                identifier: "study.tools.wordsCenter") {
-                            showingTools = false
-                            openWordsCenter()
+                Section("学习范围") {
+                    ForEach(StudyModel.Scope.allCases, id: \.self) { scope in
+                        Button {
+                            showingScopeSheet = false
+                            Task { await model.load(scope: scope) }
+                        } label: {
+                            HStack(spacing: Tokens.Spacing.sm) {
+                                sheetIconTile(symbol: scope == .all ? "rectangle.stack" : "clock")
+                                Text(scope.rawValue)
+                                    .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
+                                    .foregroundStyle(Tokens.Colors.textPrimary)
+                                Spacer(minLength: 0)
+                                if model.scope == scope {
+                                    Image(systemName: "checkmark")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Tokens.Colors.primary)
+                                }
+                            }
+                            .frame(minHeight: 53)
+                            .contentShape(Rectangle())
                         }
-                    }
-                    toolRow(title: "查词", subtitle: "搜索单词、释义与发音", symbol: "magnifyingglass",
-                            identifier: "study.tools.dictionary") {
-                        openTool(.dictionary)
-                    }
-                    toolRow(title: "词书管理", subtitle: "选择词书、导入与词库管理", symbol: "books.vertical",
-                            identifier: "study.tools.wordbook") {
-                        openTool(.wordbook)
+                        .buttonStyle(.plain)
+                        .disabled(!model.canReload)
+                        .accessibilityIdentifier("study.scope.\(scope == .all ? "today" : "due")")
                     }
                 }
                 .listRowBackground(Tokens.Colors.card)
 
-                Section("更多练习与帮助") {
-                    toolRow(title: "词汇配对", subtitle: "通过词义配对巩固记忆", symbol: "square.grid.2x2",
-                            identifier: "study.matching") {
+                Section("快捷操作") {
+                    if hasWordsCenterEntry {
+                        toolRow(title: "单词中心", subtitle: "查看今日学习、复习与全部词汇工具",
+                                symbol: "square.grid.2x2", identifier: "study.scope.wordsCenter") {
+                            showingScopeSheet = false
+                            openWordsCenter()
+                        }
+                    }
+                    toolRow(title: "刷新卡片与间隔", subtitle: "重新同步当前范围的队列与 FSRS 预览",
+                            symbol: "arrow.clockwise", identifier: "study.scope.refresh") {
+                        showingScopeSheet = false
+                        Task { await model.load(scope: model.scope) }
+                    }
+                    .disabled(!model.canReload)
+
+                    if model.lastCompletedCard != nil {
+                        toolRow(title: "回看上一词", subtitle: "查看刚刚已保存的单词与评分结果",
+                                symbol: "arrow.uturn.backward", identifier: "study.scope.previous") {
+                            showingScopeSheet = false
+                            showingPreviousCard = true
+                        }
+                    }
+                }
+                .listRowBackground(Tokens.Colors.card)
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Tokens.Colors.background)
+            .foregroundStyle(Tokens.Colors.textPrimary)
+            .tint(Tokens.Colors.primary)
+            .navigationTitle("学习范围")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showingScopeSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    /// 底部「单词工具」弹层（对齐原型 `sheet('单词工具')`）：
+    /// 6 项完整入口：①单词中心 ②查词 ③词书管理 ④词汇配对 ⑤语法练习 ⑥操作说明。
+    private var toolsSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if hasWordsCenterEntry {
+                        toolRow(title: "单词中心", subtitle: "今日学习、复习与词汇工具",
+                                symbol: "square.grid.2x2", identifier: "study.tools.wordsCenter") {
+                            showingTools = false
+                            openWordsCenter()
+                        }
+                    }
+                    toolRow(title: "查词", subtitle: "搜索单词、释义与发音",
+                            symbol: "magnifyingglass", identifier: "study.tools.dictionary") {
+                        openTool(.dictionary)
+                    }
+                    toolRow(title: "词书管理", subtitle: "选择词书、导入与词库管理",
+                            symbol: "books.vertical", identifier: "study.tools.wordbook") {
+                        openTool(.wordbook)
+                    }
+                    toolRow(title: "词汇配对", subtitle: "通过词义配对巩固记忆",
+                            symbol: "rectangle.grid.2x2", identifier: "study.matching") {
                         openTool(.matching)
                     }
-                    toolRow(title: "语法练习", subtitle: "浏览语法知识与练习", symbol: "text.book.closed",
-                            identifier: "study.grammar") {
+                    toolRow(title: "语法练习", subtitle: "浏览语法知识与练习",
+                            symbol: "pencil.and.outline", identifier: "study.grammar") {
                         openTool(.grammar)
                     }
-                    toolRow(title: "操作说明", subtitle: "查看闪卡、沉浸与拼写手势说明", symbol: "questionmark.circle",
-                            identifier: "study.help") {
+                    toolRow(title: "操作说明", subtitle: "查看翻面、听音、滑动切词与评分说明",
+                            symbol: "eye", identifier: "study.help") {
                         showingTools = false
                         showingHelp = true
                     }
@@ -308,15 +508,13 @@ struct StudyView: View {
         .presentationDragIndicator(.visible)
     }
 
+    /// 底部弹层列表行：对齐原型 `.sheet .item { min-height: 53px }` 与 `40×40` 浅蓝图标底块。
     private func toolRow(title: String, subtitle: String, symbol: String,
                          identifier: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: Tokens.Spacing.sm) {
-                Image(systemName: symbol)
-                    .foregroundStyle(Tokens.Colors.primary)
-                    .frame(width: 28)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                sheetIconTile(symbol: symbol)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
                         .foregroundStyle(Tokens.Colors.textPrimary)
@@ -330,11 +528,21 @@ struct StudyView: View {
                     .foregroundStyle(Tokens.Colors.textTertiary)
                     .accessibilityHidden(true)
             }
-            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+            .frame(minHeight: 53)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)
+    }
+
+    /// 弹层行左侧的 40×40 圆角图标底块：统一采用 Speaker `surfaceBlue` + `primary`。
+    private func sheetIconTile(symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 18, weight: .medium))
+            .foregroundStyle(Tokens.Colors.primary)
+            .frame(width: 40, height: 40)
+            .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .accessibilityHidden(true)
     }
 
     private var hasWordsCenterEntry: Bool {
@@ -375,6 +583,8 @@ struct StudyView: View {
             MatchingView(service: model.matchingService)
         case .grammar:
             GrammarView(service: model.grammarService)
+        case .wordDetail(let wordID):
+            DictionaryWordDetailView(wordID: wordID, service: model.dictionaryService)
         }
     }
 
@@ -390,8 +600,8 @@ struct StudyView: View {
                     Task {
                         if model.hasPendingReview { await model.retryReview() }
                         else if model.mode == .spelling, model.firstAnswer != nil {
-                            // 已冻结拼写不允许刷新卡片；错误行应重试原判定或纠错，不能调用被锁住的刷新。
-                            if model.spellingCheck == nil { await model.checkSpellingAndAdvance() }
+                            // 已冻结首次答案不允许刷新卡片；只重试首次判定或纠错，停留在结果态等待用户自评。
+                            if model.spellingCheck == nil { await model.checkSpelling() }
                             else { await model.checkCorrection() }
                         } else if model.currentCard != nil { await model.retryCard() }
                         else { await model.load(scope: model.scope) }
@@ -404,6 +614,7 @@ struct StudyView: View {
         } else if !model.schedulingEnabled {
             Text("自动调度未开启，当前仅可浏览。")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                .foregroundStyle(Tokens.Colors.textTertiary)
         }
     }
 
@@ -418,7 +629,11 @@ struct StudyView: View {
                 } else {
                     StudyFlashcardView(
                         card: card, word: model.word, model: model, width: size.width,
-                        isShowingPreviousCard: showingPreviousCard, navigate: navigate
+                        isShowingPreviousCard: showingPreviousCard,
+                        onOpenDefinition: { wordID in
+                            openTool(.wordDetail(wordID: wordID))
+                        },
+                        navigate: navigate
                     )
                 }
             }
@@ -452,22 +667,6 @@ struct StudyView: View {
         } else {
             Task { await model.navigate(direction) }
         }
-    }
-
-    private var helpBubble: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Text("左右滑卡或点边缘箭头切词，浏览不计分。")
-            Text("学习：点单词和音标听发音，点下半区翻面；背面点卡听音，左上角翻回。")
-            Text("沉浸：直接看释义，整卡点按听音。拼写：答对保存后自动下一词，答错看答案再评分。")
-            Button("知道了") { showingHelp = false }
-                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-        }
-        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-        .padding(Tokens.Spacing.md)
-        .frame(maxWidth: 280, alignment: .leading)
-        .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.bubble))
-        .shadow(radius: 4)
-        .accessibilityIdentifier("study.help.bubble")
     }
 }
 

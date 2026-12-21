@@ -1,14 +1,16 @@
 import SwiftUI
 
-/// 拼写卡只在判定后创建正确答案文字；听发音按钮也不把单词或音标放进辅助功能标签。
-/// 页面负责发送卡外点击信号，本卡只收起焦点，不因键盘显隐重置已经输入的字母。
+/// 拼写练习卡片（对齐原型 `.flash` 单输入框与判定后反馈结构）：
+/// - 共用 `StudyCardShell` 呈现顶行（来源/序号/收藏）、可滚动中区与底行（上一词 / 左右滑动切换单词 / 下一词）；
+/// - 判定前只在卡内展示中文题面、听发音按钮、单行居中英文输入框与「检查拼写」主按钮，绝不泄露单词或音标；
+/// - 判定后卡内展示对错反馈（首答错误同时提供可选纠错框），最终评分/下一词按钮统一移至 `StudyView` 卡外下方。
 @MainActor
 struct SpellingCardView: View {
     @ObservedObject var model: StudyModel
     var dismissKeyboardSignal: Int
     var navigate: (StudySwipeDirection) -> Void
     var onEditingChanged: (Bool) -> Void
-    // 记录这份视图所属的卡片，退出转场延迟触发时不能清掉下一词的草稿。
+    /// 记录本视图绑定的卡片 ID，防止退出转场延迟回调时误清下一词的草稿。
     private let cardID: String?
     @GestureState private var drag = StudyCardGesture()
     @StateObject private var pronunciation: DictionaryPronunciationModel
@@ -28,57 +30,42 @@ struct SpellingCardView: View {
         self.navigate = navigate
         self.onEditingChanged = onEditingChanged
         cardID = model.currentCard?.id
-        // 与闪卡共用词典的真人音频和 TTS 回退；注入入口便于播放器生命周期测试。
+        // 与闪卡共用词典真人音频与 TTS 回退；保留注入入口便于播放器生命周期测试。
         _pronunciation = StateObject(wrappedValue: pronunciation ?? DictionaryPronunciationModel(service: model.dictionaryService))
     }
 
     var body: some View {
         GeometryReader { geometry in
-            let compact = geometry.size.height < 300
-            VStack(spacing: Tokens.Spacing.xs) {
-                if compact {
-                    // 键盘占用高度时将听音放在题面右侧，左侧同宽留白让释义仍位于卡片正中。
-                    HStack(spacing: Tokens.Spacing.xxs) {
-                        Color.clear.frame(width: Tokens.TabBar.minimumTouchSize, height: 1)
-                        prompt(compact: true, width: geometry.size.width)
-                        pronunciationButton(compact: true)
-                    }
-                } else {
-                    prompt(compact: false, width: geometry.size.width)
-                    pronunciationButton(compact: false)
+            let currentWordID = model.currentCard?.wordId ?? cardID ?? ""
+            StudyCardShell(
+                scopeTitle: model.scope.rawValue,
+                positionText: "\(model.currentIndex + 1) / \(max(1, model.cards.count))",
+                wordID: currentWordID,
+                dictionaryService: model.dictionaryService,
+                canGoPrevious: model.canGoPrevious,
+                canGoNext: model.canGoNext,
+                onNavigate: browse,
+                centerControl: {
+                    Text("左右滑动切换单词")
+                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                },
+                content: {
+                    spellingBody
                 }
-                Spacer(minLength: 0)
-                if let check = model.spellingCheck {
-                    result(correct: check.correct)
-                    if !check.correct { correctionForm }
-                    Spacer(minLength: 0)
-                    saveButton
-                } else {
-                    answerForm
-                    Spacer(minLength: 0)
-                }
-            }
-            .padding(.vertical, Tokens.Spacing.xs)
-            // 两侧预留导航触摸带，箭头不会盖住字母格或真实输入框。
-            .padding(.horizontal, Tokens.TabBar.minimumTouchSize)
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .background {
-                // 手势只安装在题面和空白背景，TextField 与字母横向滚动仍自行处理拖动。
-                Color.clear.contentShape(Rectangle()).gesture(cardSwipe(width: geometry.size.width))
-            }
-            .overlay {
-                StudyCardEdgeNavigation(canGoPrevious: model.canGoPrevious,
-                                        canGoNext: model.canGoNext, navigate: browse)
-            }
+            )
+            // 非编辑态下支持在卡片区域横滑切词；编辑态把水平手势留给输入框光标移动与文本选择。
+            .simultaneousGesture(cardSwipe(width: geometry.size.width))
         }
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-        .accessibilityIdentifier("study.spelling.card")
+        .studyMeasured("study.spelling.card")
         .onChange(of: focusedField) { onEditingChanged($0 != nil) }
         .onChange(of: dismissKeyboardSignal) { _ in focusedField = nil }
         .onChange(of: model.currentCard?.id) { _ in
-            // 成功评分切词时停止上一词的下载或播放，且不把旧输入焦点带入新题。
+            // 切词时停止上一词的音频播放并清除输入焦点。
             focusedField = nil
             pronunciation.stop()
         }
@@ -97,7 +84,30 @@ struct SpellingCardView: View {
         }
     }
 
-    private func prompt(compact: Bool, width: CGFloat) -> some View {
+    /// 拼写卡中区主体：题面 + 听发音 + 判定前输入框或判定后反馈区（间距对齐原型 10pt）。
+    private var spellingBody: some View {
+        VStack(spacing: 10) {
+            promptButton
+            // 只把词条交给播放器，不创建隐藏英文 Text，VoiceOver 判定前只读「听发音」。
+            SpellingPronunciationButton(
+                word: model.word,
+                model: pronunciation,
+                preferences: session.readingPreferences
+            )
+            if let check = model.spellingCheck {
+                resultSection(correct: check.correct)
+                if !check.correct {
+                    correctionForm
+                }
+            } else {
+                answerForm
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 中文释义题面按钮：超长释义时点击弹窗查看完整文本，不把英文答案混入题面。
+    private var promptButton: some View {
         Button {
             focusedField = nil
             showingPrompt = true
@@ -106,28 +116,176 @@ struct SpellingCardView: View {
                 .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
                 .tracking(Tokens.Typography.titleMedium.letterSpacing)
                 .multilineTextAlignment(.center)
-                .lineLimit(compact ? 1 : 3).minimumScaleFactor(0.8)
+                .lineLimit(focusedField != nil ? 2 : 3)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
         }
         .buttonStyle(.plain)
         .accessibilityHint("查看完整释义")
         .accessibilityIdentifier("study.spelling.prompt")
-        .simultaneousGesture(cardSwipe(width: width))
+    }
+
+    /// 判定前单行居中英文输入框 + 「检查拼写」主按钮（对齐原型 `.answer.center.eng` 与 `.primary`）。
+    private var answerForm: some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return VStack(spacing: Tokens.Spacing.sm) {
+            TextField("输入英文单词", text: Binding(get: { model.answer }, set: model.updateAnswer))
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.center)
+                .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                .submitLabel(.done)
+                .focused($focusedField, equals: .answer)
+                .disabled(!model.canEditAnswer)
+                .onSubmit(checkAnswer)
+                .padding(.vertical, 13)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(Tokens.Colors.background, in: shape)
+                .overlay {
+                    shape.strokeBorder(
+                        focusedField == .answer ? Tokens.Colors.primary : Tokens.Colors.border,
+                        lineWidth: 1
+                    )
+                }
+                .accessibilityLabel("首次拼写答案")
+                .accessibilityHint("输入英文单词后点检查拼写")
+                .studyMeasured("study.spelling.answer")
+
+            if model.answer.utf16.count > 255 {
+                Text("答案过长，请缩短后检查。")
+                    .font(.caption)
+                    .foregroundStyle(Tokens.Colors.error)
+            }
+
+            Button(action: checkAnswer) {
+                Text(model.isCheckingSpelling ? "正在判定…" : (model.firstAnswer == nil ? "检查拼写" : "重试首次拼写判定"))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.appPrimary)
+            .disabled(!model.canCheckSpelling)
+            .studyMeasured("study.spelling.check")
+        }
+    }
+
+    /// 判定后结果展示：
+    /// - 仅在服务端 practice 返回后才渲染正确答案，网络失败时不会提前泄露拼写；
+    /// - 首答正确：绿色提示 + 正确单词 + 引导用户在卡外下方选择回忆难度（困难/良好/简单）；
+    /// - 首答错误：红色提示 + 正确拼写，随后下方可做可选纠错，最终在卡外按重来提交。
+    private func resultSection(correct: Bool) -> some View {
+        VStack(spacing: Tokens.Spacing.xs) {
+            if correct {
+                Label("拼写正确", systemImage: "checkmark.circle.fill")
+                    .designFont(Tokens.Typography.labelMedium.size, relativeTo: .body, weight: .bold)
+                    .foregroundStyle(Tokens.Colors.success)
+                if let word = model.word {
+                    Text(word.word)
+                        .designFont(Tokens.Typography.titleLarge.size, relativeTo: .title2, weight: .bold)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.65)
+                        .multilineTextAlignment(.center)
+                        .studyMeasured("study.spelling.solution")
+                }
+                Text("请在下方选择回忆难度")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+            } else {
+                if let word = model.word {
+                    VStack(spacing: Tokens.Spacing.xxs) {
+                        Label("正确拼写为", systemImage: "xmark.circle.fill")
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .semibold)
+                            .foregroundStyle(Tokens.Colors.error)
+                        Text(word.word)
+                            .designFont(Tokens.Typography.titleLarge.size, relativeTo: .title2, weight: .bold)
+                            .foregroundStyle(Tokens.Colors.error)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.65)
+                            .multilineTextAlignment(.center)
+                            .studyMeasured("study.spelling.solution")
+                    }
+                } else {
+                    Label("拼写有误 · 将按重来记录", systemImage: "xmark.circle.fill")
+                        .designFont(Tokens.Typography.labelMedium.size, relativeTo: .body, weight: .semibold)
+                        .foregroundStyle(Tokens.Colors.error)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 首答错误后的可选纠错输入框：仅帮助巩固拼写，不修改冻结后的首次错误成绩。
+    private var correctionForm: some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return VStack(spacing: Tokens.Spacing.xxs) {
+            HStack(spacing: Tokens.Spacing.xs) {
+                TextField("再拼一次（可选纠错）", text: Binding(get: { model.correction }, set: model.updateCorrection))
+                    .textFieldStyle(.plain)
+                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.asciiCapable)
+                    .submitLabel(.done)
+                    .focused($focusedField, equals: .correction)
+                    .disabled(!model.canSubmitSpelling)
+                    .onSubmit(checkCorrection)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                    .background(Tokens.Colors.background, in: shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            focusedField == .correction ? Tokens.Colors.primary : Tokens.Colors.border,
+                            lineWidth: 1
+                        )
+                    }
+                    .accessibilityLabel("纠错答案，不改变首次成绩")
+                    .studyMeasured("study.spelling.correction")
+
+                Button("检查", action: checkCorrection)
+                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .padding(.horizontal, Tokens.Spacing.sm)
+                    .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+                    .background(Tokens.Colors.surfaceBlue, in: shape)
+                    .disabled(!model.canCorrectSpelling)
+                    .opacity(model.canCorrectSpelling ? 1 : 0.45)
+                    .accessibilityIdentifier("study.spelling.correct")
+            }
+
+            if model.correction.utf16.count > 255 {
+                Text("纠错答案过长，请缩短后检查。")
+                    .font(.caption)
+                    .foregroundStyle(Tokens.Colors.error)
+            } else if let check = model.correctionCheck {
+                Text(check.correct ? "纠错正确，首次成绩不变" : "还不正确，请对照答案再试")
+                    .font(.caption)
+                    .foregroundStyle(check.correct ? Tokens.Colors.success : Tokens.Colors.error)
+            }
+        }
     }
 
     private func cardSwipe(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: CGFloat(StudyCardGesture.minimumDistance))
             .updating($drag) { value, state, _ in
-                // 起拖时就冻结导航资格，网络请求结束不能让原本被禁止的拖动突然切词。
+                // 聚焦输入时不抢夺水平拖动，保留 TextField 原本的光标移动与选区交互。
+                guard focusedField == nil else { return }
                 state.update(x: Double(value.translation.width), y: Double(value.translation.height),
                              canGoPrevious: model.canGoPrevious, canGoNext: model.canGoNext,
                              canNavigate: model.canNavigate)
             }
             .onEnded { value in
-                guard let direction = drag.destination(x: Double(value.translation.width),
-                                                       y: Double(value.translation.height), width: Double(width),
-                                                       canGoPrevious: model.canGoPrevious,
-                                                       canGoNext: model.canGoNext) else { return }
+                guard focusedField == nil else { return }
+                guard let direction = drag.destination(
+                    x: Double(value.translation.width),
+                    y: Double(value.translation.height),
+                    width: Double(width),
+                    canGoPrevious: model.canGoPrevious,
+                    canGoNext: model.canGoNext
+                ) else { return }
                 browse(direction)
             }
     }
@@ -138,106 +296,11 @@ struct SpellingCardView: View {
         navigate(direction)
     }
 
-    private func pronunciationButton(compact: Bool) -> some View {
-        // 只把词条交给播放器，不创建隐藏的英文 Text；VoiceOver 判定前只会读出“听发音”。
-        SpellingPronunciationButton(word: model.word, model: pronunciation,
-                                    preferences: session.readingPreferences, compact: compact)
-    }
-
-    private var answerForm: some View {
-        VStack(spacing: Tokens.Spacing.xs) {
-            SpellingLetterInput(text: Binding(get: { model.answer }, set: model.updateAnswer),
-                                expectedCount: model.word?.word.count ?? 0,
-                                focus: $focusedField, field: .answer,
-                                isEnabled: model.canEditAnswer, onSubmit: checkAnswer)
-            if model.answer.utf16.count > 255 {
-                Text("答案过长，请缩短后检查。")
-                    .font(.caption).foregroundStyle(Tokens.Colors.error)
-            }
-            Button(action: checkAnswer) {
-                Text(model.isCheckingSpelling ? "正在判定…" : (model.firstAnswer == nil ? "检查拼写" : "重试首次拼写判定"))
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.appPrimary)
-            .disabled(!model.canCheckSpelling)
-            .studyMeasured("study.spelling.check")
-        }
-    }
-
-    private func result(correct: Bool) -> some View {
-        VStack(spacing: Tokens.Spacing.xxs) {
-            Label(correct ? "拼写正确" : "首次错误 · 按忘记评分",
-                  systemImage: correct ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .designFont(Tokens.Typography.labelMedium.size, relativeTo: .body, weight: .semibold)
-                .foregroundStyle(correct ? Tokens.Colors.success : Tokens.Colors.error)
-            if let word = model.word {
-                // 只有 practice 成功后才创建答案；判定请求失败时也不会提前揭晓正确拼写。
-                Text(word.word)
-                    .designFont(Tokens.Typography.titleLarge.size, relativeTo: .title2, weight: .bold)
-                    .lineLimit(1).minimumScaleFactor(0.6)
-                    .studyMeasured("study.spelling.solution")
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var saveButton: some View {
-        Button {
-            focusedField = nil
-            pronunciation.stop()
-            // pending 只能重发原 UUID，不能重新创建成绩；正常首错仍走既有 Again 提交规则。
-            Task {
-                if model.hasPendingReview { await model.retryReview() }
-                else { await model.submitSpelling() }
-            }
-        } label: {
-            Text(model.isSubmitting ? "正在保存…" : model.hasPendingReview ? "重试保存成绩" :
-                    model.spellingCheck?.correct == false ? "忘记 · \(model.spellingIntervalText) · 下一词" : "保存并下一词")
-                .lineLimit(1).minimumScaleFactor(0.6)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.appPrimary)
-        .disabled(model.hasPendingReview ? model.isSubmitting : !model.canSubmitSpelling)
-        .accessibilityHint("首次答错按忘记保存，纠错不改变成绩")
-        .studyMeasured("study.spelling.next")
-    }
-
-    private var correctionForm: some View {
-        VStack(spacing: Tokens.Spacing.xxs) {
-            HStack(spacing: Tokens.Spacing.xs) {
-                TextField("再拼一次（可选纠错）", text: Binding(get: { model.correction }, set: model.updateCorrection))
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.asciiCapable)
-                    .submitLabel(.done)
-                    .focused($focusedField, equals: .correction)
-                    .disabled(!model.canSubmitSpelling)
-                    .onSubmit(checkCorrection)
-                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                    .accessibilityLabel("纠错答案，不改变首次成绩")
-                    .studyMeasured("study.spelling.correction")
-                Button("检查", action: checkCorrection)
-                    .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
-                    .disabled(!model.canCorrectSpelling)
-                    .accessibilityIdentifier("study.spelling.correct")
-            }
-            if model.correction.utf16.count > 255 {
-                Text("纠错答案过长，请缩短后检查。")
-                    .font(.caption).foregroundStyle(Tokens.Colors.error)
-            } else if let check = model.correctionCheck {
-                Text(check.correct ? "纠错正确，首次成绩不变" : "还不正确，请对照答案再试")
-                    .font(.caption)
-                    .foregroundStyle(check.correct ? Tokens.Colors.success : Tokens.Colors.error)
-            }
-        }
-    }
-
+    /// 点击「检查拼写」仅执行服务端首次判定（不自动跳词），让用户看清对错反馈并在卡外选择评分。
     private func checkAnswer() {
         focusedField = nil
         pronunciation.stop()
-        Task { await model.checkSpellingAndAdvance() }
+        Task { await model.checkSpelling() }
     }
 
     private func checkCorrection() {
@@ -252,7 +315,6 @@ private struct SpellingPronunciationButton: View {
     let word: StudyWord?
     @ObservedObject var model: DictionaryPronunciationModel
     @ObservedObject var preferences: TTSReadingPreferences
-    let compact: Bool
 
     var body: some View {
         Button {
@@ -266,10 +328,12 @@ private struct SpellingPronunciationButton: View {
         } label: {
             HStack(spacing: Tokens.Spacing.xs) {
                 Image(systemName: model.isBusy ? "stop.fill" : "speaker.wave.2.fill")
-                if !compact { Text(model.isBusy ? "停止播放" : "听发音") }
+                Text(model.isBusy ? "停止播放" : "听发音")
             }
-            .designFont(Tokens.Typography.labelMedium.size, relativeTo: .body)
+            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .medium)
+            .padding(.horizontal, Tokens.Spacing.sm)
             .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(Tokens.Colors.primary)
