@@ -8,10 +8,19 @@ struct MatchingView: View {
     @StateObject private var model: MatchingModel
     @State private var roundTask: Task<Void, Never>?
     @State private var requestID = UUID()
+    #if DEBUG
+    /// 仅调试截图模式使用：设为 true 时进入页面自动抽词开局，直接展示 2 列配对网格。
+    private let debugAutoStart: Bool
 
+    init(service: MatchingService, debugAutoStart: Bool = false) {
+        self.debugAutoStart = debugAutoStart
+        _model = StateObject(wrappedValue: MatchingModel(service: service))
+    }
+    #else
     init(service: MatchingService) {
         _model = StateObject(wrappedValue: MatchingModel(service: service))
     }
+    #endif
 
     var body: some View {
         ScrollView {
@@ -38,6 +47,14 @@ struct MatchingView: View {
         .task(id: model.source) {
             if model.source == .book { await model.loadBooks() }
         }
+        #if DEBUG
+        .task {
+            // 调试截图路由请求自动开局时，首次加载即抽词进入 2 列配对网格，不改动正常点击开局流程。
+            if debugAutoStart && model.game == nil {
+                startRound()
+            }
+        }
+        #endif
         .task(id: model.game?.mismatch?.id) {
             guard let id = model.game?.mismatch?.id else { return }
             // 按既有约定短暂提示 800ms，不阻止用户继续点击；新的错配会自动取消旧倒计时。

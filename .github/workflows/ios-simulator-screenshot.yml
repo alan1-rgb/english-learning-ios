@@ -1,9 +1,9 @@
 name: iOS Simulator 截图
 
-# 只手动触发：不监听 push/PR，不打 IPA、不签名发布。
+# 只手动触发：不监听 push/PR，不打 IPA、不签名发布，绝不触发 ios-ipa.yml。
 # 用途是在没有 Mac 时借 GitHub macOS runner 起 Simulator，
-# 构建 Debug 模拟器版 App、启动并截图，产物在 run 的 artifacts 里下载。
-# 干净模拟器没有登录凭据，首屏是登录页；不会恢复验收账号或访问真实后端。
+# 构建 Debug 模拟器版 App，通过纯 #if DEBUG 离线种子模式（--debug-seed --debug-route）
+# 逐页直达截取全部主要页面的浅/深色截图并输出 manifest.json，产物在 artifacts 里下载。
 on:
   workflow_dispatch:
     inputs:
@@ -21,10 +21,15 @@ on:
           - both
           - light
           - dark
-      wait_seconds:
-        description: '启动后等待秒数再截图（0-120）'
+      routes:
+        description: '截图路由（all = 全部 29 页，或逗号分隔如 home,study-flashcard,lessons）'
         required: false
-        default: 8
+        default: all
+        type: string
+      wait_seconds:
+        description: '每页启动后等待渲染秒数（1-60，离线种子模式默认 3 秒）'
+        required: false
+        default: 3
         type: number
 
 permissions:
@@ -36,7 +41,7 @@ concurrency:
 
 jobs:
   screenshot:
-    name: 起 Simulator 并截图
+    name: 起 Simulator 并截取全页面截图
     # 与 ios-ipa.yml 一致用 arm64 runner，产出的模拟器 .app 也是 arm64，
     # 之后可直接上传 Appetize 等云模拟器手动点；Intel runner 的 x86_64 包不通用。
     runs-on: macos-15
@@ -132,18 +137,20 @@ jobs:
             -destination "platform=iOS Simulator,id=$DEVICE_ID" \
             -derivedDataPath "$PWD/build/SimDerivedData"
 
-      - name: 启动 App 并截图
+      - name: 批量启动 App 并截取全页面截图
         env:
           DEVICE_ID: ${{ steps.simulator.outputs.device_id }}
-          DEVICE_LABEL: ${{ steps.simulator.outputs.device_name }} / ${{ steps.simulator.outputs.runtime_name }}
+          DEVICE_NAME: ${{ steps.simulator.outputs.device_name }}
+          RUNTIME_NAME: ${{ steps.simulator.outputs.runtime_name }}
           APPEARANCE: ${{ inputs.appearance }}
+          ROUTES: ${{ inputs.routes }}
           WAIT_SECONDS: ${{ inputs.wait_seconds }}
         shell: bash
         run: |
           set -euo pipefail
           # 输入经环境变量传入并在此校验，不直接拼进 shell 代码。
-          if ! [[ "$WAIT_SECONDS" =~ ^[0-9]+$ ]] || (( WAIT_SECONDS > 120 )); then
-            echo "wait_seconds 必须是 0-120 的整数，收到：$WAIT_SECONDS" >&2
+          if ! [[ "$WAIT_SECONDS" =~ ^[0-9]+$ ]] || (( WAIT_SECONDS < 1 || WAIT_SECONDS > 60 )); then
+            echo "wait_seconds 必须是 1-60 的整数，收到：$WAIT_SECONDS" >&2
             exit 1
           fi
           APP_PATH="$PWD/build/SimDerivedData/Build/Products/Debug-iphonesimulator/EnglishLearning.app"
@@ -155,37 +162,18 @@ jobs:
             --time '9:41' --batteryState charged --batteryLevel 100 \
             --cellularBars 4 --wifiBars 3 || echo '状态栏 override 不支持，跳过'
           xcrun simctl install "$DEVICE_ID" "$APP_PATH"
-          screenshot() {
-            xcrun simctl io "$DEVICE_ID" screenshot "build/screenshots/$1.png"
-            test -s "build/screenshots/$1.png"
-            echo "已截图：build/screenshots/$1.png"
-          }
-          if [[ "$APPEARANCE" == 'dark' ]]; then
-            xcrun simctl ui "$DEVICE_ID" appearance dark
-          else
-            xcrun simctl ui "$DEVICE_ID" appearance light
-          fi
-          xcrun simctl launch "$DEVICE_ID" com.englishlearning.app
-          sleep "$WAIT_SECONDS"
-          if [[ "$APPEARANCE" == 'dark' ]]; then
-            screenshot 01-launch-dark
-          else
-            screenshot 01-launch-light
-          fi
-          if [[ "$APPEARANCE" == 'both' ]]; then
-            # 已运行的 App 会实时响应外观切换，等 2 秒让界面重绘完成。
-            xcrun simctl ui "$DEVICE_ID" appearance dark
-            sleep 2
-            screenshot 02-launch-dark
-          fi
-          {
-            echo '## iOS Simulator 截图'
-            echo
-            echo "- 设备：$DEVICE_LABEL"
-            echo "- 提交：$GITHUB_SHA"
-            echo '- 干净模拟器无登录凭据，首屏为登录页。'
-            ls -1 build/screenshots | sed 's/^/- /'
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -I Scripts/capture_simulator_screenshots.py \
+            --device-id "$DEVICE_ID" \
+            --bundle-id "com.englishlearning.app" \
+            --device-name "$DEVICE_NAME" \
+            --runtime-name "$RUNTIME_NAME" \
+            --commit-sha "$GITHUB_SHA" \
+            --appearance "$APPEARANCE" \
+            --routes "$ROUTES" \
+            --wait-seconds "$WAIT_SECONDS" \
+            --dark-wait-seconds "1.5" \
+            --output-dir "$PWD/build/screenshots" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
 
       - name: 打包模拟器 .app（供云模拟器手动点）
         if: ${{ !cancelled() }}
@@ -199,13 +187,22 @@ jobs:
             echo '模拟器 .app 不存在（构建未完成），跳过打包。'
           fi
 
-      - name: 上传截图与模拟器包
+      - name: 上传全页面截图与清单
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ios-simulator-screenshots
           path: |
             build/screenshots/*.png
-            build/EnglishLearning-simulator-*.zip
+            build/screenshots/manifest.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 上传模拟器 .app 包
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-app
+          path: build/EnglishLearning-simulator-*.zip
           if-no-files-found: warn
           retention-days: 14
