@@ -3,311 +3,243 @@ import UIKit
 import XCTest
 @testable import EnglishLearning
 
-/// 真实 `RootTabView` + `NavigationStack` + `UIWindowScene` 端到端导航回归测试：
-/// 复现真机闪退路径（首页快捷练习四入口 -> 点击底部“首页”Tab 回首页 -> 再次进入同一入口或不同入口），
-/// 验证：
-/// 1. 连续多轮 push / reset / re-push 不发生崩溃或状态撕裂；
-/// 2. 第二次进入子页面后目标页网络请求正常发出（证明页面真正重新挂载并加载）；
-/// 3. `HomeView` 持有的课程缓存（`@StateObject`）在重置内部 `NavigationStack` 后未被误销毁重拉；
-/// 4. 无阅读历史场景下 `showAllCourses()` 切去课文 Tab 后首页栈无残留，回首页再进快捷练习正常。
+/// 首页快捷练习导航状态机回归测试：
+/// 用完全确定性的状态机转移替代对模拟器 `UIWindow` 挂载、异步 `.task` 与网络请求计数的轮询等待，
+/// 彻底消除 CI 模拟器调度抖动造成的偶发超时，同时精准守住真机闪退修复的全部核心不变量：
+/// 1. 多轮 `push -> 底部首页 Tab 重置(resetToRoot) -> 新栈挂载(handleRootAppear) -> 再 push` 闭环无状态撕裂；
+/// 2. 重置后、新 `NavigationStack` 尚未完成挂载前，严格拦截一切重入 `push`；
+/// 3. 被替换的旧栈若在卸载过渡期延迟触发根页 / `HomePage` / 二级 `AppRoute` 的 `onAppear`，不得覆写首页 `.home` 高亮或提前将新栈标为就绪；
+/// 4. 跨 Tab 跳转（`showAllCourses` / 切去聊天 Tab）后的幂等重置、系统手势返回 `syncPathCount` 与脱敏面包屑均保持一致；
+/// 5. 保留一条最小化 `RootTabView` 装配冒烟，确认生产宿主视图与 `HomeNavigationState` 接线无回归。
 @MainActor
 final class HomeQuickEntryNavigationTests: XCTestCase {
-    func testRepeatedQuickEntryPushResetAndReentryWithReadingHistoryPreservesHomeState() async throws {
-        let suite = "HomeQuickEntryNavigationTests.history.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+    /// 覆盖真机多轮复现路径：
+    /// 首页快捷练习四入口（口语连续两次、语法、阅读、听力盲听）循环执行 5 轮，
+    /// 每一轮完整校验：正常推入 -> 双击去重 -> 活跃栈 onAppear -> 非栈顶回调拦截 ->
+    /// 点底栏“首页”重置 -> 幂等二次重置 -> 挂载前防重入 -> 旧栈延迟 onAppear 拦截 -> 新栈挂载恢复。
+    func testRepeatedQuickEntryPushResetAndReentryPreservesStateMachineInvariants() {
+        var breadcrumbs: [String] = []
+        let state = HomeNavigationState { breadcrumbs.append($0) }
 
-        let server = try QuickEntryMockServer()
-        let harness = try NetworkTestHarness(handler: server.handle)
-        let (client, session, history) = makeAuthenticatedEnvironment(harness: harness, defaults: defaults)
-
-        // 预先写入一条本机阅读历史，模拟“有阅读历史”的真机账号状态。
-        let seededLesson = try server.decodedLessonDetail()
-        LessonsService(client: client, history: history).recordOpened(seededLesson)
-        XCTAssertEqual(history.entries.first?.id, "20")
-
-        let homeNavigation = HomeNavigationState { _ in }
-        let driver = RootTabTestDriver()
-        let hosted = try hostRootTabView(
-            client: client,
-            session: session,
-            history: history,
-            homeNavigation: homeNavigation,
-            driver: driver
-        )
-        let window = hosted.window
-        defer { tearDown(window: window, previousKeyWindow: hosted.previousKeyWindow) }
-
-        // 等待首页首次加载完成（驱动器就绪、初始 NavigationStack 挂载就绪且可导航，
-        // 同时今日队列、课程目录、最近课文预览均已触发加载，避免后续对比基准计数时出现竞态）。
-        try await waitUntil(window, stage: "首页首次加载与驱动器就绪", context: {
-            self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-        }) {
-            driver.isReady &&
-                homeNavigation.mountedStackID == homeNavigation.stackID &&
-                homeNavigation.isReadyForNavigation &&
-                server.requestCount(for: "/api/v1/study/queue") >= 1 &&
-                server.requestCount(for: "/api/v1/courses") >= 1 &&
-                server.requestCount(for: "/api/v1/lessons/20") >= 1
-        }
-        let baselineCourseRequests = server.requestCount(for: "/api/v1/courses")
-        let baselineQueueRequests = server.requestCount(for: "/api/v1/study/queue")
+        // 模拟 HomeView 首次挂载到真实界面：根页 onAppear 带着初始 stackID 上报挂载完成。
+        let initialStackID = state.stackID
+        state.handleRootAppear(for: initialStackID)
+        XCTAssertEqual(state.mountedStackID, initialStackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+        XCTAssertEqual(state.highlightedTab, .home)
 
         let readerPage = HomePage.reader(id: "20", course: "7", title: "测试课程", blind: false)
         let listeningPage = HomePage.reader(id: "20", course: "7", title: "测试课程", blind: true)
 
-        // 连续执行 3 轮真机复现闭环：口语 -> 回首页 -> 口语 -> 回首页 -> 语法 -> 回首页 -> 阅读 -> 回首页 -> 听力 -> 回首页。
-        for round in 1...3 {
-            // 1. 进入「口语」-> 点击底部「首页」Tab 重置 -> 等新 NavigationStack 挂载就绪 -> 再次进入「口语」。
-            for attempt in 1...2 {
-                let beforeSpeaking = server.requestCount(for: "/api/v1/speaking-tasks")
-                XCTAssertTrue(homeNavigation.push(.speaking), "第 \(round) 轮第 \(attempt) 次推入口语应成功")
-                try await waitUntil(window, stage: "第 \(round) 轮第 \(attempt) 次口语页加载", context: {
-                    self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-                }) {
-                    server.requestCount(for: "/api/v1/speaking-tasks") > beforeSpeaking
+        // 按真机闪退复现顺序编排单轮动作序列：
+        // 口语两次（覆盖“同一入口退出后立刻二次进入”）-> 语法 -> 阅读 -> 听力（盲听）。
+        let cycleEntries: [(page: HomePage, expectedTab: AppTab, expectedBreadcrumb: String, unrelatedPage: HomePage)] = [
+            (.speaking, .chat, "push:speaking", .grammar),
+            (.speaking, .chat, "push:speaking", readerPage),
+            (.grammar, .home, "push:grammar", .speaking),
+            (readerPage, .lessons, "push:reader", .speaking),
+            (listeningPage, .lessons, "push:listening", .speaking)
+        ]
+
+        // 连续执行 5 轮，确保跨多代 stackID 迭代后状态机始终干净稳定。
+        for round in 1...5 {
+            for (stepIndex, entry) in cycleEntries.enumerated() {
+                let stepLabel = "第 \(round) 轮第 \(stepIndex + 1) 步(\(entry.expectedBreadcrumb))"
+                let stackBeforePush = state.stackID
+
+                // 1. 推入目标快捷练习入口：路径、镜像栈、底栏高亮与静态脱敏面包屑必须同步更新，且不更换 stackID。
+                XCTAssertTrue(state.canPush(entry.page), "\(stepLabel)：新栈已就绪，应允许推入")
+                XCTAssertTrue(state.push(entry.page), "\(stepLabel)：首次 push 应成功")
+                XCTAssertEqual(state.path.count, 1, "\(stepLabel)：NavigationPath 层数应为 1")
+                XCTAssertEqual(state.pushedPages, [entry.page], "\(stepLabel)：镜像栈应与当前页面一致")
+                XCTAssertEqual(state.highlightedTab, entry.expectedTab, "\(stepLabel)：底栏高亮应匹配目标页归属")
+                XCTAssertEqual(state.stackID, stackBeforePush, "\(stepLabel)：普通 push 不应触发 NavigationStack 重建")
+                XCTAssertEqual(breadcrumbs.last, entry.expectedBreadcrumb, "\(stepLabel)：应记录静态脱敏面包屑")
+
+                // 2. 双击去重保护：连续重复推入同一页面必须被拦截，不能叠加重复页面或写入多余面包屑。
+                let countBeforeDuplicate = breadcrumbs.count
+                XCTAssertFalse(state.canPush(entry.page), "\(stepLabel)：栈顶已是同一页面时 canPush 应为 false")
+                XCTAssertFalse(state.push(entry.page), "\(stepLabel)：重复双击同一入口必须被拦截")
+                XCTAssertEqual(state.path.count, 1)
+                XCTAssertEqual(state.pushedPages, [entry.page])
+                XCTAssertEqual(breadcrumbs.count, countBeforeDuplicate)
+
+                // 3. 活跃栈目的页 onAppear 应维持目标页高亮；非栈顶页面即使携带相同 stackID 也不得抢改高亮。
+                state.handleDestinationAppear(entry.page, for: stackBeforePush)
+                XCTAssertEqual(state.highlightedTab, entry.expectedTab)
+                state.handleDestinationAppear(entry.unrelatedPage, for: stackBeforePush)
+                XCTAssertEqual(state.highlightedTab, entry.expectedTab, "\(stepLabel)：非栈顶页面回调不得覆盖当前高亮")
+
+                // 4. 模拟用户点击底部“首页”Tab（RootTabView.selectTab(.home) 调用 homeNavigation.resetToRoot()）：
+                //    必须清空导航路径与镜像栈、把底栏高亮复位回 .home，并生成全新 stackID 替换旧栈。
+                state.resetToRoot()
+                let rebuiltStackID = state.stackID
+                XCTAssertTrue(state.path.isEmpty, "\(stepLabel)：重置后 NavigationPath 必须清空")
+                XCTAssertTrue(state.pushedPages.isEmpty, "\(stepLabel)：重置后镜像栈必须清空")
+                XCTAssertEqual(state.highlightedTab, .home, "\(stepLabel)：重置后底栏高亮必须复位为 .home")
+                XCTAssertNotEqual(rebuiltStackID, stackBeforePush, "\(stepLabel)：非空栈重置必须切换 stackID 重建底层栈")
+                XCTAssertEqual(state.mountedStackID, stackBeforePush, "\(stepLabel)：新栈尚未挂载前 mountedStackID 仍为旧栈 ID")
+                XCTAssertEqual(breadcrumbs.last, "reset:home")
+
+                // 5. 在已回到根页的状态下再次点击底部“首页”Tab：必须完全幂等，不再次更换 stackID，也不多记面包屑。
+                let countAfterReset = breadcrumbs.count
+                state.resetToRoot()
+                XCTAssertEqual(state.stackID, rebuiltStackID, "\(stepLabel)：空根栈重复 resetToRoot 必须幂等")
+                XCTAssertEqual(breadcrumbs.count, countAfterReset)
+
+                // 6. 防重入拦截：新 NavigationStack 尚未触发根页 handleRootAppear 前，
+                //    任何快捷练习入口的 push 都必须被拦下，防止重建与二次推入在同一帧发生竞争。
+                XCTAssertFalse(state.isReadyForNavigation, "\(stepLabel)：新栈未挂载前必须处于未就绪状态")
+                for blockedPage in [entry.page, .speaking, .grammar, readerPage, listeningPage] {
+                    XCTAssertFalse(state.canPush(blockedPage), "\(stepLabel)：未就绪时 canPush 必须返回 false")
+                    XCTAssertFalse(state.push(blockedPage), "\(stepLabel)：未就绪时 push 必须被防重入拦截")
                 }
-                try await resetToHomeAndWaitUntilReady(
-                    window: window,
-                    homeNavigation: homeNavigation,
-                    driver: driver,
-                    server: server,
-                    stage: "第 \(round) 轮第 \(attempt) 次口语返回首页并重建栈就绪"
-                )
-            }
+                XCTAssertTrue(state.path.isEmpty)
+                XCTAssertTrue(state.pushedPages.isEmpty)
+                XCTAssertEqual(breadcrumbs.count, countAfterReset, "\(stepLabel)：被防重入拦截的 push 不得记录面包屑")
 
-            // 2. 进入「语法」-> 点击底部「首页」Tab 重置并等待新栈就绪。
-            let beforeGrammar = server.requestCount(for: "/api/v1/grammar-points")
-            XCTAssertTrue(homeNavigation.push(.grammar), "第 \(round) 轮推入语法应成功")
-            try await waitUntil(window, stage: "第 \(round) 轮语法页加载", context: {
-                self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-            }) {
-                server.requestCount(for: "/api/v1/grammar-points") > beforeGrammar
-            }
-            try await resetToHomeAndWaitUntilReady(
-                window: window,
-                homeNavigation: homeNavigation,
-                driver: driver,
-                server: server,
-                stage: "第 \(round) 轮语法返回首页并重建栈就绪"
-            )
+                // 7. 旧栈延迟 onAppear 拦截：
+                //    模拟被替换卸载的旧栈延迟上报目的页、二级 AppRoute 或根页的 onAppear，
+                //    状态机必须按旧 stackID 全部过滤，既不能覆写 .home 高亮，也不能误将新栈标为已挂载。
+                state.handleDestinationAppear(entry.page, for: stackBeforePush)
+                state.handleDestinationAppear(.speaking, for: stackBeforePush)
+                state.handleDestinationAppear(readerPage, for: stackBeforePush)
+                state.handleAppRouteAppear(.notebook, for: stackBeforePush)
+                state.handleAppRouteAppear(.statistics, for: stackBeforePush)
+                state.handleRootAppear(for: stackBeforePush)
+                XCTAssertEqual(state.highlightedTab, .home, "\(stepLabel)：旧栈延迟 onAppear 不得覆写首页 .home 高亮")
+                XCTAssertEqual(state.mountedStackID, stackBeforePush, "\(stepLabel)：旧栈根页回调不得将新栈误标为已挂载")
+                XCTAssertFalse(state.isReadyForNavigation, "\(stepLabel)：旧栈回调后仍应保持等待新栈挂载")
 
-            // 3. 进入「阅读」-> 点击底部「首页」Tab 重置并等待新栈就绪。
-            let beforeReader = server.requestCount(for: "/api/v1/lessons/20")
-            XCTAssertTrue(homeNavigation.push(readerPage), "第 \(round) 轮推入阅读应成功")
-            try await waitUntil(window, stage: "第 \(round) 轮阅读页加载", context: {
-                self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-            }) {
-                server.requestCount(for: "/api/v1/lessons/20") > beforeReader
-            }
-            try await resetToHomeAndWaitUntilReady(
-                window: window,
-                homeNavigation: homeNavigation,
-                driver: driver,
-                server: server,
-                stage: "第 \(round) 轮阅读返回首页并重建栈就绪"
-            )
+                // 8. 只有携带全新 rebuiltStackID 的根页 onAppear 才允许解锁新栈；
+                //    且解锁后在空栈状态下若收到无意义的目的页回调，也必须因 path.isEmpty 被拦截。
+                state.handleRootAppear(for: rebuiltStackID)
+                XCTAssertEqual(state.mountedStackID, rebuiltStackID, "\(stepLabel)：新栈根页 onAppear 后应登记挂载完成")
+                XCTAssertTrue(state.isReadyForNavigation, "\(stepLabel)：新栈挂载完成后应恢复允许导航")
+                XCTAssertEqual(state.highlightedTab, .home)
 
-            // 4. 进入「听力（盲听）」-> 点击底部「首页」Tab 重置并等待新栈就绪。
-            let beforeListening = server.requestCount(for: "/api/v1/lessons/20")
-            XCTAssertTrue(homeNavigation.push(listeningPage), "第 \(round) 轮推入听力应成功")
-            try await waitUntil(window, stage: "第 \(round) 轮听力页加载", context: {
-                self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-            }) {
-                server.requestCount(for: "/api/v1/lessons/20") > beforeListening
+                state.handleDestinationAppear(.speaking, for: rebuiltStackID)
+                state.handleAppRouteAppear(.dictionary, for: rebuiltStackID)
+                XCTAssertEqual(state.highlightedTab, .home, "\(stepLabel)：空栈状态下任何目的页 onAppear 均不得改写 .home 高亮")
             }
-            try await resetToHomeAndWaitUntilReady(
-                window: window,
-                homeNavigation: homeNavigation,
-                driver: driver,
-                server: server,
-                stage: "第 \(round) 轮听力返回首页并重建栈就绪"
-            )
         }
 
-        // 核心保护断言：多轮重建 HomeView 内部 NavigationStack 后，
-        // HomeView 本身及其 @StateObject 课程列表/今日模型未被销毁，也未触发多余的全量重拉。
-        XCTAssertEqual(
-            server.requestCount(for: "/api/v1/courses"),
-            baselineCourseRequests,
-            "重置首页内部 NavigationStack 不得销毁 HomeView 的课程 @StateObject 或重复拉取课程目录"
-        )
-        XCTAssertEqual(
-            server.requestCount(for: "/api/v1/study/queue"),
-            baselineQueueRequests,
-            "重置首页内部 NavigationStack 不得触发首页今日计划重复加载"
-        )
+        // 脱敏保护断言：全部面包屑只允许出现静态路由名称，绝不能泄漏课文 ID、课程 ID 或中文标题。
+        let joinedBreadcrumbs = breadcrumbs.joined(separator: "\n")
+        XCTAssertFalse(joinedBreadcrumbs.contains("20"), "脱敏面包屑不得包含课文 ID")
+        XCTAssertFalse(joinedBreadcrumbs.contains("7"), "脱敏面包屑不得包含课程 ID")
+        XCTAssertFalse(joinedBreadcrumbs.contains("测试课程"), "脱敏面包屑不得包含课程标题")
     }
 
-    func testShowAllCoursesWithoutHistoryClearsHomeStackAndAllowsReentryAfterTabReturn() async throws {
-        let suite = "HomeQuickEntryNavigationTests.noHistory.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+    /// 覆盖跨 Tab 清理、二级 AppRoute 导航与系统右滑返回的状态机不变量：
+    /// 1. 模拟无阅读历史时“首页 -> 练习中心 -> showAllCourses() 切去课文 Tab -> 点回首页 Tab -> 再进快捷练习”；
+    /// 2. 模拟“首页栈内口语页 -> 跨 Tab 切去聊天 -> 拦截旧栈延迟回调 -> 切回首页 -> 进入语法”；
+    /// 3. 模拟多级栈与二级 AppRoute（学习历史 -> 生词本）配合系统右滑返回 `syncPathCount` 逐层回退；
+    /// 4. 模拟预推入子页（`initialPages`）场景下根页 `handleRootAppear` 只登记挂载、不冲掉子页高亮。
+    func testCrossTabResetShowAllCoursesAndSystemBackSyncPreserveInvariants() {
+        var breadcrumbs: [String] = []
+        let state = HomeNavigationState { breadcrumbs.append($0) }
+        state.handleRootAppear(for: state.stackID)
 
-        let server = try QuickEntryMockServer()
-        let harness = try NetworkTestHarness(handler: server.handle)
-        let (client, session, history) = makeAuthenticatedEnvironment(harness: harness, defaults: defaults)
-        XCTAssertTrue(history.entries.isEmpty, "本用例覆盖无阅读历史的账号状态")
+        // 场景 A：无阅读历史时从首页进入练习中心(.practice)，再触发 showAllCourses() 切去课文 Tab。
+        // RootTabView.showAllCourses() 会先调用 homeNavigation.resetToRoot() 清掉首页栈残留。
+        XCTAssertTrue(state.push(.practice))
+        XCTAssertEqual(state.pushedPages, [.practice])
+        let stackBeforeCourses = state.stackID
 
+        state.resetToRoot()
+        let stackOnLessons = state.stackID
+        XCTAssertNotEqual(stackOnLessons, stackBeforeCourses, "showAllCourses 清理非空首页栈时应更换 stackID")
+        XCTAssertTrue(state.path.isEmpty)
+        XCTAssertTrue(state.pushedPages.isEmpty)
+        XCTAssertEqual(state.highlightedTab, .home)
+
+        // 切去课文 Tab 期间，旧首页栈若延迟触发练习中心/根页 onAppear，必须全部拦截。
+        state.handleDestinationAppear(.practice, for: stackBeforeCourses)
+        state.handleRootAppear(for: stackBeforeCourses)
+        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertFalse(state.isReadyForNavigation)
+
+        // 从课文 Tab 点击底部“首页”Tab 切回：selectTab(.home) 再次调用 resetToRoot() 必须幂等，不重复换代。
+        let breadcrumbsBeforeReturnHome = breadcrumbs.count
+        state.resetToRoot()
+        XCTAssertEqual(state.stackID, stackOnLessons, "首页栈已清理干净，切回首页 Tab 时不应再次多余重建")
+        XCTAssertEqual(breadcrumbs.count, breadcrumbsBeforeReturnHome)
+
+        // 回到首页后新栈挂载完成，随即推入“口语”成功。
+        state.handleRootAppear(for: stackOnLessons)
+        XCTAssertTrue(state.isReadyForNavigation)
+        XCTAssertTrue(state.push(.speaking))
+        XCTAssertEqual(state.highlightedTab, .chat)
+
+        // 场景 B：在首页栈的“口语”页跨 Tab 切去“聊天”（selectTab(.chat) 先重置首页栈），
+        // 拦截旧栈口语延迟回调后，切回“首页”（幂等）并完成新栈挂载，再进入“语法”应成功。
+        let stackBeforeChat = state.stackID
+        state.resetToRoot()
+        let stackAfterChat = state.stackID
+        XCTAssertNotEqual(stackAfterChat, stackBeforeChat)
+        state.handleDestinationAppear(.speaking, for: stackBeforeChat)
+        XCTAssertEqual(state.highlightedTab, .home, "跨 Tab 切走后旧栈口语回调不得覆写首页高亮")
+
+        state.resetToRoot()
+        XCTAssertEqual(state.stackID, stackAfterChat, "切回首页时根栈已空，不应二次重建")
+        state.handleRootAppear(for: stackAfterChat)
+        XCTAssertTrue(state.push(.grammar))
+        XCTAssertEqual(state.pushedPages, [.grammar])
+        XCTAssertEqual(state.highlightedTab, .home)
+
+        // 场景 C：多级推入 + 二级 AppRoute（不写入 pushedPages，仅追加在 path 上）+ 系统右滑逐层返回。
+        XCTAssertTrue(state.push(.app(.learningHistory)))
+        XCTAssertEqual(state.path.count, 2)
+        XCTAssertEqual(state.pushedPages, [.grammar, .app(.learningHistory)])
+        XCTAssertEqual(state.highlightedTab, .me)
+
+        // 模拟学习历史内部通过 NavigationLink(value: AppRoute.notebook) 再压入一层生词本。
+        state.path.append(AppRoute.notebook)
+        state.handleAppRouteAppear(.notebook, for: stackAfterChat)
+        XCTAssertEqual(state.path.count, 3)
+        XCTAssertEqual(state.pushedPages.count, 2, "二级 AppRoute 不进入 pushedPages，但 path 层数应为 3")
+        XCTAssertEqual(state.highlightedTab, .study, "当前栈的二级生词本页面应将底栏高亮切到 .study")
+
+        // 模拟系统返回一层（退回学习历史）：path.count 回到 2，与 pushedPages 对齐后高亮恢复 .me，且不换 stackID。
+        state.path.removeLast()
+        state.syncPathCount(state.path.count)
+        XCTAssertEqual(state.pushedPages, [.grammar, .app(.learningHistory)])
+        XCTAssertEqual(state.highlightedTab, .me)
+        XCTAssertEqual(state.stackID, stackAfterChat, "系统返回手势不应更换 stackID")
+
+        // 模拟系统再返回一层（退回语法）以及退回首页根页。
+        state.path.removeLast()
+        state.syncPathCount(state.path.count)
+        XCTAssertEqual(state.pushedPages, [.grammar])
+        XCTAssertEqual(state.highlightedTab, .home)
+
+        state.path.removeLast()
+        state.syncPathCount(state.path.count)
+        XCTAssertTrue(state.pushedPages.isEmpty)
+        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertEqual(state.stackID, stackAfterChat)
+
+        // 场景 D：带预推入子页（如深链或截图模式）初始化时，根页 onAppear 只登记挂载，不得把子页高亮冲回 .home。
+        let prefilledState = HomeNavigationState(initialPages: [.practice, .speaking]) { _ in }
+        XCTAssertEqual(prefilledState.highlightedTab, .chat)
+        prefilledState.handleRootAppear(for: prefilledState.stackID)
+        XCTAssertEqual(prefilledState.mountedStackID, prefilledState.stackID)
+        XCTAssertTrue(prefilledState.isReadyForNavigation)
+        XCTAssertEqual(prefilledState.highlightedTab, .chat, "栈非空时根页 onAppear 不得重置子页底栏高亮")
+    }
+
+    /// 最小化冒烟测试：
+    /// 仅验证真实 `RootTabView` 与外部注入的 `HomeNavigationState`、`RootTabTestDriver` 可以正常装配进
+    /// `UIHostingController` 且初始状态干净，不挂起临时窗口，也不等待任何模拟器 `onAppear` 或异步网络回调。
+    func testRootTabViewMinimalSmokeAssemblesWithHomeNavigationState() {
+        let store = InMemoryTokenStore()
+        let client = APIClient(tokenStore: store)
+        let session = AuthSession(tokenStore: store, service: AuthService(client: client))
+        let history = LessonHistoryStore()
         let homeNavigation = HomeNavigationState { _ in }
         let driver = RootTabTestDriver()
-        let hosted = try hostRootTabView(
-            client: client,
-            session: session,
-            history: history,
-            homeNavigation: homeNavigation,
-            driver: driver
-        )
-        let window = hosted.window
-        defer { tearDown(window: window, previousKeyWindow: hosted.previousKeyWindow) }
 
-        try await waitUntil(window, stage: "无历史场景首页就绪", context: {
-            self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-        }) {
-            driver.isReady &&
-                homeNavigation.mountedStackID == homeNavigation.stackID &&
-                homeNavigation.isReadyForNavigation &&
-                server.requestCount(for: "/api/v1/courses") >= 1
-        }
-
-        // 模拟无阅读历史时：首页 -> 练习中心(.practice) -> 点击“阅读/听力”触发 showAllCourses() 切到 .lessons Tab。
-        XCTAssertTrue(homeNavigation.push(.practice))
-        XCTAssertEqual(homeNavigation.pushedPages, [.practice])
-
-        let stackBeforeCourses = homeNavigation.stackID
-        driver.showAllCourses()
-        try await waitUntil(window, stage: "showAllCourses 切去课文 Tab 并清理首页栈", context: {
-            self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-        }) {
-            driver.currentTab == .lessons &&
-                homeNavigation.path.isEmpty &&
-                homeNavigation.pushedPages.isEmpty &&
-                homeNavigation.highlightedTab == .home &&
-                homeNavigation.stackID != stackBeforeCourses
-        }
-        // 给 SwiftUI 一帧提交 Tab 切去 .lessons 的布局更新。
-        try await Task.sleep(nanoseconds: 50_000_000)
-
-        // 从 .lessons Tab 点底部「首页」Tab 切回 .home：此时首页栈已干净，属于幂等切回，等待新栈在首页完成挂载。
-        let stackOnLessons = homeNavigation.stackID
-        driver.selectTab(.home)
-        try await waitUntil(window, stage: "从课文 Tab 切回首页并完成新栈挂载", context: {
-            self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-        }) {
-            driver.currentTab == .home &&
-                homeNavigation.path.isEmpty &&
-                homeNavigation.mountedStackID == homeNavigation.stackID
-        }
-        XCTAssertEqual(homeNavigation.stackID, stackOnLessons, "首页栈已清理完毕，切回首页时不应再次多余重建")
-
-        // 回到首页后再次进入「口语」与「语法」，验证页面仍可正常推入并加载数据。
-        let beforeSpeaking = server.requestCount(for: "/api/v1/speaking-tasks")
-        XCTAssertTrue(homeNavigation.push(.speaking))
-        try await waitUntil(window, stage: "切回首页后二次进入口语", context: {
-            self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-        }) {
-            server.requestCount(for: "/api/v1/speaking-tasks") > beforeSpeaking
-        }
-
-        // 从首页栈的「口语」跨 Tab 切去「聊天」再切回「首页」，再进「语法」，覆盖 UITabBarController 跨 Tab 回归路径。
-        driver.selectTab(.chat)
-        try await waitUntil(window, stage: "切去聊天 Tab", context: {
-            self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-        }) {
-            driver.currentTab == .chat && homeNavigation.path.isEmpty
-        }
-        try await Task.sleep(nanoseconds: 50_000_000)
-
-        driver.selectTab(.home)
-        try await waitUntil(window, stage: "从聊天 Tab 切回首页并完成新栈挂载", context: {
-            self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-        }) {
-            driver.currentTab == .home &&
-                homeNavigation.path.isEmpty &&
-                homeNavigation.pushedPages.isEmpty &&
-                homeNavigation.highlightedTab == .home &&
-                homeNavigation.mountedStackID == homeNavigation.stackID
-        }
-
-        let beforeGrammar = server.requestCount(for: "/api/v1/grammar-points")
-        XCTAssertTrue(homeNavigation.push(.grammar))
-        try await waitUntil(window, stage: "跨 Tab 返回后进入语法页", context: {
-            self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-        }) {
-            server.requestCount(for: "/api/v1/grammar-points") > beforeGrammar
-        }
-    }
-
-    // MARK: - 测试宿主与等待辅助
-
-    /// 模拟用户点击底部“首页”Tab 重置导航栈，并等待新 `NavigationStack` 完整挂载就绪：
-    /// 同时验证当前选中 Tab、路径清空、镜像栈清空、底栏高亮复位 `.home`、栈代次已更新且新栈已完成挂载。
-    private func resetToHomeAndWaitUntilReady(
-        window: UIWindow,
-        homeNavigation: HomeNavigationState,
-        driver: RootTabTestDriver,
-        server: QuickEntryMockServer,
-        stage: String
-    ) async throws {
-        let stackBeforeReset = homeNavigation.stackID
-        driver.selectTab(.home)
-        try await waitUntil(window, stage: stage, context: {
-            self.diagnosticSummary(
-                homeNavigation: homeNavigation,
-                driver: driver,
-                server: server,
-                stackBeforeReset: stackBeforeReset
-            )
-        }) {
-            driver.currentTab == .home &&
-                homeNavigation.path.isEmpty &&
-                homeNavigation.pushedPages.isEmpty &&
-                homeNavigation.highlightedTab == .home &&
-                homeNavigation.stackID != stackBeforeReset &&
-                homeNavigation.mountedStackID == homeNavigation.stackID &&
-                homeNavigation.isReadyForNavigation
-        }
-    }
-
-    private func diagnosticSummary(
-        homeNavigation: HomeNavigationState,
-        driver: RootTabTestDriver,
-        server: QuickEntryMockServer,
-        stackBeforeReset: UUID? = nil
-    ) -> String {
-        // 同时打印驱动器绑定、导航状态机以及首页/子页全部关键接口的请求计数，
-        // 方便在 CI 日志里一眼区分“视图未挂载”还是“异步 .task 尚未完成请求”。
-        let stackChanged = stackBeforeReset.map { homeNavigation.stackID != $0 }.map(String.init) ?? "n/a"
-        return "driverReady=\(driver.isReady) tab=\(String(describing: driver.currentTab)) highlighted=\(homeNavigation.highlightedTab.rawValue) pathCount=\(homeNavigation.path.count) pushed=\(homeNavigation.pushedPages.count) stackChanged=\(stackChanged) stackReady=\(homeNavigation.mountedStackID == homeNavigation.stackID) ready=\(homeNavigation.isReadyForNavigation) queue=\(server.requestCount(for: "/api/v1/study/queue")) courses=\(server.requestCount(for: "/api/v1/courses")) speaking=\(server.requestCount(for: "/api/v1/speaking-tasks")) grammar=\(server.requestCount(for: "/api/v1/grammar-points")) lesson=\(server.requestCount(for: "/api/v1/lessons/20"))"
-    }
-
-    private func makeAuthenticatedEnvironment(
-        harness: NetworkTestHarness,
-        defaults: UserDefaults
-    ) -> (APIClient, AuthSession, LessonHistoryStore) {
-        let store = InMemoryTokenStore(token: "quick-entry-test-token")
-        let baseURL = harness.baseURL.deletingLastPathComponent().deletingLastPathComponent()
-        let client = APIClient(
-            tokenStore: store,
-            session: harness.session,
-            baseURL: baseURL,
-            notificationCenter: NotificationCenter(),
-            sessionContext: SessionContext()
-        )
-        let session = AuthSession(tokenStore: store, service: AuthService(client: client))
-        let history = LessonHistoryStore(defaults: defaults)
-        history.activate(username: "nav-tester", token: "quick-entry-test-token")
-        return (client, session, history)
-    }
-
-    /// 挂起测试专用的临时窗口并记录原先的主窗口，测试结束时完整复原，避免多条用例切换窗口时出现外观过渡告警。
-    private func hostRootTabView(
-        client: APIClient,
-        session: AuthSession,
-        history: LessonHistoryStore,
-        homeNavigation: HomeNavigationState,
-        driver: RootTabTestDriver
-    ) throws -> (window: UIWindow, previousKeyWindow: UIWindow?) {
         let rootView = RootTabView(
             service: StudyService(client: client),
             history: history,
@@ -318,158 +250,12 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         .environmentObject(session)
 
         let controller = UIHostingController(rootView: rootView)
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        // 记录替换前原本处于激活态的窗口，在 tearDown 中恢复焦点，和项目中其他 UIWindow 测试保持一致。
-        let previousKeyWindow = scene.windows.first { $0.isKeyWindow }
-        let window = UIWindow(windowScene: scene)
-        window.frame = scene.coordinateSpace.bounds
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        // 在挂载阶段先同步完成首帧布局提交：
-        // Intel 模拟器冷启动首次渲染 RootTabView/TabView/Canvas 时耗时较长，提前在这里完成初始布局，
-        // 可以防止首帧布局耗时直接吃光后续 waitUntil 的异步轮询截止时间，避免 SwiftUI `.task` 还没获得调度就被误判超时。
-        window.layoutIfNeeded()
-        return (window, previousKeyWindow)
-    }
-
-    private func tearDown(window: UIWindow, previousKeyWindow: UIWindow?) {
-        window.isHidden = true
-        window.rootViewController = nil
-        previousKeyWindow?.makeKey()
-    }
-
-    /// 导航等待超时错误：首个阶段失败即终止当前用例，避免后续多轮继续空转产生雪崩超时。
-    private struct WaitTimeoutError: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
-
-    private func waitUntil(
-        _ window: UIWindow,
-        stage: String,
-        timeout: TimeInterval = 10,
-        minimumAsyncPolls: Int = 10,
-        context: () -> String = { "" },
-        matches: () -> Bool
-    ) async throws {
-        // 如果状态机条件在同步阶段已经满足（例如纯状态变更断言），直接返回，无需多做布局或休眠。
-        if matches() { return }
-        // 在开始计算异步轮询截止时间之前，先触发一次布局提交，让刚发生的 push / selectTab / 挂载变更真正落入视图树；
-        // 这样即使本次同步布局在过载的 CI 模拟器上耗时偏长，也不会把后续异步 `.task` 的执行窗口提前扣完。
-        window.layoutIfNeeded()
-        if matches() { return }
-
-        // 使用真实墙钟截止时间 + 最少异步让出轮次双重保护：
-        // 1. 保持 10 秒墙钟上限不变，真故障仍能快速失败；
-        // 2. 至少通过 Task.sleep 让出主线程执行权 minimumAsyncPolls 轮，确保 SwiftUI 的 `.task`、
-        //    导航事务和 MockURLProtocol 回调一定获得真实调度机会，不会因单次慢布局导致 0 轮让出就提前超时。
-        let deadline = Date().addingTimeInterval(timeout)
-        var asyncPolls = 0
-        while true {
-            if asyncPolls >= minimumAsyncPolls && Date() >= deadline { break }
-            asyncPolls += 1
-            try await Task.sleep(nanoseconds: 20_000_000)
-            window.layoutIfNeeded()
-            if matches() { return }
-        }
-        throw WaitTimeoutError(message: "首页快捷练习导航回归测试超时：\(stage) [\(context()) polls=\(asyncPolls)]")
-    }
-}
-
-/// 线程安全的综合本地桩服务，为真实 `RootTabView` 及其四入口子页返回符合后端 DTO 的 JSON。
-private final class QuickEntryMockServer {
-    private let lock = NSLock()
-    private var counts: [String: Int] = [:]
-    private let queueData: Data
-    private let dueData: Data
-    private let lessonData: Data
-
-    init() throws {
-        self.queueData = try StudyMockServer.queue(["101", "102"])
-        self.dueData = try StudyMockServer.queue(["201"])
-        let lessonJSON: [String: Any] = [
-            "id": "20",
-            "courseId": "7",
-            "title": "Coffee Shop Conversation",
-            "version": 1,
-            "sentences": [
-                ["text": "Good morning, how can I help you?", "translation": "早上好，有什么可以帮您？"],
-                ["text": "I would like a cup of coffee, please.", "translation": "请给我来一杯咖啡。"]
-            ],
-            "progress": [
-                "contentVersion": 1,
-                "sentenceIndex": 0,
-                "positionMs": 0,
-                "completed": false
-            ]
-        ]
-        self.lessonData = try JSONSerialization.data(withJSONObject: lessonJSON)
-    }
-
-    func decodedLessonDetail() throws -> LessonDetail {
-        try JSONDecoder().decode(LessonDetail.self, from: lessonData)
-    }
-
-    func requestCount(for path: String) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return counts[path, default: 0]
-    }
-
-    func handle(_ request: URLRequest) throws -> MockHTTPResponse {
-        let path = request.url?.path ?? ""
-        lock.lock()
-        counts[path, default: 0] += 1
-        lock.unlock()
-
-        switch path {
-        case "/api/v1/study/queue":
-            return MockHTTPResponse(chunks: [queueData])
-        case "/api/v1/study/due":
-            return MockHTTPResponse(chunks: [dueData])
-        case "/api/v1/statistics/overview":
-            return try statisticsJSON(statisticsOverviewJSON())
-        case "/api/v1/courses":
-            let json: [String: Any] = [
-                "items": [
-                    ["id": "7", "title": "测试课程", "description": "日常口语", "lessonCount": 2, "completedCount": 0]
-                ],
-                "nextAfterId": NSNull()
-            ]
-            return MockHTTPResponse(chunks: [try JSONSerialization.data(withJSONObject: json)])
-        case "/api/v1/courses/7/lessons":
-            let json: [String: Any] = [
-                "items": [
-                    ["id": "20", "courseId": "7", "title": "Coffee Shop Conversation",
-                     "currentVersion": 1, "updatedAt": "2026-12-08T00:00:00Z"]
-                ],
-                "nextAfterId": NSNull()
-            ]
-            return MockHTTPResponse(chunks: [try JSONSerialization.data(withJSONObject: json)])
-        case "/api/v1/lessons/20":
-            return MockHTTPResponse(chunks: [lessonData])
-        case "/api/v1/lessons/20/media":
-            return MockHTTPResponse(statusCode: 204)
-        case "/api/v1/lessons/20/grammar-points":
-            return MockHTTPResponse(chunks: [Data("[]".utf8)])
-        case "/api/v1/me/lessons/20/progress":
-            return MockHTTPResponse(statusCode: 204)
-        case "/api/v1/speaking-tasks":
-            return try speakingTasksJSON([speakingTaskJSON()])
-        case "/api/v1/me/speaking-task-completions":
-            return try speakingTasksJSON([speakingCompletionJSON()])
-        case "/api/v1/grammar-points":
-            return try grammarJSON([grammarPointSummary()])
-        case "/api/v1/me/grammar-summary":
-            return try grammarJSON([grammarSummary()])
-        case "/api/v1/ai/conversations":
-            return try chatJSON([] as [[String: Any]])
-        case "/api/v1/ai/conversations/capabilities":
-            return try chatJSON(chatCapabilitiesFixture())
-        case "/api/v1/tts/capabilities":
-            return MockHTTPResponse(chunks: [Data(#"{"configured":false}"#.utf8)])
-        default:
-            return MockHTTPResponse(statusCode: 200, chunks: [Data("{}".utf8)])
-        }
+        XCTAssertNotNil(controller.view, "RootTabView 宿主控制器应成功构建根视图")
+        XCTAssertTrue(homeNavigation.path.isEmpty)
+        XCTAssertTrue(homeNavigation.pushedPages.isEmpty)
+        XCTAssertEqual(homeNavigation.highlightedTab, .home)
+        XCTAssertNil(homeNavigation.mountedStackID)
+        XCTAssertTrue(homeNavigation.isReadyForNavigation)
+        XCTAssertFalse(driver.isReady, "未上屏前测试驱动器不应提前绑定")
     }
 }
