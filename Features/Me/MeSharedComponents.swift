@@ -1,0 +1,208 @@
+import SwiftUI
+
+/// “我的 / 学习历史 / 学习统计”三页共用的分段切换条。
+/// 复刻原型的胶囊圆角槽布局，所有颜色严格取自 Speaker 设计令牌，不引入硬编码色值。
+struct SpeakerSegmentedControl<Option: Identifiable & Hashable>: View {
+    let options: [Option]
+    @Binding var selection: Option
+    let title: (Option) -> String
+    let identifierPrefix: String
+    let accessibilityLabelText: String
+
+    var body: some View {
+        HStack(spacing: Tokens.Spacing.xxs) {
+            ForEach(options) { option in
+                let isSelected = selection == option
+                Button {
+                    selection = option
+                } label: {
+                    Text(title(option))
+                        .designFont(
+                            Tokens.Typography.labelSmall.size,
+                            relativeTo: .subheadline,
+                            weight: isSelected ? .semibold : .regular
+                        )
+                        .foregroundStyle(isSelected ? Tokens.Colors.textPrimary : Tokens.Colors.textTertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        // 按钮最小高度 38pt 加上外层上下各 3pt 内边距，使整条控件触控高度达到 44pt。
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .padding(.horizontal, Tokens.Spacing.xxs)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Tokens.Colors.background)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+                                    )
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                .accessibilityIdentifier("\(identifierPrefix).\(option.id)")
+            }
+        }
+        // 外层槽底使用灰色 card 表面，与生词本分段筛选条保持跨页视觉一致。
+        .padding(3)
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(accessibilityLabelText)
+    }
+}
+
+/// 卡外分组标题：放在圆角分组卡片外部上方，明确区分不同功能板块。
+struct SpeakerSectionHeader: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
+            .foregroundStyle(Tokens.Colors.textPrimary)
+            .padding(.horizontal, Tokens.Spacing.xxs)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// 分组卡片内的单行入口：左侧 40×40 Speaker 浅蓝圆角图标块、中间标题与可选副标题、右侧箭头。
+/// 最小行高 60pt 对齐原型视觉节奏，同时支持辅助大字号自然增高，避免文字被截断。
+struct SpeakerGroupRow: View {
+    let title: String
+    var subtitle: String? = nil
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: Tokens.Spacing.sm) {
+            // 统一采用 Speaker 浅蓝表面 + 蓝色图标，不复制原型里的多彩色块。
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Tokens.Colors.primary)
+                .frame(width: 40, height: 40)
+                .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
+                Text(title)
+                    .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Tokens.Spacing.md)
+        .padding(.vertical, Tokens.Spacing.sm)
+        .frame(minHeight: 60)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 分组卡片内的行间细分隔线：左侧缩进对齐文字起始位置（16pt 边距 + 40pt 图标块 + 12pt 间距）。
+struct SpeakerGroupDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Tokens.Colors.border)
+            .frame(height: 1)
+            .padding(.leading, Tokens.Spacing.md + 40 + Tokens.Spacing.sm)
+    }
+}
+
+/// 连续学习天数胶囊：复用 Speaker 浅蓝表面与主色文字，用于“我的”和“学习统计”概览卡片顶行。
+struct SpeakerStreakPill: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: Tokens.Spacing.xxs) {
+            Image(systemName: "flame.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(text)
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+                .monospacedDigit()
+        }
+        .foregroundStyle(Tokens.Colors.primary)
+        .padding(.horizontal, Tokens.Spacing.sm)
+        .padding(.vertical, 6)
+        .background(Tokens.Colors.surfaceBlue, in: Capsule())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 居中空状态卡片：对齐原型 .empty 布局（60×60 圆角图标块 + 粗体标题 + 说明文字 + 可选操作按钮）。
+struct SpeakerEmptyCard<ActionContent: View>: View {
+    let symbol: String
+    let title: String
+    let message: String
+    let messageIdentifier: String?
+    @ViewBuilder let action: () -> ActionContent
+
+    init(
+        symbol: String,
+        title: String,
+        message: String,
+        messageIdentifier: String? = nil,
+        @ViewBuilder action: @escaping () -> ActionContent = { EmptyView() }
+    ) {
+        self.symbol = symbol
+        self.title = title
+        self.message = message
+        self.messageIdentifier = messageIdentifier
+        self.action = action
+    }
+
+    var body: some View {
+        VStack(spacing: Tokens.Spacing.sm) {
+            Image(systemName: symbol)
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(Tokens.Colors.primary)
+                .frame(width: 60, height: 60)
+                .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                .accessibilityHidden(true)
+
+            Text(title)
+                .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .multilineTextAlignment(.center)
+
+            Text(message)
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .modifier(OptionalAccessibilityIdentifier(identifier: messageIdentifier))
+
+            action()
+                .padding(.top, Tokens.Spacing.xxs)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Tokens.Spacing.xl)
+        .padding(.horizontal, Tokens.Spacing.md)
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+    }
+}
+
+/// 仅当传入标识符时才附加 accessibilityIdentifier，避免生成空字符串标识。
+private struct OptionalAccessibilityIdentifier: ViewModifier {
+    let identifier: String?
+
+    func body(content: Content) -> some View {
+        if let identifier {
+            content.accessibilityIdentifier(identifier)
+        } else {
+            content
+        }
+    }
+}

@@ -121,7 +121,7 @@ enum HubRoute: String, CaseIterable, Identifiable {
         case .reading, .listening, .speaking, .grammar, .history: return ""
         case .dictation: return "根据课文音频还原原句"
         case .lessons: return "浏览课程，查找要学的课文"
-        // P1 练习中心与 P2 单词中心共用入口文案：history 已接入真实学习历史页，副标题留空保持紧凑。
+        // P1 练习中心与 P2 单词中心共用入口文案：history 已在第 121 行留空保持列表紧凑，避免与上面分支重复匹配。
         case .chat: return "用英语练习日常对话"
         case .matching: return "匹配单词与中文释义"
         case .flashcards: return "继续今日单词学习"

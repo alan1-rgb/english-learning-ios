@@ -70,16 +70,21 @@ struct RootTabView: View {
         }
     }
 
-    /// 首页与学习 Tab 共用同一份聚合页依赖，确保单词中心、今日学习摘要和正在进行的闪卡队列始终同步。
-    /// 这里传入 chat.service（由本次登录持有的 ChatListModel 提供），避免换账号后串用旧凭据。
+    /// 首页与学习 Tab 共用同一份聚合页依赖，确保单词中心、今日学习摘要、学习历史和正在进行的闪卡队列始终同步。
+    /// 这里传入 chat.service（由本次登录持有的 ChatListModel 提供），避免换账号后串用旧凭据；
+    /// 跨 Tab 跳转回调统一走 selectTab，顺带重置目标导航栈并清理首页二级路径。
     private var hubDependencies: LearningHubDependencies {
         LearningHubDependencies(
+            client: navigationClient,
             today: today,
             study: study,
             lessons: lessonsService,
             history: history,
             chat: chat.service,
-            dictionary: lessonsService.dictionaryService
+            dictionary: lessonsService.dictionaryService,
+            showAllCourses: showAllCourses,
+            showChatHistory: { selectTab(.chat) },
+            showStudy: { selectTab(.study) }
         )
     }
 
@@ -106,9 +111,17 @@ struct RootTabView: View {
                 .id(coursesNavigationID)
         case .chat: ChatView(service: chat.service, shared: chat).id(chatNavigationID)
         case .me:
-            MeView(client: navigationClient, lessonsService: lessonsService, history: history,
-                   showAllCourses: showAllCourses, showChatHistory: { selectTab(.chat) })
-                .id(meNavigationID)
+            // 同时保留 P10 的学习 Tab 跳转与今日摘要依赖，以及 P1 的 meNavigationID 根页重置能力。
+            MeView(
+                client: navigationClient,
+                lessonsService: lessonsService,
+                history: history,
+                showAllCourses: showAllCourses,
+                showChatHistory: { selectTab(.chat) },
+                showStudy: { selectTab(.study) },
+                today: today
+            )
+            .id(meNavigationID)
         }
     }
 
