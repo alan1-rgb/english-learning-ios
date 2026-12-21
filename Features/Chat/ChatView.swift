@@ -1,11 +1,19 @@
 import SwiftUI
 
+/// 对话 Tab 专用的值类型二级路由：
+/// 将历史对话详情页和「口语任务」入口全部纳入同一个 `NavigationStack(path:)` 管控，
+/// 彻底消除无 `value` 的 `NavigationLink`，从而只需清空 `path` 即可退回「AI 聊天」根页。
+private enum ChatRoute: Hashable {
+    case conversation(String)
+    case speakingTasks
+}
+
 /// 对话 Tab 的一级页面（对应原型 `conversations` 页）：只管理列表与导航，
 /// 创建成功后仍由详情页通过 GET 读取正式历史。
 @MainActor
 struct ChatView: View {
     @StateObject private var model: ChatListModel
-    @State private var path: [String] = []
+    @State private var path: [ChatRoute] = []
     @State private var showsCreation = false
     @State private var createdConversationId: String?
     // 非空时表示从详情页切场景；创建成功后替换当前导航目的地，旧会话仍留在列表。
@@ -17,11 +25,21 @@ struct ChatView: View {
     // 从练习中心进入时复用首页的栈；没有当前对话时保留现有列表及其空态。
     private let fromPractice: Bool
     @State private var practiceID: String?
+    /// 外部根 Tab 重置递增信号（默认 0 保持单测 `ChatView(service:)` 零改动兼容）：
+    /// 变化时在原 NavigationStack 上清空二级路径并收起新建弹层，不再销毁重建导航栈。
+    private let resetSignal: Int
 
-    init(service: ChatService, shared: ChatListModel? = nil, fromPractice: Bool = false, conversationID: String? = nil) {
+    init(
+        service: ChatService,
+        shared: ChatListModel? = nil,
+        fromPractice: Bool = false,
+        conversationID: String? = nil,
+        resetSignal: Int = 0
+    ) {
         self.fromPractice = fromPractice
         _practiceID = State(initialValue: conversationID)
         self.service = service
+        self.resetSignal = resetSignal
         speakingTasksService = SpeakingTasksService(client: service.client)
         _model = StateObject(wrappedValue: shared ?? ChatListModel(service: service))
     }
@@ -30,7 +48,7 @@ struct ChatView: View {
         // 使用单一稳定的 ZStack 承载条件分支，确保 .sheet 和 .alert 始终挂在同一容器节点上，
         // 不会因为练习中心切换 practiceID 而被重新挂载或丢失 onDismiss 回调。
         // 1. 从练习中心进入（fromPractice == true）时，复用外层首页的导航栈，避免嵌套两层 NavigationStack 引发返回错乱；
-        // 2. 从底部「对话」Tab 进入（fromPractice == false）时，使用独立的 NavigationStack 并隐藏系统导航栏，展示 P3 单行大标题页头。
+        // 2. 从底部「对话」Tab 进入（fromPractice == false）时，使用独立的单一永久 NavigationStack 并隐藏系统导航栏，展示 P3 单行大标题页头。
         ZStack {
             if fromPractice {
                 if let id = practiceID {
@@ -47,11 +65,30 @@ struct ChatView: View {
                     conversationListScreen
                         // 对话 Tab 一级页使用原型单行大标题页头，隐藏系统导航栏，避免标题和 `+` 按钮拆成两行多占高度。
                         .toolbar(.hidden, for: .navigationBar)
-                        .navigationDestination(for: String.self) { id in
-                            conversation(id)
+                        .navigationDestination(for: ChatRoute.self) { route in
+                            switch route {
+                            case .conversation(let id):
+                                conversation(id)
+                            case .speakingTasks:
+                                // 口语任务页本身使用系统导航栏标题与返回按钮，进入时恢复导航栏可见。
+                                SpeakingTasksView(service: speakingTasksService)
+                                    .toolbar(.visible, for: .navigationBar)
+                            }
                         }
                 }
             }
+        }
+        .onChange(of: resetSignal) { _ in
+            // 仅对话 Tab 独立栈响应根 Tab 重置信号；练习中心复用首页栈，由 HomeNavigationState 统一管理。
+            guard !fromPractice else { return }
+            if !path.isEmpty {
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    path.removeAll()
+                }
+            }
+            if showsCreation { showsCreation = false }
         }
         .sheet(isPresented: $showsCreation, onDismiss: openCreatedConversation) {
             ChatCreationView(model: model, currentScenarioID: switchingScenarioID) { detail in
@@ -140,28 +177,10 @@ struct ChatView: View {
         List {
             // 分组 1：独立「口语任务」入口卡片，固定放在顶部，不受对话为空或 AI 未配置影响。
             Section {
-                NavigationLink {
-                    // 口语任务页本身使用系统导航栏标题与返回按钮，进入时恢复导航栏可见。
-                    SpeakingTasksView(service: speakingTasksService)
-                        .toolbar(.visible, for: .navigationBar)
-                } label: {
-                    HStack(spacing: Tokens.Spacing.sm) {
-                        ChatIconTile(systemName: "mic.fill")
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("口语任务")
-                                .fontWeight(.bold)
-                                .foregroundStyle(Tokens.Colors.textPrimary)
-                            Text("跟着情景例句练习")
-                                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                                .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
-                        }
-                    }
-                    .frame(minHeight: 44, alignment: .leading)
-                    .padding(.vertical, 4)
-                }
-                .listRowBackground(Tokens.Colors.card)
-                .listRowSeparatorTint(Tokens.Colors.border)
-                .accessibilityIdentifier("chat.speakingTasks")
+                speakingTasksRowLink
+                    .listRowBackground(Tokens.Colors.card)
+                    .listRowSeparatorTint(Tokens.Colors.border)
+                    .accessibilityIdentifier("chat.speakingTasks")
             }
 
             // 能力检查提示（例如服务未配置或正在检查）作为独立卡片展示，不遮挡口语任务。
@@ -281,6 +300,41 @@ struct ChatView: View {
         .padding(.vertical, 4)
     }
 
+    /// 口语任务入口行：
+    /// - 对话 Tab（`fromPractice == false`）使用值类型 `ChatRoute.speakingTasks`，完全受 `path` 管控，点底栏可一键回到根页；
+    /// - 练习中心（`fromPractice == true`）复用外层首页栈，保持直接推入 `SpeakingTasksView` 的既有行为。
+    @ViewBuilder
+    private var speakingTasksRowLink: some View {
+        if fromPractice {
+            NavigationLink {
+                SpeakingTasksView(service: speakingTasksService)
+                    .toolbar(.visible, for: .navigationBar)
+            } label: {
+                speakingTasksRowContent
+            }
+        } else {
+            NavigationLink(value: ChatRoute.speakingTasks) {
+                speakingTasksRowContent
+            }
+        }
+    }
+
+    private var speakingTasksRowContent: some View {
+        HStack(spacing: Tokens.Spacing.sm) {
+            ChatIconTile(systemName: "mic.fill")
+            VStack(alignment: .leading, spacing: 3) {
+                Text("口语任务")
+                    .fontWeight(.bold)
+                    .foregroundStyle(Tokens.Colors.textPrimary)
+                Text("跟着情景例句练习")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+            }
+        }
+        .frame(minHeight: 44, alignment: .leading)
+        .padding(.vertical, 4)
+    }
+
     /// 根据进入方式返回单条对话行的点击载体，让外层列表行样式与左滑删除直接作用于单个行视图。
     @ViewBuilder
     private func conversationRowLink(_ conversation: ChatConversationSummary) -> some View {
@@ -299,7 +353,7 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
         } else {
-            NavigationLink(value: conversation.id) {
+            NavigationLink(value: ChatRoute.conversation(conversation.id)) {
                 conversationRowContent(conversation)
             }
         }
@@ -334,9 +388,9 @@ struct ChatView: View {
         if fromPractice {
             practiceID = id
         } else if switchingScenarioID != nil {
-            path = [id]
+            path = [.conversation(id)]
         } else {
-            path.append(id)
+            path.append(.conversation(id))
         }
         switchingScenarioID = nil
         Task { await model.refreshConversations() }

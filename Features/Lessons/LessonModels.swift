@@ -1,7 +1,8 @@
 import Foundation
 
 /// ID 保留服务端字符串形式，避免把 Java long 转成浮点数后丢失精度。
-struct LessonCourse: Decodable, Identifiable {
+/// 遵循 `Hashable`（基于全部值属性自动合成）以支持作为 `LessonsRoute` 值类型导航路由的关联值，不改变任何展示与比较行为。
+struct LessonCourse: Decodable, Identifiable, Hashable {
     let id: String
     let title: String
     let description: String

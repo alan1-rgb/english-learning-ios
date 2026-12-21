@@ -1,5 +1,14 @@
 import SwiftUI
 
+/// 「我的课程」Tab 与课程目录共用的值类型导航路由：
+/// 将原本散落在多处的无 `value` `NavigationLink` 全部收敛到 `NavigationStack(path:)` 管控下，
+/// 点击底部「课文」Tab 或首页「查看全部」时只需清空 `NavigationPath` 即可稳定回到「我的课程」根页，
+/// 不再依赖 `.id(UUID)` 销毁重建 `NavigationStack`。
+enum LessonsRoute: Hashable {
+    case course(LessonCourse)
+    case lesson(lessonId: String, courseId: String, courseTitle: String)
+}
+
 /// 「我的课程」页面（对齐原型 `courses` 布局，保留超三门课程的游标分页、跨页搜索与三档筛选策略）。
 /// - 顶栏：系统大标题「我的课程」+ 右上角搜索按钮与「学习历史」时钟入口。
 /// - 主内容：默认收起搜索栏与分段器，首屏依次呈现「继续学习」卡（有本机历史时）、「全部课程」分区头与独立圆角课程卡片。
@@ -11,6 +20,8 @@ struct LessonsView: View {
     /// 复用首页的最近课文预览模型，获取服务端真实阅读进度百分比与课次，不改任何后端接口。
     @StateObject private var resumeModel: HomeLessonModel
     @ObservedObject var history: LessonHistoryStore
+    /// 当调用方（如 `HubDestinationSheet`）未注入外部 `navigationPath` 时回退使用的本机路径状态。
+    @State private var localPath = NavigationPath()
     @State private var query = ""
     @State private var showsSearch = false
     @State private var filter: LessonRecordFilter = .all
@@ -25,6 +36,12 @@ struct LessonsView: View {
     private let showChatHistory: (() -> Void)?
     private let showStudy: (() -> Void)?
     private let today: TodayModel?
+    /// 可选外部注入的 `NavigationPath` 绑定：由 `RootTabNavigationState` 持有以在不重建栈的前提下清空二级页面。
+    private let externalNavigationPath: Binding<NavigationPath>?
+    /// 外部根页重置递增信号：变化时收起搜索栏、清空关键词并取消搜索任务，但保留已加载的课程列表缓存。
+    private let resetSignal: Int
+    /// 可选回调：向根导航状态机上报当前搜索态是否激活，用于判断回到根页时是否需要触发重置信号。
+    private let onSearchStateChange: ((Bool) -> Void)?
 
     init(
         service: LessonsService,
@@ -33,7 +50,10 @@ struct LessonsView: View {
         showAllCourses: (() -> Void)? = nil,
         showChatHistory: (() -> Void)? = nil,
         showStudy: (() -> Void)? = nil,
-        today: TodayModel? = nil
+        today: TodayModel? = nil,
+        navigationPath: Binding<NavigationPath>? = nil,
+        resetSignal: Int = 0,
+        onSearchStateChange: ((Bool) -> Void)? = nil
     ) {
         self.service = service
         self.history = history
@@ -42,6 +62,9 @@ struct LessonsView: View {
         self.showChatHistory = showChatHistory
         self.showStudy = showStudy
         self.today = today
+        self.externalNavigationPath = navigationPath
+        self.resetSignal = resetSignal
+        self.onSearchStateChange = onSearchStateChange
         _model = StateObject(wrappedValue: CursorListModel(
             failureMessage: "课程加载失败，请重试。", fetch: service.courses
         ))
@@ -51,7 +74,13 @@ struct LessonsView: View {
         _resumeModel = StateObject(wrappedValue: HomeLessonModel(service: service))
     }
 
+    /// 优先使用根 Tab 注入的外部 `NavigationPath`，未注入时自动回退到本地 `@State`，兼容弹层等独立入口。
+    private var pathBinding: Binding<NavigationPath> {
+        externalNavigationPath ?? $localPath
+    }
+
     private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var isSearchActive: Bool { showsSearch || hasQuery }
 
     /// 结合本机最近打开历史、已加载课程列表和服务端详情快照生成「继续学习」卡展示数据。
     /// 没有本机历史时返回 nil，不在界面上编造假数据。
@@ -67,7 +96,7 @@ struct LessonsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: pathBinding) {
             Group {
                 if hasQuery {
                     CatalogSearchResultsView(
@@ -99,16 +128,15 @@ struct LessonsView: View {
                         beforeRefresh: { await flushCatalogProgress(service: service, history: history) },
                         afterRefresh: { await resumeModel.refresh(history.entries.first, courses: model.items) }
                     ) {
-                        // 有本机学习历史时，首屏第一项呈现原型「继续学习」卡，点击直达最近课文阅读页。
+                        // 有本机学习历史时，首屏第一项呈现原型「继续学习」卡，通过值类型 LessonsRoute 推入最近课文阅读页。
                         if let summary = resumeSummary {
-                            NavigationLink {
-                                LessonView(
+                            NavigationLink(
+                                value: LessonsRoute.lesson(
                                     lessonId: summary.lessonId,
                                     courseId: summary.courseId,
-                                    courseTitle: summary.navigationCourseTitle,
-                                    service: service
+                                    courseTitle: summary.navigationCourseTitle
                                 )
-                            } label: {
+                            ) {
                                 LessonResumeCard(summary: summary)
                             }
                             .buttonStyle(.plain)
@@ -125,9 +153,7 @@ struct LessonsView: View {
                         // 每门课程独立成一张 Speaker 圆角灰卡，卡片之间保持原型 14pt 垂直间距。
                         LazyVStack(alignment: .leading, spacing: 14) {
                             ForEach(courses) { course in
-                                NavigationLink {
-                                    CourseLessonsView(course: course, service: service, history: history)
-                                } label: {
+                                NavigationLink(value: LessonsRoute.course(course)) {
                                     LessonCatalogCourseRow(course: course)
                                 }
                                 .buttonStyle(.plain)
@@ -173,6 +199,20 @@ struct LessonsView: View {
                 }
             }
             .tint(Tokens.Colors.primary)
+            // 统一承接课程目录页与课文阅读页两类值路由，确保清空 path 后可无残留退回「我的课程」根页。
+            .navigationDestination(for: LessonsRoute.self) { route in
+                switch route {
+                case .course(let course):
+                    CourseLessonsView(course: course, service: service, history: history)
+                case let .lesson(lessonId, courseId, courseTitle):
+                    LessonView(
+                        lessonId: lessonId,
+                        courseId: courseId,
+                        courseTitle: courseTitle,
+                        service: service
+                    )
+                }
+            }
             .navigationDestination(for: AppRoute.self) { route in
                 if let navigationClient {
                     AppDestinationView(
@@ -191,6 +231,17 @@ struct LessonsView: View {
             .onChange(of: hasQuery) { active in
                 // 用户清空或取消时彻底清除搜索缓存；仅导航进详情时才保留行，维持 NavigationLink 稳定。
                 if !active { search.cancel() }
+            }
+            .onChange(of: isSearchActive) { active in
+                onSearchStateChange?(active)
+            }
+            .onChange(of: resetSignal) { _ in
+                // 收到根 Tab 重置信号时收起搜索栏、清空关键词并取消进行中的搜索任务，
+                // 但保留已加载的课程列表缓存 `model`，避免切换 Tab 出现整页闪烁或重复拉取接口。
+                if showsSearch { showsSearch = false }
+                if !query.isEmpty { query = "" }
+                search.cancel()
+                onSearchStateChange?(false)
             }
             .onChange(of: history.entries.first) { latest in
                 // 当用户在其他入口（如首页/学习历史）打开了新课文时，即时同步继续学习卡的真实进度。
@@ -315,15 +366,14 @@ struct CourseLessonsView: View {
             // 课文列表采用单张 Speaker 圆角灰卡包裹，行间用 1pt 左缩进分隔线隔开（对齐原型 .card.group）。
             VStack(spacing: 0) {
                 ForEach(Array(lessons.enumerated()), id: \.element.id) { index, lesson in
-                    NavigationLink {
-                        // 搜索与目录都直接复用 LessonView，保留同课程上一课、下一课所需的导航参数。
-                        LessonView(
+                    // 搜索与目录都通过值类型 LessonsRoute 推入 LessonView，确保受外层 NavigationPath 统一管控。
+                    NavigationLink(
+                        value: LessonsRoute.lesson(
                             lessonId: lesson.id,
                             courseId: course.id,
-                            courseTitle: currentCourse.title,
-                            service: service
+                            courseTitle: currentCourse.title
                         )
-                    } label: {
+                    ) {
                         LessonCatalogLessonRow(
                             lesson: lesson,
                             number: (model.items.firstIndex { $0.id == lesson.id } ?? index) + 1,
@@ -535,9 +585,7 @@ private struct CatalogSearchResultsView: View {
                     searchSectionTitle("课程")
                     LazyVStack(alignment: .leading, spacing: 14) {
                         ForEach(courses) { course in
-                            NavigationLink {
-                                CourseLessonsView(course: course, service: service, history: history)
-                            } label: {
+                            NavigationLink(value: LessonsRoute.course(course)) {
                                 LessonCatalogCourseRow(course: course)
                             }
                             .buttonStyle(.plain)
@@ -549,14 +597,13 @@ private struct CatalogSearchResultsView: View {
                     searchSectionTitle("课文")
                     VStack(spacing: 0) {
                         ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
-                            NavigationLink {
-                                LessonView(
+                            NavigationLink(
+                                value: LessonsRoute.lesson(
                                     lessonId: result.lesson.id,
                                     courseId: result.course.id,
-                                    courseTitle: result.course.title,
-                                    service: service
+                                    courseTitle: result.course.title
                                 )
-                            } label: {
+                            ) {
                                 LessonCatalogLessonRow(
                                     lesson: result.lesson,
                                     number: result.number,

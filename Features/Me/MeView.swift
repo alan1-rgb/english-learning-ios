@@ -15,8 +15,16 @@ struct MeView: View {
     let today: TodayModel?
 
     @StateObject private var overviewModel: MeOverviewModel
+    /// 当调用方未注入外部 `navigationPath` 时回退使用的本机路径状态，保持既有调用点零改动兼容。
+    @State private var localPath = NavigationPath()
     /// 点击“离线内容”或“导入提示”时按原型弹出底部说明 Sheet，而不是推入空白占位页。
     @State private var presentedNotice: AppNavigationNotice?
+    /// 可选外部注入的 `NavigationPath` 绑定：由 `RootTabNavigationState` 持有，在不重建栈的前提下清空二级页面。
+    private let externalNavigationPath: Binding<NavigationPath>?
+    /// 外部根页重置递增信号：变化时收起底部说明弹层，不重建 `NavigationStack`。
+    private let resetSignal: Int
+    /// 可选回调：向根导航状态机上报底部说明弹层是否展示，确保在干净根页重复点底栏严格幂等。
+    private let onNoticePresentedChange: ((Bool) -> Void)?
 
     init(
         client: APIClient,
@@ -25,7 +33,10 @@ struct MeView: View {
         showAllCourses: @escaping () -> Void,
         showChatHistory: @escaping () -> Void,
         showStudy: (() -> Void)? = nil,
-        today: TodayModel? = nil
+        today: TodayModel? = nil,
+        navigationPath: Binding<NavigationPath>? = nil,
+        resetSignal: Int = 0,
+        onNoticePresentedChange: ((Bool) -> Void)? = nil
     ) {
         self.client = client
         self.lessonsService = lessonsService
@@ -34,11 +45,18 @@ struct MeView: View {
         self.showChatHistory = showChatHistory
         self.showStudy = showStudy
         self.today = today
+        self.externalNavigationPath = navigationPath
+        self.resetSignal = resetSignal
+        self.onNoticePresentedChange = onNoticePresentedChange
         _overviewModel = StateObject(wrappedValue: MeOverviewModel(client: client))
     }
 
+    private var pathBinding: Binding<NavigationPath> {
+        externalNavigationPath ?? $localPath
+    }
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: pathBinding) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
                     overviewCard
@@ -63,6 +81,16 @@ struct MeView: View {
             .refreshable { await overviewModel.refresh() }
             .sheet(item: $presentedNotice) { notice in
                 MeNoticeSheet(notice: notice)
+            }
+            .onChange(of: presentedNotice != nil) { presented in
+                onNoticePresentedChange?(presented)
+            }
+            .onChange(of: resetSignal) { _ in
+                // 收到根 Tab 重置信号时收起底部说明弹层；二级页面由外部 `mePath` 清空回退，绝不重建 NavigationStack。
+                if presentedNotice != nil {
+                    presentedNotice = nil
+                }
+                onNoticePresentedChange?(false)
             }
             .navigationDestination(for: AppRoute.self) { route in
                 AppDestinationView(
