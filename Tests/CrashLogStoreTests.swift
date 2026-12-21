@@ -36,12 +36,14 @@ final class CrashLogStoreTests: XCTestCase {
         store.recordBreadcrumb("reset:home")
 
         // 连续写入 12 份不同时间戳的日志，验证自动轮转只保留最新的 10 份。
+        // 使用固定两位序号（00~11），避免 "report-index-1" 被 "report-index-10"/"11" 误命中。
         let baseDate = Date(timeIntervalSince1970: 1_766_300_000)
         for index in 0..<12 {
             let date = baseDate.addingTimeInterval(TimeInterval(index * 60))
+            let marker = String(format: "report-index-%02d", index)
             let writtenURL = store.writeReport(
                 title: "Test Crash #\(index)",
-                body: "Marker: report-index-\(index)",
+                body: "Marker: \(marker)",
                 date: date
             )
             XCTAssertNotNil(writtenURL)
@@ -51,7 +53,7 @@ final class CrashLogStoreTests: XCTestCase {
         XCTAssertEqual(reports.count, 10, "轮转后最多保留 10 份最新崩溃日志")
         XCTAssertTrue(reports.allSatisfy { $0.fileName.hasPrefix("crash-") && $0.fileName.hasSuffix(".log") })
 
-        // 验证最新一份（index 11）排在最前，最旧两份（index 0 与 1）已被淘汰。
+        // 验证最新一份（index 11）排在最前，最旧两份（index 00 与 01）已被淘汰。
         let latestContent = try String(contentsOf: XCTUnwrap(reports.first?.url), encoding: .utf8)
         XCTAssertTrue(latestContent.contains("report-index-11"))
         XCTAssertTrue(latestContent.contains("push:speaking"))
@@ -63,9 +65,9 @@ final class CrashLogStoreTests: XCTestCase {
         let exportedText = try String(contentsOf: exportURL, encoding: .utf8)
         XCTAssertTrue(exportedText.contains("ReportCount: 10"))
         XCTAssertTrue(exportedText.contains("report-index-11"))
-        XCTAssertTrue(exportedText.contains("report-index-2"))
-        XCTAssertFalse(exportedText.contains("report-index-0"))
-        XCTAssertFalse(exportedText.contains("report-index-1"))
+        XCTAssertTrue(exportedText.contains("report-index-02"))
+        XCTAssertFalse(exportedText.contains("report-index-00"))
+        XCTAssertFalse(exportedText.contains("report-index-01"))
 
         // 验证清空后所有日志与导出链接一并清理。
         store.clearAll()

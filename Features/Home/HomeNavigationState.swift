@@ -15,11 +15,26 @@ final class HomeNavigationState: ObservableObject {
     @Published var highlightedTab: AppTab = .home
     /// 仅作用于 `HomeView` 内部 `NavigationStack` 的身份标识；变化时会重建全新导航控制器，消除旧栈残留状态。
     @Published private(set) var stackID = UUID()
+    /// 最近一次在真实 SwiftUI 视图树中完成挂载（根页触发 `onAppear`）的 `stackID`。
+    /// 尚未挂载到界面（如纯单元测试）时为 `nil`；挂载后若与当前 `stackID` 不一致，说明新栈仍在重建过渡中，需拦截重入 `push`。
+    @Published private(set) var mountedStackID: UUID?
 
     /// 重置重入保护标记：在 `resetToRoot()` 同步执行期间拦截并发 `push` 或 `syncPathCount` 回写。
     private var isResetting = false
     /// 脱敏路由面包屑记录回调（默认写入 `CrashLogStore.shared`，单元测试可注入替身断言）。
     private let recordBreadcrumb: (String) -> Void
+
+    /// 当前导航栈是否已就绪接收新的推入操作：
+    /// - 未挂载视图时（`mountedStackID == nil`，例如纯逻辑单测）默认放行；
+    /// - 挂载到真实界面后，必须等重建出的新 `NavigationStack` 触发根页 `onAppear` 后才放行，
+    ///   防止重置栈与二次 `push` 合并到同一帧造成 SwiftUI 导航绑定失效或重入冲突。
+    var isReadyForNavigation: Bool {
+        guard !isResetting else { return false }
+        if let mountedStackID {
+            return mountedStackID == stackID
+        }
+        return true
+    }
 
     /// 初始化首页导航状态机。
     /// - Parameters:
@@ -41,9 +56,15 @@ final class HomeNavigationState: ObservableObject {
         self.highlightedTab = initialPages.last?.tab ?? initialHighlightedTab ?? .home
     }
 
-    /// 判断当前是否允许推入指定页面（未处于重置期，且与栈顶不重复）。
+    /// 由 `HomeView` 根页 `.onAppear` 调用，标记对应 `stackID` 的底层 `NavigationStack` 已完成挂载并可安全推入子页。
+    func markStackMounted(_ id: UUID) {
+        guard mountedStackID != id else { return }
+        mountedStackID = id
+    }
+
+    /// 判断当前是否允许推入指定页面（栈已就绪、未处于重置过渡期，且与栈顶不重复）。
     func canPush(_ page: HomePage) -> Bool {
-        guard !isResetting else { return false }
+        guard isReadyForNavigation else { return false }
         if pushedPages.last == page && !path.isEmpty {
             return false
         }

@@ -245,4 +245,23 @@ final class HomeRoutingTests: XCTestCase {
         XCTAssertTrue(state.pushedPages.isEmpty)
         XCTAssertEqual(state.highlightedTab, .home)
     }
+
+    func testHomeNavigationStateBlocksReentryPushUntilRebuiltStackMounts() {
+        let state = HomeNavigationState { _ in }
+        state.markStackMounted(state.stackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+
+        // 推入页面后触发 resetToRoot：stackID 更新，但在新栈触发 onAppear 前必须拦截重入 push。
+        XCTAssertTrue(state.push(.speaking))
+        state.resetToRoot()
+        XCTAssertFalse(state.isReadyForNavigation, "新 NavigationStack 尚未完成挂载前必须阻止重入 push")
+        XCTAssertFalse(state.push(.grammar))
+        XCTAssertTrue(state.path.isEmpty)
+
+        // 新栈完成挂载后恢复可推入状态。
+        state.markStackMounted(state.stackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+        XCTAssertTrue(state.push(.grammar))
+        XCTAssertEqual(state.pushedPages, [.grammar])
+    }
 }

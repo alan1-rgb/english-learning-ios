@@ -54,52 +54,59 @@ struct HomeView: View {
     }
 
     var body: some View {
-        // 关键设计：将 `.id(navigation.stackID)` 精确挂在内部 NavigationStack 上，而不是挂在 HomeView 整体上。
-        // 这样点击底部“首页”Tab 重置导航栈时，底层 UINavigationController 会被干净重建（根除导航栏状态撕裂），
-        // 同时 HomeView 持有的 courses / preview / dictation 三个 @StateObject 得以完整保留，不会闪烁重拉或丢失草稿。
-        NavigationStack(path: $navigation.path) {
-            VStack(spacing: 0) {
-                header
-                LearningScroll {
-                    search
-                    summary
-                    // 按既定空态取舍：没有阅读历史时整块不渲染，避免留下孤立的“继续学习”标题。
-                    // 用户仍可通过“快捷练习 -> 全部 -> 学习历史”或“我的”Tab 查看历史记录。
-                    if let recent = history.entries.first {
-                        LearningSectionTitle(title: "继续学习", link: "学习历史", identifier: "home.history") {
-                            open(.history)
+        // 关键设计：
+        // 1. 外层用稳定容器 `ZStack` 包裹内部 `NavigationStack`，避免 `TabView` 直接把内部 `NavigationStack`
+        //    提升并锁死为 `UITabBarController` 的子控制器，从而保证更换 `.id(navigation.stackID)` 后新栈可正常响应后续 `push`；
+        // 2. `.id(navigation.stackID)` 精确挂在 `HomeView` 内部的 `NavigationStack` 上，而不是挂在 `HomeView` 整体上，
+        //    因此重置导航栈时 `HomeView` 持有的 courses / preview / dictation 三个 `@StateObject` 得以完整保留，不会销毁或闪烁。
+        ZStack {
+            NavigationStack(path: $navigation.path) {
+                VStack(spacing: 0) {
+                    header
+                    LearningScroll {
+                        search
+                        summary
+                        // 按既定空态取舍：没有阅读历史时整块不渲染，避免留下孤立的“继续学习”标题。
+                        // 用户仍可通过“快捷练习 -> 全部 -> 学习历史”或“我的”Tab 查看历史记录。
+                        if let recent = history.entries.first {
+                            LearningSectionTitle(title: "继续学习", link: "学习历史", identifier: "home.history") {
+                                open(.history)
+                            }
+                            resume(recent)
                         }
-                        resume(recent)
+                        LearningSectionTitle(title: "快捷练习", link: "全部", identifier: "home.hub.practice") {
+                            navigation.push(.practice)
+                        }
+                        PracticeEntryGrid(expanded: false, open: open)
+                        LearningSectionTitle(title: "我的课程", link: "查看全部", identifier: "home.allCourses",
+                                             action: showAllCourses)
+                        courseList
                     }
-                    LearningSectionTitle(title: "快捷练习", link: "全部", identifier: "home.hub.practice") {
-                        navigation.push(.practice)
+                    .refreshable {
+                        await model.refresh()
+                        await model.refreshStreak()
+                        await refreshCourses()
                     }
-                    PracticeEntryGrid(expanded: false, open: open)
-                    LearningSectionTitle(title: "我的课程", link: "查看全部", identifier: "home.allCourses",
-                                         action: showAllCourses)
-                    courseList
                 }
-                .refreshable {
-                    await model.refresh()
-                    await model.refreshStreak()
-                    await refreshCourses()
+                .buttonStyle(LearningPressStyle())
+                .background(Tokens.Colors.background)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .toolbar(.hidden, for: .navigationBar)
+                // 根页出现时登记当前 stackID 已完成挂载，放行后续快捷练习推入，并幂等同步底栏高亮。
+                .onAppear {
+                    navigation.markStackMounted(navigation.stackID)
+                    navigation.updateHighlightedTabIfNeeded(.home)
+                }
+                .navigationDestination(for: HomePage.self) { page in
+                    destination(page).onAppear { navigation.updateHighlightedTabIfNeeded(page.tab) }
+                }
+                // 历史页内部的生词本和统计仍然使用 AppRoute，保留原来的二级导航能力。
+                .navigationDestination(for: AppRoute.self) { route in
+                    appDestination(route).onAppear { navigation.updateHighlightedTabIfNeeded(HomePage.app(route).tab) }
                 }
             }
-            .buttonStyle(LearningPressStyle())
-            .background(Tokens.Colors.background)
-            .foregroundStyle(Tokens.Colors.textPrimary)
-            .toolbar(.hidden, for: .navigationBar)
-            // 使用幂等更新，避免在导航过渡或视图重现时重复写回相同高亮值引起额外刷新循环。
-            .onAppear { navigation.updateHighlightedTabIfNeeded(.home) }
-            .navigationDestination(for: HomePage.self) { page in
-                destination(page).onAppear { navigation.updateHighlightedTabIfNeeded(page.tab) }
-            }
-            // 历史页内部的生词本和统计仍然使用 AppRoute，保留原来的二级导航能力。
-            .navigationDestination(for: AppRoute.self) { route in
-                appDestination(route).onAppear { navigation.updateHighlightedTabIfNeeded(HomePage.app(route).tab) }
-            }
+            .id(navigation.stackID)
         }
-        .id(navigation.stackID)
         .tint(Tokens.Colors.primary)
         // 首次加载任务挂在 `.id(navigation.stackID)` 外层：重置内部 NavigationStack 回首页根页时，
         // 不会重复触发全量接口刷新或导致课程列表闪烁；下拉刷新仍由内部 `.refreshable` 负责。
