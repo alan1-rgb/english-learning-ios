@@ -13,15 +13,23 @@ struct SpeakingTaskHistoryView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
-                Text("自评由你本人填写，用于回顾每次口语练习。")
+            LazyVStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                // 说明文案按入口区分：全局历史明确告知接口最多返回最近 100 条，单任务历史聚焦当前任务复盘。
+                Text(taskId == nil
+                    ? "自评由你本人填写，用于回顾每次口语练习；列表展示最近 100 条完成记录。"
+                    : "自评由你本人填写，用于回顾每次口语练习。")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
                     .foregroundStyle(Tokens.Colors.textTertiary)
+
+                // 加载态复用全站统一 AppStateView：首次空白时展示标准 230pt 卡片，已有记录刷新时切换为紧凑形态避免挤占列表。
                 if model.isLoadingHistory {
                     AppStateView.loading(
-                        message: "正在读取完成历史…",
+                        message: records.isEmpty ? "正在读取完成历史…" : "正在更新完成历史…",
                         compact: !records.isEmpty
                     )
                 }
+
+                // 错误态复用全站统一 AppStateView.error：保留重试加载动作，并在重试请求进行时禁用按钮防止重复提交。
                 if let message = model.historyError {
                     AppStateView.error(
                         title: "完成历史加载失败",
@@ -33,39 +41,64 @@ struct SpeakingTaskHistoryView: View {
                         Task { await model.refreshHistory() }
                     }
                 }
-                if model.hasLoadedHistory && records.isEmpty {
+
+                // 仅在加载完成、列表为空且未出错时显示空状态卡片，避免接口报错时与错误卡片重叠展示。
+                if model.hasLoadedHistory && records.isEmpty && model.historyError == nil {
                     AppStateView.empty(
                         symbol: "clock.arrow.circlepath",
                         title: "暂无完成记录",
-                        message: "完成口语任务练习并提交复盘后，你的记录会显示在这里。"
+                        message: "完成任意口语任务并保存自评后，记录会显示在这里。"
                     )
                     .accessibilityIdentifier("speakingTasks.history.empty")
                 }
+
                 ForEach(records) { record in
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                        // 展示完成时的标题，即使模板后来改名或已不在列表，也保留历史原貌。
-                        Text(record.title).fontWeight(.semibold)
-                        Text("自评：\(record.selfRating)/5")
-                        Text(record.reflectionText).textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                        HStack(alignment: .top, spacing: Tokens.Spacing.xs) {
+                            // 展示完成时的标题，即使模板后来改名或已不在列表，也保留历史原貌。
+                            Text(record.title)
+                                .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
+                                .foregroundStyle(Tokens.Colors.textPrimary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Text("自评：\(record.selfRating)/5")
+                                .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .medium)
+                                .foregroundStyle(Tokens.Colors.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Tokens.Colors.surfaceBlue, in: Capsule())
+                        }
+
+                        Text(record.reflectionText)
+                            .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .textSelection(.enabled)
+
                         if let date = record.date {
+                            // 时间戳统一使用小号 caption 字体和三级文字色，与 P7 卡片层级及 P11 色彩体系保持一致。
                             Text(date, format: .dateTime.year().month().day().hour().minute().second())
+                                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
                                 .foregroundStyle(Tokens.Colors.textTertiary)
                         } else {
-                            Text(record.createdAt).foregroundStyle(Tokens.Colors.textTertiary)
+                            Text(record.createdAt)
+                                .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                                .foregroundStyle(Tokens.Colors.textTertiary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Tokens.Spacing.lg)
-                    .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                    .speakerCard()
                     .accessibilityIdentifier("speakingTasks.completion.\(record.id)")
                 }
             }
-            .padding(Tokens.Spacing.xl)
+            // 对齐列表页滚动容器留白：上 8 / 左右 16 / 下 14。
+            .padding(.top, Tokens.Spacing.xs)
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.bottom, 14)
         }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
-        .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle(taskId == nil ? "完成历史" : "本任务历史")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.refreshHistory() }

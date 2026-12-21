@@ -14,38 +14,79 @@ struct SpeakingTaskPatternsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-            Text("参考句型").fontWeight(.semibold)
+        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+            Text("参考句型")
+                .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+
             if patterns.isEmpty {
-                Text("暂无参考句型").foregroundStyle(Tokens.Colors.textSecondary)
+                Text("暂无参考句型")
+                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
             }
+
             // 使用数组索引作为身份，两个内容相同的句型也能分别显示和高亮。
             ForEach(patterns.indices, id: \.self) { index in
-                HStack(alignment: .top, spacing: Tokens.Spacing.sm) {
-                    Text(patterns[index])
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                    Button {
-                        reading.read(sentences: [(index: index, text: patterns[index])], lookAhead: false)
-                    } label: {
-                        Image(systemName: reading.currentSentenceIndex == index ? "speaker.wave.2.fill" : "speaker.wave.2")
-                            .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+                let isDisabled = !reading.configured ||
+                    patterns[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+                        Text(patterns[index])
+                            .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
+                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+
+                        Button {
+                            reading.read(sentences: [(index: index, text: patterns[index])], lookAhead: false)
+                        } label: {
+                            Image(systemName: reading.currentSentenceIndex == index ? "speaker.wave.2.fill" : "speaker.wave.2")
+                                .foregroundStyle(isDisabled ? Tokens.Colors.textTertiary : Tokens.Colors.primary)
+                                .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isDisabled)
+                        .accessibilityLabel("朗读句型 \(index + 1)")
+                        .accessibilityHint(patterns[index])
                     }
-                    .disabled(!reading.configured || patterns[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("朗读句型 \(index + 1)")
-                    .accessibilityHint(patterns[index])
+
+                    // 除最后一条外使用 1pt Speaker 分隔线，帮助逐句区分长短表达。
+                    if index < patterns.count - 1 {
+                        Rectangle()
+                            .fill(Tokens.Colors.border)
+                            .frame(height: 1)
+                    }
                 }
             }
-            if reading.isChecking { ProgressView("检查朗读服务…") }
+
+            if reading.isChecking {
+                ProgressView("检查朗读服务…")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+            }
+
             if reading.isReading {
                 Button("停止朗读") { reading.stop() }
+                    .designFont(Tokens.Typography.labelSize, relativeTo: .subheadline, weight: .medium)
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
             }
+
             if let notice = reading.notice {
-                Text(notice).foregroundStyle(Tokens.Colors.textSecondary)
-                Button("重试朗读服务") { Task { await reading.refreshCapability() } }
-                    .disabled(reading.isChecking)
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    Text(notice)
+                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                    Button("重试朗读服务") { Task { await reading.refreshCapability() } }
+                        .buttonStyle(.appSecondary)
+                        .disabled(reading.isChecking)
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .speakerCard()
         .task { await reading.refreshCapability() }
         // 离页使能力请求和音频回调同时失效；后台只停止播放，回到前台仍需主动点读。
         .onDisappear { reading.deactivate() }
