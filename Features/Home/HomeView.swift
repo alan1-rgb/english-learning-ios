@@ -54,15 +54,15 @@ struct HomeView: View {
     }
 
     var body: some View {
-        // 先用局部变量快照本次渲染对应的导航栈代次 ID，让内部所有 `.onAppear` 闭包捕获“自己所在那棵旧/新栈的 ID”，
-        // 而不是在回调执行时动态读取最新的 `navigation.stackID`——这样旧栈在被替换卸载时若延迟触发 `onAppear`，
-        // 状态机就能准确识别其为过期代次并忽略，既不会误标新栈就绪，也不会把首页 `.home` 高亮覆写成旧子页的 Tab。
-        let currentStackID = navigation.stackID
+        // 先用局部变量快照本次渲染对应的纯逻辑代次 `navigationGeneration`，
+        // 让内部 `.onAppear` 闭包捕获“它被渲染时的代次”而不是回调执行时的最新代次：
+        // 这样点击底部“首页”Tab 触发 `resetToRoot()` 后，正在出栈的子页即便延迟触发 `onAppear`，
+        // 状态机也能立即识别其代次已过期并忽略，不会把首页 `.home` 高亮覆写成旧子页的 Tab。
+        let currentGeneration = navigation.navigationGeneration
         // 关键设计：
-        // 1. 外层用稳定容器 `ZStack` 包裹内部 `NavigationStack`，避免 `TabView` 直接把内部 `NavigationStack`
-        //    提升并锁死为 `UITabBarController` 的子控制器，从而保证更换 `.id(currentStackID)` 后新栈可正常响应后续 `push`；
-        // 2. `.id(currentStackID)` 精确挂在 `HomeView` 内部的 `NavigationStack` 上，而不是挂在 `HomeView` 整体上，
-        //    因此重置导航栈时 `HomeView` 持有的 courses / preview / dictation 三个 `@StateObject` 得以完整保留，不会销毁或闪烁。
+        // 保留外层 `ZStack` + 内部单一永久稳定的 `NavigationStack(path: $navigation.path)`，
+        // 彻底移除 `.id(...)` 强制销毁重建——首页在整个登录会话内始终只有同一个底层 `UINavigationController`
+        // 与 `UIKitNavigationBar`，重置回根页仅通过清空 `navigation.path` 完成，且完整保留三个 `@StateObject` 缓存。
         ZStack {
             NavigationStack(path: $navigation.path) {
                 VStack(spacing: 0) {
@@ -96,28 +96,34 @@ struct HomeView: View {
                 .background(Tokens.Colors.background)
                 .foregroundStyle(Tokens.Colors.textPrimary)
                 .toolbar(.hidden, for: .navigationBar)
-                // 根页出现时带着所属栈快照 ID 上报：仅当前活跃栈会登记挂载就绪，且仅栈空时同步底栏高亮回 `.home`。
+                // 根页出现时带着所属逻辑代次快照上报：仅代次匹配且栈为空时将底栏高亮同步回 `.home`。
                 .onAppear {
-                    navigation.handleRootAppear(for: currentStackID)
+                    navigation.handleRootAppear(for: currentGeneration)
                 }
                 .navigationDestination(for: HomePage.self) { page in
-                    // 目的页出现时校验栈代次与栈顶一致性，防止已被 `resetToRoot()` 销毁的旧子页延迟覆写底栏高亮。
+                    // 目的页出现时校验逻辑代次与栈顶一致性，防止已出栈的旧子页延迟覆写底栏高亮。
                     destination(page).onAppear {
-                        navigation.handleDestinationAppear(page, for: currentStackID)
+                        navigation.handleDestinationAppear(page, for: currentGeneration)
                     }
                 }
                 // 历史页内部的生词本和统计仍然使用 AppRoute，保留原来的二级导航能力。
                 .navigationDestination(for: AppRoute.self) { route in
-                    // 二级 AppRoute 目的页同样按栈代次与非空路径守卫，避免旧栈卸载时污染首页底栏高亮。
+                    // 二级 AppRoute 目的页同样按逻辑代次与非空路径守卫，避免旧出栈页面污染首页底栏高亮。
                     appDestination(route).onAppear {
-                        navigation.handleAppRouteAppear(route, for: currentStackID)
+                        navigation.handleAppRouteAppear(route, for: currentGeneration)
+                    }
+                }
+                // 首页“我的课程”进入 CourseLessonsView 后，课程目录中的课文行改用值类型 LessonsRoute，
+                // 在首页导航栈同样注册该路由，确保从首页进入课程目录再打开课文完全受 navigation.path 管控。
+                .navigationDestination(for: LessonsRoute.self) { route in
+                    lessonsDestination(route).onAppear {
+                        navigation.handleLessonsRouteAppear(for: currentGeneration)
                     }
                 }
             }
-            .id(currentStackID)
         }
         .tint(Tokens.Colors.primary)
-        // 首次加载任务挂在 `.id(navigation.stackID)` 外层：重置内部 NavigationStack 回首页根页时，
+        // 首次加载任务挂在 NavigationStack 外层：清空 path 回首页根页时，
         // 不会重复触发全量接口刷新或导致课程列表闪烁；下拉刷新仍由内部 `.refreshable` 负责。
         .task { await model.refresh() }
         .task { await model.refreshStreak() }
@@ -261,29 +267,28 @@ struct HomeView: View {
     }
 
     private func open(_ route: HubRoute) {
-        // 点击时才取历史第一项，确保刚在阅读器切过课、返回练习中心后使用的是新课文。
-        // 所有导航推入均统一经由 HomeNavigationState.push，自动获得栈顶去重、重置期防重入与脱敏面包屑记录。
-        switch route.destination {
-        case .reader(let blind):
-            guard let recent = history.entries.first else { return open(.lessons) }
-            let detail = preview.detail?.id == recent.id ? preview.detail : nil
-            let course = detail?.courseId ?? recent.courseId
-            let title = courses.items.first { $0.id == course }?.title ?? (detail == nil ? nil : preview.courseTitle)
-            let page = HomePage.reader(id: recent.id, course: course, title: title ?? "课程", blind: blind)
-            // 仅确认本次点击真的会推入新页面时才清空听写草稿，避免重复点击拦截时误改草稿状态。
+        // 点击时实时读取最近历史，并通过与测试共用的 `HomeRouteResolver` 解析动作：
+        // 1. 有本机历史点击阅读/听力：推入首页导航栈并先重置听写草稿；
+        // 2. 无本机历史点击阅读/听力/听写：走 `showAllCourses()` 切去「课文」Tab；
+        // 3. 所有首页栈推入统一经由 `HomeNavigationState.push`，自带栈顶去重、防重入与脱敏面包屑。
+        let action = HomeRouteResolver.resolve(
+            route: route,
+            recentHistory: history.entries.first,
+            loadedDetail: preview.detail,
+            loadedCourseTitle: preview.courseTitle,
+            courses: courses.items,
+            currentConversationID: chat.currentConversationID
+        )
+        switch action {
+        case .push(let page, let resetsDictationDraft):
             guard navigation.canPush(page) else { return }
-            dictation.resetDraftForReading()
+            if resetsDictationDraft {
+                dictation.resetDraftForReading()
+            }
             navigation.push(page)
-        case .dictation:
-            guard let recent = history.entries.first else { return open(.lessons) }
-            navigation.push(.dictation(recent.id))
-        case .lessons: showAllCourses()
-        case .history: navigation.push(.app(.learningHistory))
-        case .speaking: navigation.push(.speaking)
-        case .grammar: navigation.push(.grammar)
-        case .matching: navigation.push(.matching)
-        case .chat: navigation.push(.chat(chat.currentConversationID))
-        case .study, .wordbook, .notebook, .dictionary:
+        case .showAllCourses:
+            showAllCourses()
+        case .unsupported:
             assertionFailure("单词工具应由单词中心打开")
         }
     }
@@ -294,6 +299,23 @@ struct HomeView: View {
         AppDestinationView(route: route, client: navigationClient, lessonsService: service,
                            history: history, showAllCourses: showAllCourses, showChatHistory: showChatHistory)
             .toolbar(.visible, for: .navigationBar)
+    }
+
+    /// 承载首页课程目录中推入的课程页或课文阅读页，保持与课文 Tab 完全一致的目标页构造方式。
+    @ViewBuilder
+    private func lessonsDestination(_ route: LessonsRoute) -> some View {
+        switch route {
+        case .course(let course):
+            CourseLessonsView(course: course, service: service, history: history, showsCourseTitle: true)
+                .toolbar(.visible, for: .navigationBar)
+        case let .lesson(lessonId, courseId, courseTitle):
+            LessonView(
+                lessonId: lessonId,
+                courseId: courseId,
+                courseTitle: courseTitle,
+                service: service
+            )
+        }
     }
 
     @ViewBuilder private func destination(_ page: HomePage) -> some View {

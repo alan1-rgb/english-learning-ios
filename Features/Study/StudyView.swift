@@ -25,6 +25,9 @@ struct StudyView: View {
     var hubs: LearningHubDependencies? = nil
     /// 当本页本身是从「单词中心」弹层打开时，传入关闭动作直接返回，避免页面反复嵌套。
     var onOpenWordsCenter: (() -> Void)? = nil
+    /// 外部根 Tab 重置递增信号（默认 0 保持单测 `StudyView(model:)` 零改动兼容）：
+    /// 变化时在不重建 `NavigationStack` 的前提下，禁用动画清空工具路径并收起局部弹层。
+    var resetSignal: Int = 0
     @State private var toolPath: [StudyToolDestination] = []
     @State private var showingTools = false
     @State private var showingScopeSheet = false
@@ -87,6 +90,20 @@ struct StudyView: View {
                 Button("知道了", role: .cancel) { }
             } message: {
                 Text(model.errorMessage ?? "")
+            }
+            .onChange(of: resetSignal) { _ in
+                // 点击底栏「单词」Tab 或从首页点「开始今日学习」时，仅清空二级工具栈与关闭局部弹层，
+                // 始终保留单一永久 NavigationStack 实例与当前 StudyModel 业务队列。
+                if !toolPath.isEmpty {
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        toolPath.removeAll()
+                    }
+                }
+                if showingTools { showingTools = false }
+                if showingScopeSheet { showingScopeSheet = false }
+                if showingPreviousCard { showingPreviousCard = false }
             }
         }
     }

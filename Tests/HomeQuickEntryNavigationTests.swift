@@ -3,241 +3,288 @@ import UIKit
 import XCTest
 @testable import EnglishLearning
 
-/// 首页快捷练习导航状态机回归测试：
-/// 用完全确定性的状态机转移替代对模拟器 `UIWindow` 挂载、异步 `.task` 与网络请求计数的轮询等待，
-/// 彻底消除 CI 模拟器调度抖动造成的偶发超时，同时精准守住真机闪退修复的全部核心不变量：
-/// 1. 多轮 `push -> 底部首页 Tab 重置(resetToRoot) -> 新栈挂载(handleRootAppear) -> 再 push` 闭环无状态撕裂；
-/// 2. 重置后、新 `NavigationStack` 尚未完成挂载前，严格拦截一切重入 `push`；
-/// 3. 被替换的旧栈若在卸载过渡期延迟触发根页 / `HomePage` / 二级 `AppRoute` 的 `onAppear`，不得覆写首页 `.home` 高亮或提前将新栈标为就绪；
-/// 4. 跨 Tab 跳转（`showAllCourses` / 切去聊天 Tab）后的幂等重置、系统手势返回 `syncPathCount` 与脱敏面包屑均保持一致；
-/// 5. 保留一条最小化 `RootTabView` 装配冒烟，确认生产宿主视图与 `HomeNavigationState` 接线无回归。
+/// 首页快捷练习与全站 5 Tab 确定性导航状态机回归测试：
+/// 零网络等待、零异步睡眠，直接复用生产路由解析器 `HomeRouteResolver` 与根状态机 `RootTabNavigationState`，
+/// 完整覆盖修复计划 D.1 节的全部核心不变量：
+/// 1. 无本机阅读历史下，4 个快捷练习入口的全部 `4 × 4 = 16` 组有序两两组合（重点覆盖真机崩溃路径「听力 -> 首页 -> 阅读」）；
+/// 2. 有本机阅读历史下，4 个快捷练习入口的全部 `4 × 4 = 16` 组有序两两组合，含双击去重、过期 `onAppear` 代次过滤与系统手势返回；
+/// 3. 非首页 4 个 Tab（`.lessons` / `.me` / `.study` / `.chat`）的深层导航重置与干净根页幂等性；
+/// 4. 脱敏面包屑检查：绝不泄漏课文 ID、课程 ID 或中文标题；
+/// 5. 最小化 `RootTabView` 装配冒烟测试。
 @MainActor
 final class HomeQuickEntryNavigationTests: XCTestCase {
-    /// 覆盖真机多轮复现路径：
-    /// 首页快捷练习四入口（口语连续两次、语法、阅读、听力盲听）循环执行 5 轮，
-    /// 每一轮完整校验：正常推入 -> 双击去重 -> 活跃栈 onAppear -> 非栈顶回调拦截 ->
-    /// 点底栏“首页”重置 -> 幂等二次重置 -> 挂载前防重入 -> 旧栈延迟 onAppear 拦截 -> 新栈挂载恢复。
-    func testRepeatedQuickEntryPushResetAndReentryPreservesStateMachineInvariants() {
-        var breadcrumbs: [String] = []
-        let state = HomeNavigationState { breadcrumbs.append($0) }
+    /// 引用类型面包屑记录器：避免在测试中既通过闭包捕获修改值类型数组又通过 `inout` 传入辅助方法而触发 Swift 独占访问冲突。
+    private final class BreadcrumbRecorder {
+        var items: [String] = []
+        var last: String? { items.last }
+        var count: Int { items.count }
 
-        // 模拟 HomeView 首次挂载到真实界面：根页 onAppear 带着初始 stackID 上报挂载完成。
-        let initialStackID = state.stackID
-        state.handleRootAppear(for: initialStackID)
-        XCTAssertEqual(state.mountedStackID, initialStackID)
-        XCTAssertTrue(state.isReadyForNavigation)
-        XCTAssertEqual(state.highlightedTab, .home)
+        func append(_ item: String) {
+            items.append(item)
+        }
+    }
 
-        let readerPage = HomePage.reader(id: "20", course: "7", title: "测试课程", blind: false)
-        let listeningPage = HomePage.reader(id: "20", course: "7", title: "测试课程", blind: true)
+    /// D.1-1：无本机阅读历史 × 4 快捷入口全矩阵（`4 × 4 = 16` 组有序两两组合）。
+    /// 每组依次执行：`打开 entryA -> 点底部首页 Tab -> 打开 entryB -> 点底部首页 Tab`。
+    /// 特别验证无历史时「阅读/听力」走 `showAllCourses()` 切去 `.lessons` 并幂等清栈，
+    /// 而「口语/语法」在 `.home` 单一永久栈内推入并在点首页时安全清栈。
+    func testNoHistoryQuickEntriesAllSixteenOrderedPairs() {
+        let breadcrumbs = BreadcrumbRecorder()
+        let root = RootTabNavigationState(initialTab: .home) { breadcrumbs.append($0) }
+        let entries = HubRoute.quickEntries
+        XCTAssertEqual(entries, [.reading, .listening, .speaking, .grammar])
 
-        // 按真机闪退复现顺序编排单轮动作序列：
-        // 口语两次（覆盖“同一入口退出后立刻二次进入”）-> 语法 -> 阅读 -> 听力（盲听）。
-        let cycleEntries: [(page: HomePage, expectedTab: AppTab, expectedBreadcrumb: String, unrelatedPage: HomePage)] = [
-            (.speaking, .chat, "push:speaking", .grammar),
-            (.speaking, .chat, "push:speaking", readerPage),
-            (.grammar, .home, "push:grammar", .speaking),
-            (readerPage, .lessons, "push:reader", .speaking),
-            (listeningPage, .lessons, "push:listening", .speaking)
-        ]
+        var pairCount = 0
+        for firstEntry in entries {
+            for secondEntry in entries {
+                pairCount += 1
+                let label = "无历史组合 #\(pairCount)(\(firstEntry.rawValue) -> home -> \(secondEntry.rawValue) -> home)"
 
-        // 连续执行 5 轮，确保跨多代 stackID 迭代后状态机始终干净稳定。
-        for round in 1...5 {
-            for (stepIndex, entry) in cycleEntries.enumerated() {
-                let stepLabel = "第 \(round) 轮第 \(stepIndex + 1) 步(\(entry.expectedBreadcrumb))"
-                let stackBeforePush = state.stackID
+                // 第一步：从首页点击 entryA。
+                verifyNoHistoryEntry(firstEntry, on: root, breadcrumbs: breadcrumbs, label: "\(label) [首步]")
 
-                // 1. 推入目标快捷练习入口：路径、镜像栈、底栏高亮与静态脱敏面包屑必须同步更新，且不更换 stackID。
-                XCTAssertTrue(state.canPush(entry.page), "\(stepLabel)：新栈已就绪，应允许推入")
-                XCTAssertTrue(state.push(entry.page), "\(stepLabel)：首次 push 应成功")
-                XCTAssertEqual(state.path.count, 1, "\(stepLabel)：NavigationPath 层数应为 1")
-                XCTAssertEqual(state.pushedPages, [entry.page], "\(stepLabel)：镜像栈应与当前页面一致")
-                XCTAssertEqual(state.highlightedTab, entry.expectedTab, "\(stepLabel)：底栏高亮应匹配目标页归属")
-                XCTAssertEqual(state.stackID, stackBeforePush, "\(stepLabel)：普通 push 不应触发 NavigationStack 重建")
-                XCTAssertEqual(breadcrumbs.last, entry.expectedBreadcrumb, "\(stepLabel)：应记录静态脱敏面包屑")
+                // 第二步：点击底部「首页」Tab 返回首页根页。
+                let generationBeforeHome1 = root.homeNavigation.navigationGeneration
+                let hadHomeStack1 = !root.homeNavigation.path.isEmpty
+                root.selectTab(.home)
+                XCTAssertEqual(root.selection, .home, "\(label)：首次点首页 Tab 必须切回 .home")
+                XCTAssertTrue(root.homeNavigation.path.isEmpty, "\(label)：首次回首页后首页路径必须为空")
+                XCTAssertTrue(root.homeNavigation.pushedPages.isEmpty, "\(label)：首次回首页后镜像栈必须为空")
+                XCTAssertEqual(root.effectiveHighlightedTab, .home, "\(label)：首次回首页后底栏高亮必须为 .home")
+                XCTAssertEqual(
+                    root.homeNavigation.navigationGeneration,
+                    hadHomeStack1 ? generationBeforeHome1 &+ 1 : generationBeforeHome1,
+                    "\(label)：非空首页栈回首页应递增逻辑代次，空栈回首页必须幂等"
+                )
+                // 旧代次残留子页若延迟触发 onAppear，不得覆写 .home 高亮。
+                root.homeNavigation.handleDestinationAppear(.speaking, for: generationBeforeHome1)
+                root.homeNavigation.handleDestinationAppear(.grammar, for: generationBeforeHome1)
+                XCTAssertEqual(root.effectiveHighlightedTab, .home)
 
-                // 2. 双击去重保护：连续重复推入同一页面必须被拦截，不能叠加重复页面或写入多余面包屑。
-                let countBeforeDuplicate = breadcrumbs.count
-                XCTAssertFalse(state.canPush(entry.page), "\(stepLabel)：栈顶已是同一页面时 canPush 应为 false")
-                XCTAssertFalse(state.push(entry.page), "\(stepLabel)：重复双击同一入口必须被拦截")
-                XCTAssertEqual(state.path.count, 1)
-                XCTAssertEqual(state.pushedPages, [entry.page])
-                XCTAssertEqual(breadcrumbs.count, countBeforeDuplicate)
+                // 第三步：点击 entryB（当 firstEntry == .listening && secondEntry == .reading 时即本次真机必现闪退路径）。
+                verifyNoHistoryEntry(secondEntry, on: root, breadcrumbs: breadcrumbs, label: "\(label) [次步]")
 
-                // 3. 活跃栈目的页 onAppear 应维持目标页高亮；非栈顶页面即使携带相同 stackID 也不得抢改高亮。
-                state.handleDestinationAppear(entry.page, for: stackBeforePush)
-                XCTAssertEqual(state.highlightedTab, entry.expectedTab)
-                state.handleDestinationAppear(entry.unrelatedPage, for: stackBeforePush)
-                XCTAssertEqual(state.highlightedTab, entry.expectedTab, "\(stepLabel)：非栈顶页面回调不得覆盖当前高亮")
-
-                // 4. 模拟用户点击底部“首页”Tab（RootTabView.selectTab(.home) 调用 homeNavigation.resetToRoot()）：
-                //    必须清空导航路径与镜像栈、把底栏高亮复位回 .home，并生成全新 stackID 替换旧栈。
-                state.resetToRoot()
-                let rebuiltStackID = state.stackID
-                XCTAssertTrue(state.path.isEmpty, "\(stepLabel)：重置后 NavigationPath 必须清空")
-                XCTAssertTrue(state.pushedPages.isEmpty, "\(stepLabel)：重置后镜像栈必须清空")
-                XCTAssertEqual(state.highlightedTab, .home, "\(stepLabel)：重置后底栏高亮必须复位为 .home")
-                XCTAssertNotEqual(rebuiltStackID, stackBeforePush, "\(stepLabel)：非空栈重置必须切换 stackID 重建底层栈")
-                XCTAssertEqual(state.mountedStackID, stackBeforePush, "\(stepLabel)：新栈尚未挂载前 mountedStackID 仍为旧栈 ID")
-                XCTAssertEqual(breadcrumbs.last, "reset:home")
-
-                // 5. 在已回到根页的状态下再次点击底部“首页”Tab：必须完全幂等，不再次更换 stackID，也不多记面包屑。
-                let countAfterReset = breadcrumbs.count
-                state.resetToRoot()
-                XCTAssertEqual(state.stackID, rebuiltStackID, "\(stepLabel)：空根栈重复 resetToRoot 必须幂等")
-                XCTAssertEqual(breadcrumbs.count, countAfterReset)
-
-                // 6. 防重入拦截：新 NavigationStack 尚未触发根页 handleRootAppear 前，
-                //    任何快捷练习入口的 push 都必须被拦下，防止重建与二次推入在同一帧发生竞争。
-                XCTAssertFalse(state.isReadyForNavigation, "\(stepLabel)：新栈未挂载前必须处于未就绪状态")
-                for blockedPage in [entry.page, .speaking, .grammar, readerPage, listeningPage] {
-                    XCTAssertFalse(state.canPush(blockedPage), "\(stepLabel)：未就绪时 canPush 必须返回 false")
-                    XCTAssertFalse(state.push(blockedPage), "\(stepLabel)：未就绪时 push 必须被防重入拦截")
-                }
-                XCTAssertTrue(state.path.isEmpty)
-                XCTAssertTrue(state.pushedPages.isEmpty)
-                XCTAssertEqual(breadcrumbs.count, countAfterReset, "\(stepLabel)：被防重入拦截的 push 不得记录面包屑")
-
-                // 7. 旧栈延迟 onAppear 拦截：
-                //    模拟被替换卸载的旧栈延迟上报目的页、二级 AppRoute 或根页的 onAppear，
-                //    状态机必须按旧 stackID 全部过滤，既不能覆写 .home 高亮，也不能误将新栈标为已挂载。
-                state.handleDestinationAppear(entry.page, for: stackBeforePush)
-                state.handleDestinationAppear(.speaking, for: stackBeforePush)
-                state.handleDestinationAppear(readerPage, for: stackBeforePush)
-                state.handleAppRouteAppear(.notebook, for: stackBeforePush)
-                state.handleAppRouteAppear(.statistics, for: stackBeforePush)
-                state.handleRootAppear(for: stackBeforePush)
-                XCTAssertEqual(state.highlightedTab, .home, "\(stepLabel)：旧栈延迟 onAppear 不得覆写首页 .home 高亮")
-                XCTAssertEqual(state.mountedStackID, stackBeforePush, "\(stepLabel)：旧栈根页回调不得将新栈误标为已挂载")
-                XCTAssertFalse(state.isReadyForNavigation, "\(stepLabel)：旧栈回调后仍应保持等待新栈挂载")
-
-                // 8. 只有携带全新 rebuiltStackID 的根页 onAppear 才允许解锁新栈；
-                //    且解锁后在空栈状态下若收到无意义的目的页回调，也必须因 path.isEmpty 被拦截。
-                state.handleRootAppear(for: rebuiltStackID)
-                XCTAssertEqual(state.mountedStackID, rebuiltStackID, "\(stepLabel)：新栈根页 onAppear 后应登记挂载完成")
-                XCTAssertTrue(state.isReadyForNavigation, "\(stepLabel)：新栈挂载完成后应恢复允许导航")
-                XCTAssertEqual(state.highlightedTab, .home)
-
-                state.handleDestinationAppear(.speaking, for: rebuiltStackID)
-                state.handleAppRouteAppear(.dictionary, for: rebuiltStackID)
-                XCTAssertEqual(state.highlightedTab, .home, "\(stepLabel)：空栈状态下任何目的页 onAppear 均不得改写 .home 高亮")
+                // 第四步：再次点击底部「首页」Tab 完成闭环。
+                root.selectTab(.home)
+                XCTAssertEqual(root.selection, .home, "\(label)：二次点首页 Tab 必须切回 .home")
+                XCTAssertTrue(root.homeNavigation.path.isEmpty)
+                XCTAssertTrue(root.homeNavigation.pushedPages.isEmpty)
+                XCTAssertEqual(root.effectiveHighlightedTab, .home)
             }
         }
 
-        // 脱敏保护断言：全部面包屑只允许出现静态路由名称，绝不能泄漏课文 ID、课程 ID 或中文标题。
-        let joinedBreadcrumbs = breadcrumbs.joined(separator: "\n")
-        XCTAssertFalse(joinedBreadcrumbs.contains("20"), "脱敏面包屑不得包含课文 ID")
-        XCTAssertFalse(joinedBreadcrumbs.contains("7"), "脱敏面包屑不得包含课程 ID")
-        XCTAssertFalse(joinedBreadcrumbs.contains("测试课程"), "脱敏面包屑不得包含课程标题")
+        XCTAssertEqual(pairCount, 16, "必须完整覆盖 4×4 = 16 组有序两两组合")
     }
 
-    /// 覆盖跨 Tab 清理、二级 AppRoute 导航与系统右滑返回的状态机不变量：
-    /// 1. 模拟无阅读历史时“首页 -> 练习中心 -> showAllCourses() 切去课文 Tab -> 点回首页 Tab -> 再进快捷练习”；
-    /// 2. 模拟“首页栈内口语页 -> 跨 Tab 切去聊天 -> 拦截旧栈延迟回调 -> 切回首页 -> 进入语法”；
-    /// 3. 模拟多级栈与二级 AppRoute（学习历史 -> 生词本）配合系统右滑返回 `syncPathCount` 逐层回退；
-    /// 4. 模拟预推入子页（`initialPages`）场景下根页 `handleRootAppear` 只登记挂载、不冲掉子页高亮。
-    func testCrossTabResetShowAllCoursesAndSystemBackSyncPreserveInvariants() {
-        var breadcrumbs: [String] = []
-        let state = HomeNavigationState { breadcrumbs.append($0) }
-        state.handleRootAppear(for: state.stackID)
+    /// D.1-2：有本机阅读历史 × 4 快捷入口全矩阵（`4 × 4 = 16` 组有序两两组合）。
+    /// 验证阅读（`blind: false`）、听力（`blind: true`）、口语、语法全部在 `.home` 单一永久栈内推入，
+    /// 同时逐组校验听写草稿重置触发条件、双击去重、过期 `onAppear` 代次过滤与系统手势返回同步。
+    func testWithHistoryQuickEntriesAllSixteenOrderedPairs() {
+        let breadcrumbs = BreadcrumbRecorder()
+        let root = RootTabNavigationState(initialTab: .home) { breadcrumbs.append($0) }
+        let sampleLesson = LessonDetail(
+            id: "20",
+            courseId: "7",
+            title: "测试课文",
+            version: 1,
+            sentences: [],
+            progress: nil
+        )
+        let recent = LessonHistoryEntry(lesson: sampleLesson)
+        let courses = [LessonCourse(id: "7", title: "测试课程", description: "简介", lessonCount: 3, completedCount: 1)]
+        let entries = HubRoute.quickEntries
 
-        // 场景 A：无阅读历史时从首页进入练习中心(.practice)，再触发 showAllCourses() 切去课文 Tab。
-        // RootTabView.showAllCourses() 会先调用 homeNavigation.resetToRoot() 清掉首页栈残留。
-        XCTAssertTrue(state.push(.practice))
-        XCTAssertEqual(state.pushedPages, [.practice])
-        let stackBeforeCourses = state.stackID
+        var pairCount = 0
+        for firstEntry in entries {
+            for secondEntry in entries {
+                pairCount += 1
+                let label = "有历史组合 #\(pairCount)(\(firstEntry.rawValue) -> home -> \(secondEntry.rawValue) -> home)"
 
-        state.resetToRoot()
-        let stackOnLessons = state.stackID
-        XCTAssertNotEqual(stackOnLessons, stackBeforeCourses, "showAllCourses 清理非空首页栈时应更换 stackID")
-        XCTAssertTrue(state.path.isEmpty)
-        XCTAssertTrue(state.pushedPages.isEmpty)
-        XCTAssertEqual(state.highlightedTab, .home)
+                // 第一步：推入 entryA 并校验双击去重与过期回调拦截。
+                let firstPage = verifyWithHistoryEntry(
+                    firstEntry,
+                    recent: recent,
+                    courses: courses,
+                    on: root,
+                    breadcrumbs: breadcrumbs,
+                    label: "\(label) [首步]"
+                )
+                let generationBeforeReset1 = root.homeNavigation.navigationGeneration
 
-        // 切去课文 Tab 期间，旧首页栈若延迟触发练习中心/根页 onAppear，必须全部拦截。
-        state.handleDestinationAppear(.practice, for: stackBeforeCourses)
-        state.handleRootAppear(for: stackBeforeCourses)
-        XCTAssertEqual(state.highlightedTab, .home)
-        XCTAssertFalse(state.isReadyForNavigation)
+                // 点底栏「首页」清空路径、复位高亮并递增逻辑代次。
+                root.selectTab(.home)
+                XCTAssertEqual(root.selection, .home)
+                XCTAssertTrue(root.homeNavigation.path.isEmpty)
+                XCTAssertTrue(root.homeNavigation.pushedPages.isEmpty)
+                XCTAssertEqual(root.effectiveHighlightedTab, .home)
+                XCTAssertEqual(root.homeNavigation.navigationGeneration, generationBeforeReset1 &+ 1)
 
-        // 从课文 Tab 点击底部“首页”Tab 切回：selectTab(.home) 再次调用 resetToRoot() 必须幂等，不重复换代。
-        let breadcrumbsBeforeReturnHome = breadcrumbs.count
-        state.resetToRoot()
-        XCTAssertEqual(state.stackID, stackOnLessons, "首页栈已清理干净，切回首页 Tab 时不应再次多余重建")
-        XCTAssertEqual(breadcrumbs.count, breadcrumbsBeforeReturnHome)
+                // 空根页重复点首页严格幂等，不递增代次也不多记 reset:home。
+                let generationAfterReset1 = root.homeNavigation.navigationGeneration
+                let resetCountBeforeIdempotent = breadcrumbs.items.filter { $0 == "reset:home" }.count
+                root.homeNavigation.resetToRoot()
+                XCTAssertEqual(root.homeNavigation.navigationGeneration, generationAfterReset1)
+                XCTAssertEqual(breadcrumbs.items.filter { $0 == "reset:home" }.count, resetCountBeforeIdempotent)
 
-        // 回到首页后新栈挂载完成，随即推入“口语”成功。
-        state.handleRootAppear(for: stackOnLessons)
-        XCTAssertTrue(state.isReadyForNavigation)
-        XCTAssertTrue(state.push(.speaking))
-        XCTAssertEqual(state.highlightedTab, .chat)
+                // 模拟旧代次出栈子页延迟回调 onAppear，必须全部拦截。
+                root.homeNavigation.handleDestinationAppear(firstPage, for: generationBeforeReset1)
+                root.homeNavigation.handleAppRouteAppear(.notebook, for: generationBeforeReset1)
+                root.homeNavigation.handleLessonsRouteAppear(for: generationBeforeReset1)
+                XCTAssertEqual(root.effectiveHighlightedTab, .home, "\(label)：旧代次延迟回调不得覆写 .home 高亮")
 
-        // 场景 B：在首页栈的“口语”页跨 Tab 切去“聊天”（selectTab(.chat) 先重置首页栈），
-        // 拦截旧栈口语延迟回调后，切回“首页”（幂等）并完成新栈挂载，再进入“语法”应成功。
-        let stackBeforeChat = state.stackID
-        state.resetToRoot()
-        let stackAfterChat = state.stackID
-        XCTAssertNotEqual(stackAfterChat, stackBeforeChat)
-        state.handleDestinationAppear(.speaking, for: stackBeforeChat)
-        XCTAssertEqual(state.highlightedTab, .home, "跨 Tab 切走后旧栈口语回调不得覆写首页高亮")
+                // 第二步：推入 entryB，并用系统右滑手势 `syncPathCount(0)` 与 `selectTab(.home)` 交替验证退回根页。
+                let secondPage = verifyWithHistoryEntry(
+                    secondEntry,
+                    recent: recent,
+                    courses: courses,
+                    on: root,
+                    breadcrumbs: breadcrumbs,
+                    label: "\(label) [次步]"
+                )
+                if pairCount.isMultiple(of: 2) {
+                    // 偶数轮验证系统边缘右滑手势返回：path 弹出后 syncPathCount(0) 恢复 .home 高亮且不递增代次。
+                    let generationBeforeSwipe = root.homeNavigation.navigationGeneration
+                    root.homeNavigation.path.removeLast()
+                    root.homeNavigation.syncPathCount(root.homeNavigation.path.count)
+                    XCTAssertTrue(root.homeNavigation.pushedPages.isEmpty)
+                    XCTAssertEqual(root.effectiveHighlightedTab, .home)
+                    XCTAssertEqual(root.homeNavigation.navigationGeneration, generationBeforeSwipe)
+                } else {
+                    // 奇数轮验证点底栏「首页」重置回根页。
+                    let generationBeforeReset2 = root.homeNavigation.navigationGeneration
+                    root.selectTab(.home)
+                    XCTAssertTrue(root.homeNavigation.path.isEmpty)
+                    XCTAssertTrue(root.homeNavigation.pushedPages.isEmpty)
+                    XCTAssertEqual(root.effectiveHighlightedTab, .home)
+                    XCTAssertEqual(root.homeNavigation.navigationGeneration, generationBeforeReset2 &+ 1)
+                    root.homeNavigation.handleDestinationAppear(secondPage, for: generationBeforeReset2)
+                    XCTAssertEqual(root.effectiveHighlightedTab, .home)
+                }
+            }
+        }
 
-        state.resetToRoot()
-        XCTAssertEqual(state.stackID, stackAfterChat, "切回首页时根栈已空，不应二次重建")
-        state.handleRootAppear(for: stackAfterChat)
-        XCTAssertTrue(state.push(.grammar))
-        XCTAssertEqual(state.pushedPages, [.grammar])
-        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertEqual(pairCount, 16, "必须完整覆盖 4×4 = 16 组有序两两组合")
 
-        // 场景 C：多级推入 + 二级 AppRoute（不写入 pushedPages，仅追加在 path 上）+ 系统右滑逐层返回。
-        XCTAssertTrue(state.push(.app(.learningHistory)))
-        XCTAssertEqual(state.path.count, 2)
-        XCTAssertEqual(state.pushedPages, [.grammar, .app(.learningHistory)])
-        XCTAssertEqual(state.highlightedTab, .me)
-
-        // 模拟学习历史内部通过 NavigationLink(value: AppRoute.notebook) 再压入一层生词本。
-        state.path.append(AppRoute.notebook)
-        state.handleAppRouteAppear(.notebook, for: stackAfterChat)
-        XCTAssertEqual(state.path.count, 3)
-        XCTAssertEqual(state.pushedPages.count, 2, "二级 AppRoute 不进入 pushedPages，但 path 层数应为 3")
-        XCTAssertEqual(state.highlightedTab, .study, "当前栈的二级生词本页面应将底栏高亮切到 .study")
-
-        // 模拟系统返回一层（退回学习历史）：path.count 回到 2，与 pushedPages 对齐后高亮恢复 .me，且不换 stackID。
-        state.path.removeLast()
-        state.syncPathCount(state.path.count)
-        XCTAssertEqual(state.pushedPages, [.grammar, .app(.learningHistory)])
-        XCTAssertEqual(state.highlightedTab, .me)
-        XCTAssertEqual(state.stackID, stackAfterChat, "系统返回手势不应更换 stackID")
-
-        // 模拟系统再返回一层（退回语法）以及退回首页根页。
-        state.path.removeLast()
-        state.syncPathCount(state.path.count)
-        XCTAssertEqual(state.pushedPages, [.grammar])
-        XCTAssertEqual(state.highlightedTab, .home)
-
-        state.path.removeLast()
-        state.syncPathCount(state.path.count)
-        XCTAssertTrue(state.pushedPages.isEmpty)
-        XCTAssertEqual(state.highlightedTab, .home)
-        XCTAssertEqual(state.stackID, stackAfterChat)
-
-        // 场景 D：带预推入子页（如深链或截图模式）初始化时，根页 onAppear 只登记挂载，不得把子页高亮冲回 .home。
-        let prefilledState = HomeNavigationState(initialPages: [.practice, .speaking]) { _ in }
-        XCTAssertEqual(prefilledState.highlightedTab, .chat)
-        prefilledState.handleRootAppear(for: prefilledState.stackID)
-        XCTAssertEqual(prefilledState.mountedStackID, prefilledState.stackID)
-        XCTAssertTrue(prefilledState.isReadyForNavigation)
-        XCTAssertEqual(prefilledState.highlightedTab, .chat, "栈非空时根页 onAppear 不得重置子页底栏高亮")
+        // 脱敏保护断言：全部面包屑只允许静态脱敏路由名，绝不能泄漏课文 ID、课程 ID 或标题。
+        let joined = breadcrumbs.items.joined(separator: "\n")
+        XCTAssertFalse(joined.contains("20"), "脱敏面包屑不得包含课文 ID")
+        XCTAssertFalse(joined.contains("7"), "脱敏面包屑不得包含课程 ID")
+        XCTAssertFalse(joined.contains("测试课程"), "脱敏面包屑不得包含课程标题")
+        XCTAssertFalse(joined.contains("测试课文"), "脱敏面包屑不得包含课文标题")
     }
 
-    /// 最小化冒烟测试：
-    /// 仅验证真实 `RootTabView` 与外部注入的 `HomeNavigationState`、`RootTabTestDriver` 可以正常装配进
-    /// `UIHostingController` 且初始状态干净，不挂起临时窗口，也不等待任何模拟器 `onAppear` 或异步网络回调。
-    func testRootTabViewMinimalSmokeAssemblesWithHomeNavigationState() {
+    /// D.1-3：非首页 4 个 Tab（`.lessons` / `.me` / `.study` / `.chat`）的深层导航重置与幂等性，
+    /// 以及首页多级栈（含 `AppRoute` 与 `LessonsRoute`）系统右滑逐层回退验证。
+    func testNonHomeTabsDeepResetIdempotencyAndHomeMultiLevelBackSync() {
+        let breadcrumbs = BreadcrumbRecorder()
+        let root = RootTabNavigationState(initialTab: .home) { breadcrumbs.append($0) }
+        let sampleCourse = LessonCourse(id: "course-9", title: "深层课程", description: "测试", lessonCount: 5, completedCount: 2)
+
+        // 1. `.lessons` Tab：压入两级 LessonsRoute（课程目录 -> 课文正文）并展开搜索态。
+        root.lessonsPath.append(LessonsRoute.course(sampleCourse))
+        root.lessonsPath.append(LessonsRoute.lesson(lessonId: "lesson-99", courseId: sampleCourse.id, courseTitle: sampleCourse.title))
+        root.setLessonsSearchActive(true)
+        XCTAssertEqual(root.lessonsPath.count, 2)
+
+        let lessonsVersionBeforeShowAll = root.lessonsResetVersion
+        root.showAllCourses()
+        XCTAssertEqual(root.selection, .lessons)
+        XCTAssertTrue(root.lessonsPath.isEmpty, "showAllCourses 必须清空深层 lessonsPath")
+        XCTAssertFalse(root.isLessonsSearchActive, "showAllCourses 必须同步复位搜索态")
+        XCTAssertEqual(root.lessonsResetVersion, lessonsVersionBeforeShowAll + 1, "非空路径/搜索态重置应递增一次重置信号")
+        XCTAssertEqual(breadcrumbs.last, "tab:lessons.allCourses")
+
+        // 已在干净根页重复调用 showAllCourses() 与 selectTab(.lessons)：必须严格幂等，不重复递增重置信号。
+        let lessonsVersionAtCleanRoot = root.lessonsResetVersion
+        root.showAllCourses()
+        root.selectTab(.lessons)
+        XCTAssertEqual(root.lessonsResetVersion, lessonsVersionAtCleanRoot, "干净根页重复切入 .lessons 必须严格幂等")
+
+        // 仅展开搜索栏（路径为空）时点击底栏「课文」也应触发一次收起信号，随后再次点击保持幂等。
+        root.setLessonsSearchActive(true)
+        root.selectTab(.lessons)
+        XCTAssertEqual(root.lessonsResetVersion, lessonsVersionAtCleanRoot + 1)
+        XCTAssertFalse(root.isLessonsSearchActive)
+        root.selectTab(.lessons)
+        XCTAssertEqual(root.lessonsResetVersion, lessonsVersionAtCleanRoot + 1)
+
+        // 2. `.me` Tab：压入两级 AppRoute（学习历史 -> 生词本）并打开说明弹层。
+        root.mePath.append(AppRoute.learningHistory)
+        root.mePath.append(AppRoute.notebook)
+        root.setMeNoticePresented(true)
+        XCTAssertEqual(root.mePath.count, 2)
+
+        let meVersionBeforeReset = root.meResetVersion
+        root.selectTab(.me)
+        XCTAssertEqual(root.selection, .me)
+        XCTAssertTrue(root.mePath.isEmpty, "点底栏「我的」必须清空深层 mePath")
+        XCTAssertFalse(root.isMeNoticePresented, "点底栏「我的」必须复位底部说明弹层态")
+        XCTAssertEqual(root.meResetVersion, meVersionBeforeReset + 1)
+
+        // 已在干净「我的」根页重复点击底栏「我的」：严格幂等。
+        let meVersionAtCleanRoot = root.meResetVersion
+        root.selectTab(.me)
+        XCTAssertEqual(root.meResetVersion, meVersionAtCleanRoot, "干净根页重复点 .me 必须严格幂等")
+
+        // 3. `.study` 与 `.chat` Tab：点底栏和「开始今日学习」正确递增清栈信号并保持选中 Tab 与首页栈清理。
+        root.selectTab(.home)
+        XCTAssertTrue(root.homeNavigation.push(.practice))
+        var preparedTodayStudy = false
+        let studyVersionBefore = root.studyResetVersion
+        root.startTodayStudy { preparedTodayStudy = true }
+        XCTAssertTrue(preparedTodayStudy, "startTodayStudy 应先执行业务准备闭包")
+        XCTAssertEqual(root.selection, .study)
+        XCTAssertTrue(root.homeNavigation.path.isEmpty, "切去学习页前应清理首页栈残留")
+        XCTAssertEqual(root.studyResetVersion, studyVersionBefore + 1)
+
+        root.selectTab(.study)
+        XCTAssertEqual(root.selection, .study)
+        XCTAssertEqual(root.studyResetVersion, studyVersionBefore + 2)
+
+        let chatVersionBefore = root.chatResetVersion
+        root.selectTab(.chat)
+        XCTAssertEqual(root.selection, .chat)
+        XCTAssertEqual(root.chatResetVersion, chatVersionBefore + 1)
+
+        // 4. 首页多级栈：首页 -> 课程目录(.catalog) -> 课文(LessonsRoute) + 系统右滑逐层退回。
+        root.selectTab(.home)
+        XCTAssertTrue(root.homeNavigation.push(.catalog(sampleCourse.id)))
+        XCTAssertEqual(root.effectiveHighlightedTab, .lessons)
+        root.homeNavigation.path.append(
+            LessonsRoute.lesson(lessonId: "lesson-99", courseId: sampleCourse.id, courseTitle: sampleCourse.title)
+        )
+        root.homeNavigation.handleLessonsRouteAppear(for: root.homeNavigation.navigationGeneration)
+        XCTAssertEqual(root.homeNavigation.path.count, 2)
+        XCTAssertEqual(root.effectiveHighlightedTab, .lessons)
+
+        // 右滑退回课程目录，再右滑退回首页根页。
+        root.homeNavigation.path.removeLast()
+        root.homeNavigation.syncPathCount(root.homeNavigation.path.count)
+        XCTAssertEqual(root.homeNavigation.pushedPages, [.catalog(sampleCourse.id)])
+        XCTAssertEqual(root.effectiveHighlightedTab, .lessons)
+
+        root.homeNavigation.path.removeLast()
+        root.homeNavigation.syncPathCount(root.homeNavigation.path.count)
+        XCTAssertTrue(root.homeNavigation.pushedPages.isEmpty)
+        XCTAssertEqual(root.effectiveHighlightedTab, .home)
+
+        // 脱敏校验：所有面包屑不含业务 ID 与中文课程名。
+        let joined = breadcrumbs.items.joined(separator: "\n")
+        XCTAssertFalse(joined.contains("course-9"))
+        XCTAssertFalse(joined.contains("lesson-99"))
+        XCTAssertFalse(joined.contains("深层课程"))
+    }
+
+    /// 最小化装配冒烟测试：
+    /// 验证真实 `RootTabView` 与外部注入的 `RootTabNavigationState`、`HomeNavigationState`、`RootTabTestDriver`
+    /// 可以正常装配进 `UIHostingController` 且初始状态干净。
+    func testRootTabViewMinimalSmokeAssemblesWithRootAndHomeNavigationState() {
         let store = InMemoryTokenStore()
         let client = APIClient(tokenStore: store)
         let session = AuthSession(tokenStore: store, service: AuthService(client: client))
         let history = LessonHistoryStore()
         let homeNavigation = HomeNavigationState { _ in }
+        let rootNavigation = RootTabNavigationState(initialTab: .home, homeNavigation: homeNavigation) { _ in }
         let driver = RootTabTestDriver()
 
         let rootView = RootTabView(
@@ -245,17 +292,139 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
             history: history,
             initialTab: .home,
             homeNavigation: homeNavigation,
+            rootNavigation: rootNavigation,
             testDriver: driver
         )
         .environmentObject(session)
 
         let controller = UIHostingController(rootView: rootView)
         XCTAssertNotNil(controller.view, "RootTabView 宿主控制器应成功构建根视图")
+        XCTAssertEqual(rootNavigation.selection, .home)
         XCTAssertTrue(homeNavigation.path.isEmpty)
         XCTAssertTrue(homeNavigation.pushedPages.isEmpty)
         XCTAssertEqual(homeNavigation.highlightedTab, .home)
-        XCTAssertNil(homeNavigation.mountedStackID)
         XCTAssertTrue(homeNavigation.isReadyForNavigation)
         XCTAssertFalse(driver.isReady, "未上屏前测试驱动器不应提前绑定")
+    }
+
+    // MARK: - 辅助断言
+
+    /// 验证无本机阅读历史时点击单个快捷练习入口的完整状态转移。
+    private func verifyNoHistoryEntry(
+        _ entry: HubRoute,
+        on root: RootTabNavigationState,
+        breadcrumbs: BreadcrumbRecorder,
+        label: String
+    ) {
+        let action = HomeRouteResolver.resolve(route: entry, recentHistory: nil)
+        switch entry {
+        case .reading, .listening:
+            // 无本机阅读历史时，阅读与听力都必须回退到 showAllCourses() 并清空可能残留的 lessonsPath。
+            XCTAssertEqual(action, .showAllCourses, "\(label)：无历史点击 \(entry.rawValue) 必须回退到 showAllCourses")
+            root.lessonsPath.append(LessonsRoute.lesson(lessonId: "stale", courseId: "c1", courseTitle: "旧课"))
+            let versionBefore = root.lessonsResetVersion
+            XCTAssertTrue(root.performHomeRouteAction(action))
+            XCTAssertEqual(root.selection, .lessons, "\(label)：应切换到 .lessons Tab")
+            XCTAssertTrue(root.lessonsPath.isEmpty, "\(label)：应清空课文 Tab 残留路径")
+            XCTAssertEqual(root.lessonsResetVersion, versionBefore + 1)
+            XCTAssertTrue(root.homeNavigation.path.isEmpty, "\(label)：首页导航路径应保持为空")
+            XCTAssertEqual(root.effectiveHighlightedTab, .lessons)
+            XCTAssertEqual(breadcrumbs.last, "tab:lessons.allCourses")
+        case .speaking:
+            XCTAssertEqual(action, .push(.speaking, resetsDictationDraft: false))
+            XCTAssertTrue(root.performHomeRouteAction(action))
+            XCTAssertEqual(root.selection, .home)
+            XCTAssertEqual(root.homeNavigation.pushedPages, [.speaking])
+            XCTAssertEqual(root.effectiveHighlightedTab, .chat)
+            XCTAssertEqual(breadcrumbs.last, "push:speaking")
+            // 栈顶双击去重保护。
+            XCTAssertFalse(root.performHomeRouteAction(action), "\(label)：双击同一入口必须被拦截")
+        case .grammar:
+            XCTAssertEqual(action, .push(.grammar, resetsDictationDraft: false))
+            XCTAssertTrue(root.performHomeRouteAction(action))
+            XCTAssertEqual(root.selection, .home)
+            XCTAssertEqual(root.homeNavigation.pushedPages, [.grammar])
+            XCTAssertEqual(root.effectiveHighlightedTab, .home)
+            XCTAssertEqual(breadcrumbs.last, "push:grammar")
+            XCTAssertFalse(root.performHomeRouteAction(action), "\(label)：双击同一入口必须被拦截")
+        default:
+            XCTFail("未覆盖的快捷入口：\(entry)")
+        }
+    }
+
+    /// 验证有本机阅读历史时点击单个快捷练习入口的完整状态转移，并返回实际推入的 `HomePage`。
+    @discardableResult
+    private func verifyWithHistoryEntry(
+        _ entry: HubRoute,
+        recent: LessonHistoryEntry,
+        courses: [LessonCourse],
+        on root: RootTabNavigationState,
+        breadcrumbs: BreadcrumbRecorder,
+        label: String
+    ) -> HomePage {
+        let action = HomeRouteResolver.resolve(route: entry, recentHistory: recent, courses: courses)
+        let expectedPage: HomePage
+        let expectedTab: AppTab
+        let expectedBreadcrumb: String
+        let expectsDraftReset: Bool
+
+        switch entry {
+        case .reading:
+            expectedPage = .reader(id: recent.id, course: recent.courseId, title: "测试课程", blind: false)
+            expectedTab = .lessons
+            expectedBreadcrumb = "push:reader"
+            expectsDraftReset = true
+        case .listening:
+            expectedPage = .reader(id: recent.id, course: recent.courseId, title: "测试课程", blind: true)
+            expectedTab = .lessons
+            expectedBreadcrumb = "push:listening"
+            expectsDraftReset = true
+        case .speaking:
+            expectedPage = .speaking
+            expectedTab = .chat
+            expectedBreadcrumb = "push:speaking"
+            expectsDraftReset = false
+        case .grammar:
+            expectedPage = .grammar
+            expectedTab = .home
+            expectedBreadcrumb = "push:grammar"
+            expectsDraftReset = false
+        default:
+            fatalError("未覆盖的快捷入口：\(entry)")
+        }
+
+        XCTAssertEqual(action, .push(expectedPage, resetsDictationDraft: expectsDraftReset), "\(label)：解析动作不匹配")
+
+        var draftResetCount = 0
+        let generationBeforePush = root.homeNavigation.navigationGeneration
+        XCTAssertTrue(
+            root.performHomeRouteAction(action, beforeReaderPush: { draftResetCount += 1 }),
+            "\(label)：首次 push 应成功"
+        )
+        XCTAssertEqual(draftResetCount, expectsDraftReset ? 1 : 0, "\(label)：听写草稿重置时机必须与阅读/听力分支一致")
+        XCTAssertEqual(root.selection, .home)
+        XCTAssertEqual(root.homeNavigation.path.count, 1)
+        XCTAssertEqual(root.homeNavigation.pushedPages, [expectedPage])
+        XCTAssertEqual(root.effectiveHighlightedTab, expectedTab)
+        XCTAssertEqual(root.homeNavigation.navigationGeneration, generationBeforePush)
+        XCTAssertEqual(breadcrumbs.last, expectedBreadcrumb)
+
+        // 双击去重保护：重复点击同一入口不得二次推入，也不得再次重置听写草稿或写入面包屑。
+        let breadcrumbsBeforeDuplicate = breadcrumbs.count
+        XCTAssertFalse(
+            root.performHomeRouteAction(action, beforeReaderPush: { draftResetCount += 1 }),
+            "\(label)：重复双击同一入口必须被拦截"
+        )
+        XCTAssertEqual(draftResetCount, expectsDraftReset ? 1 : 0, "\(label)：被拦截的双击不得误改听写草稿")
+        XCTAssertEqual(breadcrumbs.count, breadcrumbsBeforeDuplicate)
+
+        // 活跃代次栈顶 onAppear 维持正确高亮，非栈顶页面回调不得覆盖。
+        let unrelated: HomePage = expectedPage == .speaking ? .grammar : .speaking
+        root.homeNavigation.handleDestinationAppear(expectedPage, for: generationBeforePush)
+        XCTAssertEqual(root.effectiveHighlightedTab, expectedTab)
+        root.homeNavigation.handleDestinationAppear(unrelated, for: generationBeforePush)
+        XCTAssertEqual(root.effectiveHighlightedTab, expectedTab)
+
+        return expectedPage
     }
 }

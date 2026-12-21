@@ -1,39 +1,88 @@
 import SwiftUI
 
+/// 首页与练习中心点击 `HubRoute` 后的纯路由解析结果。
+/// 把“决定推入哪个首页子页”还是“切去课文 Tab 选课”抽成值类型，
+/// 既能让 `HomeView` 保持简洁，也能让单元测试直接复用同一份生产分发逻辑。
+enum HomeRouteAction: Equatable {
+    /// 在首页单一 `NavigationStack` 中推入指定子页面。
+    /// 当 `resetsDictationDraft` 为 `true`（阅读或听力入口）时，只有确认本次确实会推入新页才清空听写草稿。
+    case push(HomePage, resetsDictationDraft: Bool)
+    /// 切换到「课文」Tab 并回到「我的课程」根页（例如本机没有阅读历史时点阅读/听力/听写，或直接点选择课文）。
+    case showAllCourses
+    /// 单词相关工具应由「单词中心」打开，不通过首页快捷路由处理。
+    case unsupported
+}
+
+/// 首页与练习中心共享的纯路由解析器：
+/// 根据当前点击的 `HubRoute`、本机最近一条阅读历史、已加载详情/课程列表与当前聊天会话 ID，
+/// 确定性地决定下一步应该推入首页栈还是切换到「课文」Tab。
+enum HomeRouteResolver {
+    static func resolve(
+        route: HubRoute,
+        recentHistory: LessonHistoryEntry?,
+        loadedDetail: LessonDetail? = nil,
+        loadedCourseTitle: String? = nil,
+        courses: [LessonCourse] = [],
+        currentConversationID: String? = nil
+    ) -> HomeRouteAction {
+        switch route.destination {
+        case .reader(let blind):
+            // 本机还没有任何阅读历史时，不能强行打开空白阅读器，而是跳到「我的课程」供用户选课。
+            guard let recent = recentHistory else { return .showAllCourses }
+            let detail = loadedDetail?.id == recent.id ? loadedDetail : nil
+            let course = detail?.courseId ?? recent.courseId
+            let title = courses.first { $0.id == course }?.title ?? (detail == nil ? nil : loadedCourseTitle)
+            let page = HomePage.reader(id: recent.id, course: course, title: title ?? "课程", blind: blind)
+            return .push(page, resetsDictationDraft: true)
+        case .dictation:
+            guard let recent = recentHistory else { return .showAllCourses }
+            return .push(.dictation(recent.id), resetsDictationDraft: false)
+        case .lessons:
+            return .showAllCourses
+        case .history:
+            return .push(.app(.learningHistory), resetsDictationDraft: false)
+        case .speaking:
+            return .push(.speaking, resetsDictationDraft: false)
+        case .grammar:
+            return .push(.grammar, resetsDictationDraft: false)
+        case .matching:
+            return .push(.matching, resetsDictationDraft: false)
+        case .chat:
+            return .push(.chat(currentConversationID), resetsDictationDraft: false)
+        case .study, .wordbook, .notebook, .dictionary:
+            return .unsupported
+        }
+    }
+}
+
 /// 首页导航栈的集中状态机：
-/// 1. 保留 `NavigationPath` 以完全兼容 `LearningHistoryView` 内部使用 `NavigationLink(value: AppRoute)` 的二级导航；
-/// 2. 额外维护强类型镜像栈 `pushedPages`，弥补 `NavigationPath` 黑盒无法查看栈顶的问题，用于防双击重复推入与单元测试断言；
-/// 3. 维护独立的 `stackID`，仅挂在 `HomeView` 内部的 `NavigationStack` 上，确保重置回首页根页时彻底重建底层 `UINavigationController`
-///    以根除导航栏隐藏/显示状态撕裂，同时**不销毁** `HomeView` 持有的 `@StateObject`（课程列表、预览模型、听写草稿）。
+/// 1. 维护绑定给 `HomeView` 单一永久 `NavigationStack(path:)` 的真实 `NavigationPath`；
+/// 2. 维护强类型镜像栈 `pushedPages`，弥补 `NavigationPath` 无法读取栈顶元素的限制，用于防双击重复推入与单元测试断言；
+/// 3. 维护纯逻辑代次 `navigationGeneration`（不再用 `.id(UUID)` 销毁重建 `NavigationStack`）：
+///    每次 `resetToRoot()` 仅清空 `path` 并递增代次，从而既彻底避免创建新旧两个 `UIKitNavigationBar` 引发真机闪退，
+///    又能精准拦截旧子页在出栈过渡期延迟触发的 `onAppear`，防止首页 `.home` 底栏高亮被意外覆写。
 @MainActor
 final class HomeNavigationState: ObservableObject {
-    /// 绑定给 `HomeView` 内部 `NavigationStack(path:)` 的真实导航路径。
+    /// 绑定给 `HomeView` 内部唯一永久 `NavigationStack(path:)` 的真实导航路径。
     @Published var path = NavigationPath()
-    /// 与 `path` 对应的强类型镜像栈（记录通过首页 `push(_:)` 推入的 `HomePage` 序列）。
+    /// 与 `path` 对应的强类型镜像栈（记录经由首页 `push(_:)` 推入的 `HomePage` 序列）。
     @Published private(set) var pushedPages: [HomePage] = []
     /// 首页 Tab 激活时，底部胶囊栏应该高亮哪一个图标（例如从首页进入“口语”时高亮“聊天”）。
     @Published var highlightedTab: AppTab = .home
-    /// 仅作用于 `HomeView` 内部 `NavigationStack` 的身份标识；变化时会重建全新导航控制器，消除旧栈残留状态。
-    @Published private(set) var stackID = UUID()
-    /// 最近一次在真实 SwiftUI 视图树中完成挂载（根页触发 `onAppear`）的 `stackID`。
-    /// 尚未挂载到界面（如纯单元测试）时为 `nil`；挂载后若与当前 `stackID` 不一致，说明新栈仍在重建过渡中，需拦截重入 `push`。
-    @Published private(set) var mountedStackID: UUID?
+    /// 纯逻辑导航代次：每次非空 `resetToRoot()` 递增 1。
+    /// 它**绝不**作为 `.id(...)` 挂在 SwiftUI 视图上，仅用于区分当前代次与旧出栈过渡期的延迟 `onAppear` 回调。
+    @Published private(set) var navigationGeneration: UInt64 = 0
 
-    /// 重置重入保护标记：在 `resetToRoot()` 同步执行期间拦截并发 `push` 或 `syncPathCount` 回写。
+    /// 重置重入保护标记：在 `resetToRoot()` 同步执行清空路径期间拦截并发 `push` 或 `syncPathCount` 回写。
     private var isResetting = false
     /// 脱敏路由面包屑记录回调（默认写入 `CrashLogStore.shared`，单元测试可注入替身断言）。
     private let recordBreadcrumb: (String) -> Void
 
-    /// 当前导航栈是否已就绪接收新的推入操作：
-    /// - 未挂载视图时（`mountedStackID == nil`，例如纯逻辑单测）默认放行；
-    /// - 挂载到真实界面后，必须等重建出的新 `NavigationStack` 触发根页 `onAppear` 后才放行，
-    ///   防止重置栈与二次 `push` 合并到同一帧造成 SwiftUI 导航绑定失效或重入冲突。
+    /// 当前是否允许接收新的推入操作：
+    /// 由于不再通过 `.id(UUID)` 销毁重建 `NavigationStack`，不存在“等待新栈挂载”的悬空过渡态，
+    /// 只需在 `resetToRoot()` 同步执行瞬间防重入即可，避免误锁用户的正常连续点击。
     var isReadyForNavigation: Bool {
-        guard !isResetting else { return false }
-        if let mountedStackID {
-            return mountedStackID == stackID
-        }
-        return true
+        !isResetting
     }
 
     /// 初始化首页导航状态机。
@@ -56,33 +105,24 @@ final class HomeNavigationState: ObservableObject {
         self.highlightedTab = initialPages.last?.tab ?? initialHighlightedTab ?? .home
     }
 
-    /// 由 `HomeView` 根页 `.onAppear` 调用，标记对应 `stackID` 的底层 `NavigationStack` 已完成挂载并可安全推入子页。
-    /// 只接受与当前活跃 `stackID` 一致的挂载上报，避免被替换的旧栈在卸载过渡期延迟触发 `onAppear` 时误将新栈提前标为就绪。
-    func markStackMounted(_ id: UUID) {
-        guard id == stackID, mountedStackID != id else { return }
-        mountedStackID = id
-    }
-
     /// 响应 `HomeView` 根页的 `.onAppear` 生命周期回调：
-    /// 1. 校验回调所属的 `stackID` 必须仍是当前活跃导航栈且未处于重置过渡期，过滤旧栈残余回调；
-    /// 2. 登记当前导航栈已完成挂载，放行后续快捷练习推入；
-    /// 3. 仅当导航栈确实停留在首页根页（路径与镜像栈均为空）时，才幂等将底栏高亮同步回 `.home`，
+    /// 1. 校验回调携带的逻辑代次必须与当前 `navigationGeneration` 一致且未处于重置期；
+    /// 2. 仅当导航栈确实停留在首页根页（路径与镜像栈均为空）时，才幂等将底栏高亮同步回 `.home`，
     ///    避免预推入子页或栈非空时误把子页对应的底栏高亮冲掉。
-    func handleRootAppear(for stackID: UUID) {
-        guard !isResetting, stackID == self.stackID else { return }
-        markStackMounted(stackID)
+    func handleRootAppear(for generation: UInt64) {
+        guard !isResetting, generation == navigationGeneration else { return }
         if path.isEmpty && pushedPages.isEmpty {
             updateHighlightedTabIfNeeded(.home)
         }
     }
 
     /// 响应 `HomeView` 中 `HomePage` 目的页的 `.onAppear` 生命周期回调：
-    /// 仅当该目的页属于当前活跃 `NavigationStack`、未处于重置期、路径非空且仍位于强类型镜像栈顶时，
-    /// 才同步对应底栏高亮；如果用户已点击底栏“首页”触发 `resetToRoot()`，旧栈里正在卸载或过渡中的
-    /// 口语/阅读/听力页面即便延迟触发 `onAppear`，也会被此处拦截，不会再把首页 `.home` 高亮覆写回 `.chat` 或 `.lessons`。
-    func handleDestinationAppear(_ page: HomePage, for stackID: UUID) {
+    /// 仅当该目的页属于当前逻辑代次、未处于重置期、路径非空且仍位于强类型镜像栈顶时，
+    /// 才同步对应底栏高亮；若用户已点底栏“首页”触发 `resetToRoot()`，出栈过渡中的旧子页即便延迟触发 `onAppear`，
+    /// 也会因代次过期或栈已清空被拦截，不会覆写首页 `.home` 高亮。
+    func handleDestinationAppear(_ page: HomePage, for generation: UInt64) {
         guard !isResetting,
-              stackID == self.stackID,
+              generation == navigationGeneration,
               !path.isEmpty,
               pushedPages.last == page else {
             return
@@ -91,18 +131,29 @@ final class HomeNavigationState: ObservableObject {
     }
 
     /// 响应 `HomeView` 中二级 `AppRoute` 目的页（例如学习历史内部通过 `NavigationLink(value: AppRoute)` 推入的生词本/统计页）的 `.onAppear`：
-    /// 这类页面不经过 `pushedPages`，因此用“未处于重置期 + 属于当前活跃 `stackID` + 导航路径非空”作为守卫，
-    /// 防止废弃旧栈里的二级页面延迟触发 `onAppear` 污染首页 `.home` 底栏高亮。
-    func handleAppRouteAppear(_ route: AppRoute, for stackID: UUID) {
+    /// 这类页面不经过 `pushedPages`，因此用“未处于重置期 + 属于当前逻辑代次 + 导航路径非空”作为守卫，
+    /// 防止旧代次出栈过渡中的二级页面延迟触发 `onAppear` 污染首页 `.home` 底栏高亮。
+    func handleAppRouteAppear(_ route: AppRoute, for generation: UInt64) {
         guard !isResetting,
-              stackID == self.stackID,
+              generation == navigationGeneration,
               !path.isEmpty else {
             return
         }
         updateHighlightedTabIfNeeded(HomePage.app(route).tab)
     }
 
-    /// 判断当前是否允许推入指定页面（栈已就绪、未处于重置过渡期，且与栈顶不重复）。
+    /// 响应 `HomeView` 中经由课程目录推入的二级 `LessonsRoute` 页面（例如首页点某门课程再点具体课文）的 `.onAppear`：
+    /// 与 `AppRoute` 一致，用逻辑代次与非空路径守卫，确保底栏高亮归属 `.lessons` 且不会被过期回调污染。
+    func handleLessonsRouteAppear(for generation: UInt64) {
+        guard !isResetting,
+              generation == navigationGeneration,
+              !path.isEmpty else {
+            return
+        }
+        updateHighlightedTabIfNeeded(.lessons)
+    }
+
+    /// 判断当前是否允许推入指定页面（未处于重置期，且与当前栈顶不重复）。
     func canPush(_ page: HomePage) -> Bool {
         guard isReadyForNavigation else { return false }
         if pushedPages.last == page && !path.isEmpty {
@@ -123,10 +174,10 @@ final class HomeNavigationState: ObservableObject {
         return true
     }
 
-    /// 安全重置首页导航栈回到首页根页：
-    /// - 若已在首页根页且高亮为 `.home`，直接幂等返回，**不替换 `path` 也不更换 `stackID`**，避免无意义重建；
-    /// - 否则在禁用隐式动画的 `Transaction` 中清空路径并更换 `stackID`，彻底销毁旧 `UINavigationController`，
-    ///   避免旧栈的 pop 过渡与 `UITabBarController` 切页或导航栏隐藏/显示切换发生竞争而闪退。
+    /// 安全、幂等地将首页导航栈重置回根页：
+    /// - 若已在首页根页且高亮为 `.home`，直接幂等返回，不递增逻辑代次也不写入多余面包屑；
+    /// - 否则在禁用隐式动画的 `Transaction` 中清空 `path` 与镜像栈、复位高亮为 `.home` 并递增 `navigationGeneration`，
+    ///   **绝不重建 `NavigationStack`**，从根源消除新旧两个 `UIKitNavigationBar` 并存的可能。
     func resetToRoot() {
         guard !path.isEmpty || !pushedPages.isEmpty || highlightedTab != .home else {
             return
@@ -143,7 +194,7 @@ final class HomeNavigationState: ObservableObject {
                 path.removeLast(path.count)
             }
             highlightedTab = .home
-            stackID = UUID()
+            navigationGeneration &+= 1
         }
         recordBreadcrumb("reset:home")
     }
