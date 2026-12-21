@@ -28,21 +28,24 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
 
         let homeNavigation = HomeNavigationState { _ in }
         let driver = RootTabTestDriver()
-        let window = try hostRootTabView(
+        let hosted = try hostRootTabView(
             client: client,
             session: session,
             history: history,
             homeNavigation: homeNavigation,
             driver: driver
         )
-        defer { tearDown(window: window) }
+        let window = hosted.window
+        defer { tearDown(window: window, previousKeyWindow: hosted.previousKeyWindow) }
 
-        // 等待首页首次加载完成（今日队列、课程目录、最近课文预览及初始 NavigationStack 挂载均已就绪）。
+        // 等待首页首次加载完成（驱动器就绪、初始 NavigationStack 挂载就绪且可导航，
+        // 同时今日队列、课程目录、最近课文预览均已触发加载，避免后续对比基准计数时出现竞态）。
         try await waitUntil(window, stage: "首页首次加载与驱动器就绪", context: {
             self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
         }) {
             driver.isReady &&
                 homeNavigation.mountedStackID == homeNavigation.stackID &&
+                homeNavigation.isReadyForNavigation &&
                 server.requestCount(for: "/api/v1/study/queue") >= 1 &&
                 server.requestCount(for: "/api/v1/courses") >= 1 &&
                 server.requestCount(for: "/api/v1/lessons/20") >= 1
@@ -148,20 +151,22 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
 
         let homeNavigation = HomeNavigationState { _ in }
         let driver = RootTabTestDriver()
-        let window = try hostRootTabView(
+        let hosted = try hostRootTabView(
             client: client,
             session: session,
             history: history,
             homeNavigation: homeNavigation,
             driver: driver
         )
-        defer { tearDown(window: window) }
+        let window = hosted.window
+        defer { tearDown(window: window, previousKeyWindow: hosted.previousKeyWindow) }
 
         try await waitUntil(window, stage: "无历史场景首页就绪", context: {
             self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
         }) {
             driver.isReady &&
                 homeNavigation.mountedStackID == homeNavigation.stackID &&
+                homeNavigation.isReadyForNavigation &&
                 server.requestCount(for: "/api/v1/courses") >= 1
         }
 
@@ -270,8 +275,10 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         server: QuickEntryMockServer,
         stackBeforeReset: UUID? = nil
     ) -> String {
+        // 同时打印驱动器绑定、导航状态机以及首页/子页全部关键接口的请求计数，
+        // 方便在 CI 日志里一眼区分“视图未挂载”还是“异步 .task 尚未完成请求”。
         let stackChanged = stackBeforeReset.map { homeNavigation.stackID != $0 }.map(String.init) ?? "n/a"
-        return "tab=\(String(describing: driver.currentTab)) highlighted=\(homeNavigation.highlightedTab.rawValue) pathCount=\(homeNavigation.path.count) pushed=\(homeNavigation.pushedPages.count) stackChanged=\(stackChanged) stackReady=\(homeNavigation.mountedStackID == homeNavigation.stackID) ready=\(homeNavigation.isReadyForNavigation) speaking=\(server.requestCount(for: "/api/v1/speaking-tasks")) grammar=\(server.requestCount(for: "/api/v1/grammar-points")) lesson=\(server.requestCount(for: "/api/v1/lessons/20"))"
+        return "driverReady=\(driver.isReady) tab=\(String(describing: driver.currentTab)) highlighted=\(homeNavigation.highlightedTab.rawValue) pathCount=\(homeNavigation.path.count) pushed=\(homeNavigation.pushedPages.count) stackChanged=\(stackChanged) stackReady=\(homeNavigation.mountedStackID == homeNavigation.stackID) ready=\(homeNavigation.isReadyForNavigation) queue=\(server.requestCount(for: "/api/v1/study/queue")) courses=\(server.requestCount(for: "/api/v1/courses")) speaking=\(server.requestCount(for: "/api/v1/speaking-tasks")) grammar=\(server.requestCount(for: "/api/v1/grammar-points")) lesson=\(server.requestCount(for: "/api/v1/lessons/20"))"
     }
 
     private func makeAuthenticatedEnvironment(
@@ -293,13 +300,14 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         return (client, session, history)
     }
 
+    /// 挂起测试专用的临时窗口并记录原先的主窗口，测试结束时完整复原，避免多条用例切换窗口时出现外观过渡告警。
     private func hostRootTabView(
         client: APIClient,
         session: AuthSession,
         history: LessonHistoryStore,
         homeNavigation: HomeNavigationState,
         driver: RootTabTestDriver
-    ) throws -> UIWindow {
+    ) throws -> (window: UIWindow, previousKeyWindow: UIWindow?) {
         let rootView = RootTabView(
             service: StudyService(client: client),
             history: history,
@@ -311,16 +319,23 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
 
         let controller = UIHostingController(rootView: rootView)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        // 记录替换前原本处于激活态的窗口，在 tearDown 中恢复焦点，和项目中其他 UIWindow 测试保持一致。
+        let previousKeyWindow = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         window.frame = scene.coordinateSpace.bounds
         window.rootViewController = controller
         window.makeKeyAndVisible()
-        return window
+        // 在挂载阶段先同步完成首帧布局提交：
+        // Intel 模拟器冷启动首次渲染 RootTabView/TabView/Canvas 时耗时较长，提前在这里完成初始布局，
+        // 可以防止首帧布局耗时直接吃光后续 waitUntil 的异步轮询截止时间，避免 SwiftUI `.task` 还没获得调度就被误判超时。
+        window.layoutIfNeeded()
+        return (window, previousKeyWindow)
     }
 
-    private func tearDown(window: UIWindow) {
+    private func tearDown(window: UIWindow, previousKeyWindow: UIWindow?) {
         window.isHidden = true
         window.rootViewController = nil
+        previousKeyWindow?.makeKey()
     }
 
     /// 导航等待超时错误：首个阶段失败即终止当前用例，避免后续多轮继续空转产生雪崩超时。
@@ -333,19 +348,31 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         _ window: UIWindow,
         stage: String,
         timeout: TimeInterval = 10,
+        minimumAsyncPolls: Int = 10,
         context: () -> String = { "" },
         matches: () -> Bool
     ) async throws {
-        // 使用真实墙钟截止时间而非固定循环次数，既避免 Intel 模拟器过载时单轮超时被放大到几十秒，
-        // 又能给冷启动首帧渲染留足裕量；条件满足后立即返回，不会额外拖慢测试。
+        // 如果状态机条件在同步阶段已经满足（例如纯状态变更断言），直接返回，无需多做布局或休眠。
+        if matches() { return }
+        // 在开始计算异步轮询截止时间之前，先触发一次布局提交，让刚发生的 push / selectTab / 挂载变更真正落入视图树；
+        // 这样即使本次同步布局在过载的 CI 模拟器上耗时偏长，也不会把后续异步 `.task` 的执行窗口提前扣完。
+        window.layoutIfNeeded()
+        if matches() { return }
+
+        // 使用真实墙钟截止时间 + 最少异步让出轮次双重保护：
+        // 1. 保持 10 秒墙钟上限不变，真故障仍能快速失败；
+        // 2. 至少通过 Task.sleep 让出主线程执行权 minimumAsyncPolls 轮，确保 SwiftUI 的 `.task`、
+        //    导航事务和 MockURLProtocol 回调一定获得真实调度机会，不会因单次慢布局导致 0 轮让出就提前超时。
         let deadline = Date().addingTimeInterval(timeout)
+        var asyncPolls = 0
         while true {
+            if asyncPolls >= minimumAsyncPolls && Date() >= deadline { break }
+            asyncPolls += 1
+            try await Task.sleep(nanoseconds: 20_000_000)
             window.layoutIfNeeded()
             if matches() { return }
-            if Date() >= deadline { break }
-            try await Task.sleep(nanoseconds: 20_000_000)
         }
-        throw WaitTimeoutError(message: "首页快捷练习导航回归测试超时：\(stage) [\(context())]")
+        throw WaitTimeoutError(message: "首页快捷练习导航回归测试超时：\(stage) [\(context()) polls=\(asyncPolls)]")
     }
 }
 
