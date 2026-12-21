@@ -264,4 +264,51 @@ final class HomeRoutingTests: XCTestCase {
         XCTAssertTrue(state.push(.grammar))
         XCTAssertEqual(state.pushedPages, [.grammar])
     }
+
+    func testStaleStackOnAppearCallbacksCannotOverwriteHomeHighlightOrMountNewStack() {
+        let state = HomeNavigationState { _ in }
+        let oldStackID = state.stackID
+        state.handleRootAppear(for: oldStackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+
+        // 先推入口语页（底栏高亮切到 .chat），再立即点击首页 Tab 重置回根页（生成全新 stackID）。
+        XCTAssertTrue(state.push(.speaking))
+        XCTAssertEqual(state.highlightedTab, .chat)
+        state.resetToRoot()
+        let newStackID = state.stackID
+        XCTAssertNotEqual(newStackID, oldStackID)
+        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertFalse(state.isReadyForNavigation, "新栈尚未完成挂载前必须保持拦截状态")
+
+        // 模拟已被替换卸载的旧栈延迟触发各种 onAppear 回调：
+        // 1. 旧栈口语/阅读子页的 onAppear 不得把首页 .home 高亮覆写回 .chat / .lessons；
+        // 2. 旧栈二级 AppRoute 的 onAppear 不得把首页 .home 高亮覆写回 .study；
+        // 3. 旧栈根页的 onAppear 不得误把新栈标为已挂载。
+        state.handleDestinationAppear(.speaking, for: oldStackID)
+        state.handleDestinationAppear(.reader(id: "20", course: "7", title: "测试课程", blind: false), for: oldStackID)
+        state.handleAppRouteAppear(.notebook, for: oldStackID)
+        state.handleRootAppear(for: oldStackID)
+
+        XCTAssertEqual(state.highlightedTab, .home, "废弃旧栈延迟触发的 onAppear 不得覆写首页 .home 高亮")
+        XCTAssertEqual(state.mountedStackID, oldStackID, "旧栈回调不得把新 stackID 提前标为已挂载")
+        XCTAssertFalse(state.isReadyForNavigation)
+
+        // 只有新栈根页真正挂载后，才恢复可推入状态且高亮保持 .home。
+        state.handleRootAppear(for: newStackID)
+        XCTAssertEqual(state.mountedStackID, newStackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+        XCTAssertEqual(state.highlightedTab, .home)
+    }
+
+    func testRootAppearWithPrefilledSubpageMarksStackMountedWithoutResettingSubpageHighlight() {
+        // 模拟带预推入子页（如调试截图或深链落页）启动首页栈：初始底栏高亮应为 .chat。
+        let state = HomeNavigationState(initialPages: [.speaking])
+        XCTAssertEqual(state.highlightedTab, .chat)
+
+        // 根页触发 onAppear 时应登记当前 stackID 已挂载，但因栈顶仍在 .speaking，不得把高亮误改回 .home。
+        state.handleRootAppear(for: state.stackID)
+        XCTAssertEqual(state.mountedStackID, state.stackID)
+        XCTAssertTrue(state.isReadyForNavigation)
+        XCTAssertEqual(state.highlightedTab, .chat)
+    }
 }

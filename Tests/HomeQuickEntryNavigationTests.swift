@@ -64,17 +64,13 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
                 }) {
                     server.requestCount(for: "/api/v1/speaking-tasks") > beforeSpeaking
                 }
-                let stackBeforeReset = homeNavigation.stackID
-                driver.selectTab(.home)
-                try await waitUntil(window, stage: "第 \(round) 轮口语返回首页并重建栈就绪", context: {
-                    self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-                }) {
-                    homeNavigation.path.isEmpty &&
-                        homeNavigation.pushedPages.isEmpty &&
-                        homeNavigation.highlightedTab == .home &&
-                        homeNavigation.stackID != stackBeforeReset &&
-                        homeNavigation.mountedStackID == homeNavigation.stackID
-                }
+                try await resetToHomeAndWaitUntilReady(
+                    window: window,
+                    homeNavigation: homeNavigation,
+                    driver: driver,
+                    server: server,
+                    stage: "第 \(round) 轮第 \(attempt) 次口语返回首页并重建栈就绪"
+                )
             }
 
             // 2. 进入「语法」-> 点击底部「首页」Tab 重置并等待新栈就绪。
@@ -85,16 +81,13 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
             }) {
                 server.requestCount(for: "/api/v1/grammar-points") > beforeGrammar
             }
-            let stackBeforeGrammarReset = homeNavigation.stackID
-            driver.selectTab(.home)
-            try await waitUntil(window, stage: "第 \(round) 轮语法返回首页并重建栈就绪", context: {
-                self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-            }) {
-                homeNavigation.path.isEmpty &&
-                    homeNavigation.highlightedTab == .home &&
-                    homeNavigation.stackID != stackBeforeGrammarReset &&
-                    homeNavigation.mountedStackID == homeNavigation.stackID
-            }
+            try await resetToHomeAndWaitUntilReady(
+                window: window,
+                homeNavigation: homeNavigation,
+                driver: driver,
+                server: server,
+                stage: "第 \(round) 轮语法返回首页并重建栈就绪"
+            )
 
             // 3. 进入「阅读」-> 点击底部「首页」Tab 重置并等待新栈就绪。
             let beforeReader = server.requestCount(for: "/api/v1/lessons/20")
@@ -104,16 +97,13 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
             }) {
                 server.requestCount(for: "/api/v1/lessons/20") > beforeReader
             }
-            let stackBeforeReaderReset = homeNavigation.stackID
-            driver.selectTab(.home)
-            try await waitUntil(window, stage: "第 \(round) 轮阅读返回首页并重建栈就绪", context: {
-                self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-            }) {
-                homeNavigation.path.isEmpty &&
-                    homeNavigation.highlightedTab == .home &&
-                    homeNavigation.stackID != stackBeforeReaderReset &&
-                    homeNavigation.mountedStackID == homeNavigation.stackID
-            }
+            try await resetToHomeAndWaitUntilReady(
+                window: window,
+                homeNavigation: homeNavigation,
+                driver: driver,
+                server: server,
+                stage: "第 \(round) 轮阅读返回首页并重建栈就绪"
+            )
 
             // 4. 进入「听力（盲听）」-> 点击底部「首页」Tab 重置并等待新栈就绪。
             let beforeListening = server.requestCount(for: "/api/v1/lessons/20")
@@ -123,16 +113,13 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
             }) {
                 server.requestCount(for: "/api/v1/lessons/20") > beforeListening
             }
-            let stackBeforeListeningReset = homeNavigation.stackID
-            driver.selectTab(.home)
-            try await waitUntil(window, stage: "第 \(round) 轮听力返回首页并重建栈就绪", context: {
-                self.diagnosticSummary(homeNavigation: homeNavigation, driver: driver, server: server)
-            }) {
-                homeNavigation.path.isEmpty &&
-                    homeNavigation.highlightedTab == .home &&
-                    homeNavigation.stackID != stackBeforeListeningReset &&
-                    homeNavigation.mountedStackID == homeNavigation.stackID
-            }
+            try await resetToHomeAndWaitUntilReady(
+                window: window,
+                homeNavigation: homeNavigation,
+                driver: driver,
+                server: server,
+                stage: "第 \(round) 轮听力返回首页并重建栈就绪"
+            )
         }
 
         // 核心保护断言：多轮重建 HomeView 内部 NavigationStack 后，
@@ -232,6 +219,8 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         }) {
             driver.currentTab == .home &&
                 homeNavigation.path.isEmpty &&
+                homeNavigation.pushedPages.isEmpty &&
+                homeNavigation.highlightedTab == .home &&
                 homeNavigation.mountedStackID == homeNavigation.stackID
         }
 
@@ -246,12 +235,43 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
 
     // MARK: - 测试宿主与等待辅助
 
+    /// 模拟用户点击底部“首页”Tab 重置导航栈，并等待新 `NavigationStack` 完整挂载就绪：
+    /// 同时验证当前选中 Tab、路径清空、镜像栈清空、底栏高亮复位 `.home`、栈代次已更新且新栈已完成挂载。
+    private func resetToHomeAndWaitUntilReady(
+        window: UIWindow,
+        homeNavigation: HomeNavigationState,
+        driver: RootTabTestDriver,
+        server: QuickEntryMockServer,
+        stage: String
+    ) async throws {
+        let stackBeforeReset = homeNavigation.stackID
+        driver.selectTab(.home)
+        try await waitUntil(window, stage: stage, context: {
+            self.diagnosticSummary(
+                homeNavigation: homeNavigation,
+                driver: driver,
+                server: server,
+                stackBeforeReset: stackBeforeReset
+            )
+        }) {
+            driver.currentTab == .home &&
+                homeNavigation.path.isEmpty &&
+                homeNavigation.pushedPages.isEmpty &&
+                homeNavigation.highlightedTab == .home &&
+                homeNavigation.stackID != stackBeforeReset &&
+                homeNavigation.mountedStackID == homeNavigation.stackID &&
+                homeNavigation.isReadyForNavigation
+        }
+    }
+
     private func diagnosticSummary(
         homeNavigation: HomeNavigationState,
         driver: RootTabTestDriver,
-        server: QuickEntryMockServer
+        server: QuickEntryMockServer,
+        stackBeforeReset: UUID? = nil
     ) -> String {
-        "tab=\(String(describing: driver.currentTab)) pathCount=\(homeNavigation.path.count) pushed=\(homeNavigation.pushedPages.count) stackReady=\(homeNavigation.mountedStackID == homeNavigation.stackID) speaking=\(server.requestCount(for: "/api/v1/speaking-tasks")) grammar=\(server.requestCount(for: "/api/v1/grammar-points")) lesson=\(server.requestCount(for: "/api/v1/lessons/20"))"
+        let stackChanged = stackBeforeReset.map { homeNavigation.stackID != $0 }.map(String.init) ?? "n/a"
+        return "tab=\(String(describing: driver.currentTab)) highlighted=\(homeNavigation.highlightedTab.rawValue) pathCount=\(homeNavigation.path.count) pushed=\(homeNavigation.pushedPages.count) stackChanged=\(stackChanged) stackReady=\(homeNavigation.mountedStackID == homeNavigation.stackID) ready=\(homeNavigation.isReadyForNavigation) speaking=\(server.requestCount(for: "/api/v1/speaking-tasks")) grammar=\(server.requestCount(for: "/api/v1/grammar-points")) lesson=\(server.requestCount(for: "/api/v1/lessons/20"))"
     }
 
     private func makeAuthenticatedEnvironment(
@@ -303,19 +323,29 @@ final class HomeQuickEntryNavigationTests: XCTestCase {
         window.rootViewController = nil
     }
 
+    /// 导航等待超时错误：首个阶段失败即终止当前用例，避免后续多轮继续空转产生雪崩超时。
+    private struct WaitTimeoutError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
     private func waitUntil(
         _ window: UIWindow,
         stage: String,
+        timeout: TimeInterval = 10,
         context: () -> String = { "" },
         matches: () -> Bool
     ) async throws {
-        // 最多等待约 4 秒，每 20ms 驱动一次主线程布局，避免固定长 sleep 拖慢套件。
-        for _ in 0..<200 {
+        // 使用真实墙钟截止时间而非固定循环次数，既避免 Intel 模拟器过载时单轮超时被放大到几十秒，
+        // 又能给冷启动首帧渲染留足裕量；条件满足后立即返回，不会额外拖慢测试。
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
             window.layoutIfNeeded()
             if matches() { return }
+            if Date() >= deadline { break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTFail("首页快捷练习导航回归测试超时：\(stage) [\(context())]")
+        throw WaitTimeoutError(message: "首页快捷练习导航回归测试超时：\(stage) [\(context())]")
     }
 }
 

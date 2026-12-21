@@ -57,9 +57,49 @@ final class HomeNavigationState: ObservableObject {
     }
 
     /// 由 `HomeView` 根页 `.onAppear` 调用，标记对应 `stackID` 的底层 `NavigationStack` 已完成挂载并可安全推入子页。
+    /// 只接受与当前活跃 `stackID` 一致的挂载上报，避免被替换的旧栈在卸载过渡期延迟触发 `onAppear` 时误将新栈提前标为就绪。
     func markStackMounted(_ id: UUID) {
-        guard mountedStackID != id else { return }
+        guard id == stackID, mountedStackID != id else { return }
         mountedStackID = id
+    }
+
+    /// 响应 `HomeView` 根页的 `.onAppear` 生命周期回调：
+    /// 1. 校验回调所属的 `stackID` 必须仍是当前活跃导航栈且未处于重置过渡期，过滤旧栈残余回调；
+    /// 2. 登记当前导航栈已完成挂载，放行后续快捷练习推入；
+    /// 3. 仅当导航栈确实停留在首页根页（路径与镜像栈均为空）时，才幂等将底栏高亮同步回 `.home`，
+    ///    避免预推入子页或栈非空时误把子页对应的底栏高亮冲掉。
+    func handleRootAppear(for stackID: UUID) {
+        guard !isResetting, stackID == self.stackID else { return }
+        markStackMounted(stackID)
+        if path.isEmpty && pushedPages.isEmpty {
+            updateHighlightedTabIfNeeded(.home)
+        }
+    }
+
+    /// 响应 `HomeView` 中 `HomePage` 目的页的 `.onAppear` 生命周期回调：
+    /// 仅当该目的页属于当前活跃 `NavigationStack`、未处于重置期、路径非空且仍位于强类型镜像栈顶时，
+    /// 才同步对应底栏高亮；如果用户已点击底栏“首页”触发 `resetToRoot()`，旧栈里正在卸载或过渡中的
+    /// 口语/阅读/听力页面即便延迟触发 `onAppear`，也会被此处拦截，不会再把首页 `.home` 高亮覆写回 `.chat` 或 `.lessons`。
+    func handleDestinationAppear(_ page: HomePage, for stackID: UUID) {
+        guard !isResetting,
+              stackID == self.stackID,
+              !path.isEmpty,
+              pushedPages.last == page else {
+            return
+        }
+        updateHighlightedTabIfNeeded(page.tab)
+    }
+
+    /// 响应 `HomeView` 中二级 `AppRoute` 目的页（例如学习历史内部通过 `NavigationLink(value: AppRoute)` 推入的生词本/统计页）的 `.onAppear`：
+    /// 这类页面不经过 `pushedPages`，因此用“未处于重置期 + 属于当前活跃 `stackID` + 导航路径非空”作为守卫，
+    /// 防止废弃旧栈里的二级页面延迟触发 `onAppear` 污染首页 `.home` 底栏高亮。
+    func handleAppRouteAppear(_ route: AppRoute, for stackID: UUID) {
+        guard !isResetting,
+              stackID == self.stackID,
+              !path.isEmpty else {
+            return
+        }
+        updateHighlightedTabIfNeeded(HomePage.app(route).tab)
     }
 
     /// 判断当前是否允许推入指定页面（栈已就绪、未处于重置过渡期，且与栈顶不重复）。

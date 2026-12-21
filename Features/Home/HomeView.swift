@@ -54,10 +54,14 @@ struct HomeView: View {
     }
 
     var body: some View {
+        // 先用局部变量快照本次渲染对应的导航栈代次 ID，让内部所有 `.onAppear` 闭包捕获“自己所在那棵旧/新栈的 ID”，
+        // 而不是在回调执行时动态读取最新的 `navigation.stackID`——这样旧栈在被替换卸载时若延迟触发 `onAppear`，
+        // 状态机就能准确识别其为过期代次并忽略，既不会误标新栈就绪，也不会把首页 `.home` 高亮覆写成旧子页的 Tab。
+        let currentStackID = navigation.stackID
         // 关键设计：
         // 1. 外层用稳定容器 `ZStack` 包裹内部 `NavigationStack`，避免 `TabView` 直接把内部 `NavigationStack`
-        //    提升并锁死为 `UITabBarController` 的子控制器，从而保证更换 `.id(navigation.stackID)` 后新栈可正常响应后续 `push`；
-        // 2. `.id(navigation.stackID)` 精确挂在 `HomeView` 内部的 `NavigationStack` 上，而不是挂在 `HomeView` 整体上，
+        //    提升并锁死为 `UITabBarController` 的子控制器，从而保证更换 `.id(currentStackID)` 后新栈可正常响应后续 `push`；
+        // 2. `.id(currentStackID)` 精确挂在 `HomeView` 内部的 `NavigationStack` 上，而不是挂在 `HomeView` 整体上，
         //    因此重置导航栈时 `HomeView` 持有的 courses / preview / dictation 三个 `@StateObject` 得以完整保留，不会销毁或闪烁。
         ZStack {
             NavigationStack(path: $navigation.path) {
@@ -92,20 +96,25 @@ struct HomeView: View {
                 .background(Tokens.Colors.background)
                 .foregroundStyle(Tokens.Colors.textPrimary)
                 .toolbar(.hidden, for: .navigationBar)
-                // 根页出现时登记当前 stackID 已完成挂载，放行后续快捷练习推入，并幂等同步底栏高亮。
+                // 根页出现时带着所属栈快照 ID 上报：仅当前活跃栈会登记挂载就绪，且仅栈空时同步底栏高亮回 `.home`。
                 .onAppear {
-                    navigation.markStackMounted(navigation.stackID)
-                    navigation.updateHighlightedTabIfNeeded(.home)
+                    navigation.handleRootAppear(for: currentStackID)
                 }
                 .navigationDestination(for: HomePage.self) { page in
-                    destination(page).onAppear { navigation.updateHighlightedTabIfNeeded(page.tab) }
+                    // 目的页出现时校验栈代次与栈顶一致性，防止已被 `resetToRoot()` 销毁的旧子页延迟覆写底栏高亮。
+                    destination(page).onAppear {
+                        navigation.handleDestinationAppear(page, for: currentStackID)
+                    }
                 }
                 // 历史页内部的生词本和统计仍然使用 AppRoute，保留原来的二级导航能力。
                 .navigationDestination(for: AppRoute.self) { route in
-                    appDestination(route).onAppear { navigation.updateHighlightedTabIfNeeded(HomePage.app(route).tab) }
+                    // 二级 AppRoute 目的页同样按栈代次与非空路径守卫，避免旧栈卸载时污染首页底栏高亮。
+                    appDestination(route).onAppear {
+                        navigation.handleAppRouteAppear(route, for: currentStackID)
+                    }
                 }
             }
-            .id(navigation.stackID)
+            .id(currentStackID)
         }
         .tint(Tokens.Colors.primary)
         // 首次加载任务挂在 `.id(navigation.stackID)` 外层：重置内部 NavigationStack 回首页根页时，
