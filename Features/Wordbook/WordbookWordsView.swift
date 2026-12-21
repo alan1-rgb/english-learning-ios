@@ -75,16 +75,34 @@ struct WordbookWordsView: View {
                         .listRowBackground(Tokens.Colors.card)
                 }
                 if let message = model.errorMessage {
-                    WordbookErrorNotice(message: message) { await model.retry() }
-                        .listRowBackground(Tokens.Colors.card)
+                    AppStateView.error(
+                        title: "词书单词加载失败",
+                        message: message,
+                        actionTitle: "重试加载",
+                        isRetrying: model.isLoading,
+                        inCard: false,
+                        compact: !model.words.isEmpty
+                    ) {
+                        Task { await model.retry() }
+                    }
+                    .accessibilityIdentifier("wordbook.error")
+                    .listRowBackground(Tokens.Colors.card)
                 }
                 if model.isLoading {
-                    ProgressView("正在读取单词…")
-                        .listRowBackground(Tokens.Colors.card)
+                    AppStateView.loading(
+                        message: "正在读取单词…",
+                        inCard: false,
+                        compact: !model.words.isEmpty
+                    )
+                    .listRowBackground(Tokens.Colors.card)
                 } else if model.hasLoaded && model.words.isEmpty && model.errorMessage == nil {
-                    Text(model.tag.isEmpty ? "这本词书还没有单词。" : "当前标签下没有单词。")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
-                        .listRowBackground(Tokens.Colors.card)
+                    AppStateView.empty(
+                        symbol: "book.closed",
+                        title: "暂无单词",
+                        message: model.tag.isEmpty ? "这本词书还没有单词。" : "当前标签下没有单词。",
+                        inCard: false
+                    )
+                    .listRowBackground(Tokens.Colors.card)
                 }
                 if model.hasLoaded && model.nextAfterId != nil && model.errorMessage == nil {
                     // 显式加载按钮继续原样回传服务器游标，不能用标签数量或当前页长判断结束。

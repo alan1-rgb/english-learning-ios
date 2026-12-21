@@ -190,6 +190,8 @@ struct LessonReaderOptions: View {
                 ForEach(Self.rates, id: \.self) { rate in
                     Button {
                         panels.active = nil
+                        // 同步回写账号本机朗读倍速偏好，让设置页与后续打开的课文保持一致。
+                        preferences.readingSpeed = rate
                         audio.setRate(rate)
                     } label: {
                         HStack {

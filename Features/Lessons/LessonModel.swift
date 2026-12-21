@@ -59,9 +59,20 @@ final class LessonModel: ObservableObject {
     /// 单句模式优先于 autoNext，离开单句模式后恢复用户原来的自动下一句偏好。
     func cycleLoopMode(autoNext: Bool) {
         guard isActive, media != nil, audio.isReady else { return }
+        setLoopMode(audio.loopMode.next, autoNext: autoNext)
+    }
+
+    /// 显式切换循环模式并安全重建时间轴边界（供设置页单句循环开关同步与三态循环按钮共用）。
+    func setLoopMode(_ mode: LessonLoopMode, autoNext: Bool) {
+        guard audio.loopMode != mode else { return }
+        guard isActive, media != nil, audio.isReady else {
+            // 媒体未就绪时仅记录目标模式；后续 activate / startAudioLoading 会自动按此模式安装边界。
+            audio.setLoopMode(mode)
+            return
+        }
         let shouldPlay = audio.wantsPlayback
         audio.pause()
-        audio.cycleLoopMode()
+        audio.setLoopMode(mode)
         setLoopSentence(at: currentSentenceIndex)
         playWhenAudioReady = false
         guard !sentenceLoopUnavailable else {

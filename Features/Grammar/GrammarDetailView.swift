@@ -31,8 +31,10 @@ struct GrammarDetailView: View {
                 }
 
                 if model.isLoading {
-                    ProgressView("正在读取语法详情…")
-                        .progressViewStyle(AppProgressViewStyle())
+                    AppStateView.loading(
+                        message: "正在读取语法详情…",
+                        compact: model.point != nil
+                    )
                 }
 
                 if model.pendingExerciseId != nil {
@@ -162,34 +164,34 @@ struct GrammarDetailView: View {
     }
 
     /// 错误提示与恢复按钮卡：有待确认提交时提供“确认上次提交”，否则提供“重试加载”。
+    @ViewBuilder
     private func errorCard(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            Text(message)
-                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.error)
-            if model.pendingExerciseId != nil {
-                Button {
-                    Task {
-                        if await model.retryPending() { await onAttemptSaved() }
-                    }
-                } label: {
-                    Text("确认上次提交").frame(maxWidth: .infinity)
+        if model.pendingExerciseId != nil {
+            AppStateView.error(
+                title: "提交尚未确认",
+                message: message,
+                actionTitle: "确认上次提交",
+                isRetrying: model.submittingId != nil || model.isLoading,
+                compact: model.point != nil,
+                usesPrimaryAction: true
+            ) {
+                Task {
+                    if await model.retryPending() { await onAttemptSaved() }
                 }
-                .buttonStyle(.appPrimary)
-                .disabled(model.submittingId != nil || model.isLoading)
-            } else {
-                Button {
-                    Task { await model.refresh() }
-                } label: {
-                    Text("重试加载").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.appSecondary)
-                .disabled(!model.canRefresh)
             }
+            .accessibilityIdentifier("grammar.detail.error")
+        } else {
+            AppStateView.error(
+                title: "语法详情加载失败",
+                message: message,
+                actionTitle: "重试加载",
+                isRetrying: !model.canRefresh,
+                compact: model.point != nil
+            ) {
+                Task { await model.refresh() }
+            }
+            .accessibilityIdentifier("grammar.detail.error")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
-        .accessibilityIdentifier("grammar.detail.error")
     }
 
     /// 将本地题号同步为 GrammarExercisePager 校验后的安全值。

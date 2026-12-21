@@ -42,14 +42,11 @@ struct StatisticsView: View {
                 )
 
                 if model.isLoading {
-                    HStack(spacing: Tokens.Spacing.sm) {
-                        ProgressView()
-                        Text("正在读取学习统计…")
-                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .speakerCard()
+                    // 复用全站统一的加载状态组件：首次无数据时用标准 230pt 高度，已有快照刷新时用 compact 紧凑卡片避免大幅跳动。
+                    AppStateView.loading(
+                        message: "正在读取学习统计…",
+                        compact: model.snapshot != nil
+                    )
                     .accessibilityIdentifier("statistics.loading")
                 }
 
@@ -382,24 +379,18 @@ struct StatisticsView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// 统计接口请求失败时的统一错误卡片：已有旧快照时切换为紧凑模式，点击按钮通过递增 refreshID 触发安全重试。
     private func errorNotice(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-            Label {
-                Text(message)
-                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Tokens.Colors.error)
-            }
-            .accessibilityIdentifier("statistics.error")
-
-            Button("重试加载") { refreshID += 1 }
-                .buttonStyle(.appSecondary)
-                .disabled(model.isLoading)
+        AppStateView.error(
+            symbol: "exclamationmark.triangle",
+            title: "学习统计加载失败",
+            message: message,
+            actionTitle: "重试加载",
+            isRetrying: model.isLoading,
+            compact: model.snapshot != nil
+        ) {
+            refreshID += 1
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .accessibilityIdentifier("statistics.error")
     }
 }

@@ -41,6 +41,28 @@ final class TTSReadingPreferences: ObservableObject {
     }
     @Published var autoNext = true { didSet { persist() } }
     @Published var blindMode = false { didSet { persist() } }
+    // 舒适排版：加大英文正文和句块间距；与课文顶栏、阅读偏好面板及设置页三处共享同一份账号本机偏好。
+    @Published var comfortableReading = false { didSet { persist() } }
+    // 单句循环默认偏好：进入课文时初始化播放器循环模式，不限制课文内自由切换三态循环。
+    @Published var repeatSentence = false { didSet { persist() } }
+    // 默认朗读倍速：仅接受原型与课文面板支持的 5 档倍速；非法值在 didSet 中自动归一为 1×。
+    static let supportedReadingSpeeds: [Float] = [0.75, 1, 1.25, 1.5, 2]
+    @Published var readingSpeed: Float = 1 {
+        didSet {
+            let normalized = Self.normalizedReadingSpeed(readingSpeed)
+            if normalized != readingSpeed {
+                readingSpeed = normalized
+                return
+            }
+            persist()
+        }
+    }
+
+    /// 校验并归一化朗读倍速：仅保留受支持的 5 档数值，遇到 nil、NaN 或不支持的档位统一回退到 1×。
+    static func normalizedReadingSpeed(_ value: Float?) -> Float {
+        guard let value, value.isFinite, supportedReadingSpeeds.contains(value) else { return 1 }
+        return value
+    }
 
     private struct Preference: Codable {
         let lookAhead: Bool
@@ -50,6 +72,9 @@ final class TTSReadingPreferences: ObservableObject {
         let lessonLanguage: String?
         let autoNext: Bool?
         let blindMode: Bool?
+        let comfortableReading: Bool?
+        let repeatSentence: Bool?
+        let readingSpeed: Float?
     }
 
     private func persist() {
@@ -57,7 +82,9 @@ final class TTSReadingPreferences: ObservableObject {
         // 用 Codable 读写真正的 Bool，损坏数据或字符串 "false" 不会被转换为 true。
         let value = Preference(lookAhead: lookAhead, pronunciationAccent: pronunciationAccent.rawValue,
                                largeText: largeText, lessonLanguage: lessonLanguage.rawValue,
-                               autoNext: autoNext, blindMode: blindMode)
+                               autoNext: autoNext, blindMode: blindMode,
+                               comfortableReading: comfortableReading, repeatSentence: repeatSentence,
+                               readingSpeed: Self.normalizedReadingSpeed(readingSpeed))
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: accountKey) }
     }
     private struct Identity: Codable { let tokenDigest: String; let accountKey: String }
@@ -113,6 +140,10 @@ final class TTSReadingPreferences: ObservableObject {
             : value?.lessonLanguage.flatMap(LessonReadingLanguage.init(rawValue:)) ?? .bilingual
         autoNext = value?.autoNext ?? true
         blindMode = value?.blindMode ?? false
+        // 舒适排版、单句循环默认关闭，默认朗读倍速为 1×；遇到旧 JSON 缺失或未知倍速均安全回退默认值。
+        comfortableReading = value?.comfortableReading ?? false
+        repeatSentence = value?.repeatSentence ?? false
+        readingSpeed = Self.normalizedReadingSpeed(value?.readingSpeed)
     }
 
     private static func digest(_ value: String) -> String {

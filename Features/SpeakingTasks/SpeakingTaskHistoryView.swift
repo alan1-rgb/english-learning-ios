@@ -15,15 +15,31 @@ struct SpeakingTaskHistoryView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
                 Text("自评由你本人填写，用于回顾每次口语练习。")
-                    .foregroundStyle(Tokens.Colors.textSecondary)
-                if model.isLoadingHistory { ProgressView("正在读取完成历史…") }
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                if model.isLoadingHistory {
+                    AppStateView.loading(
+                        message: "正在读取完成历史…",
+                        compact: !records.isEmpty
+                    )
+                }
                 if let message = model.historyError {
-                    Text(message)
-                    Button("重试加载") { Task { await model.refreshHistory() } }
-                        .disabled(model.isLoadingHistory)
+                    AppStateView.error(
+                        title: "完成历史加载失败",
+                        message: message,
+                        actionTitle: "重试加载",
+                        isRetrying: model.isLoadingHistory,
+                        compact: !records.isEmpty
+                    ) {
+                        Task { await model.refreshHistory() }
+                    }
                 }
                 if model.hasLoadedHistory && records.isEmpty {
-                    Text("暂无完成记录").accessibilityIdentifier("speakingTasks.history.empty")
+                    AppStateView.empty(
+                        symbol: "clock.arrow.circlepath",
+                        title: "暂无完成记录",
+                        message: "完成口语任务练习并提交复盘后，你的记录会显示在这里。"
+                    )
+                    .accessibilityIdentifier("speakingTasks.history.empty")
                 }
                 ForEach(records) { record in
                     VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
@@ -33,9 +49,9 @@ struct SpeakingTaskHistoryView: View {
                         Text(record.reflectionText).textSelection(.enabled)
                         if let date = record.date {
                             Text(date, format: .dateTime.year().month().day().hour().minute().second())
-                                .foregroundStyle(Tokens.Colors.textSecondary)
+                                .foregroundStyle(Tokens.Colors.textTertiary)
                         } else {
-                            Text(record.createdAt).foregroundStyle(Tokens.Colors.textSecondary)
+                            Text(record.createdAt).foregroundStyle(Tokens.Colors.textTertiary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

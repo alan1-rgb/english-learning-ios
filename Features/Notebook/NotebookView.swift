@@ -249,53 +249,39 @@ struct NotebookView: View {
                 }
                 .accessibilityIdentifier("notebook.pagination")
         } else if model.isLoading {
-            ProgressView("正在加载单词…")
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, Tokens.Spacing.md)
+            if model.words.isEmpty {
+                AppStateView.loading(message: "正在加载单词…")
+            } else {
+                ProgressView("正在加载单词…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Tokens.Spacing.md)
+            }
         }
 
         if let message = model.errorMessage {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(Tokens.Colors.error)
-                Button("重试加载") { Task { await model.retry() } }
-                    .buttonStyle(.appSecondary)
-                    .disabled(model.isMutating)
+            AppStateView.error(
+                title: "生词本加载失败",
+                message: message,
+                actionTitle: "重试加载",
+                isRetrying: model.isMutating,
+                compact: !model.words.isEmpty
+            ) {
+                Task { await model.retry() }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .speakerCard()
         }
     }
 
-    /// 居中空状态卡片：对齐原型 60×60 图标块 + 标题 + 副说明 + “去查词”次按钮。
+    /// 居中空状态卡片：复用全站统一 AppStateView，保留 60×60 浅蓝图标块与 230pt 最小高度。
     private var emptyStateCard: some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            Image(systemName: "bookmark")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(Tokens.Colors.primary)
-                .frame(width: 60, height: 60)
-                .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-                .accessibilityHidden(true)
-
-            Text("这里还没有单词")
-                .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
-
-            Text(NotebookPresentation.emptySubtitle(for: model.filter))
-                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.textTertiary)
-                .multilineTextAlignment(.center)
-
-            Button("去查词") {
-                openSearch()
-            }
-            .buttonStyle(.appSecondary)
-            .accessibilityIdentifier("notebook.empty.search")
+        AppStateView.empty(
+            symbol: "bookmark",
+            title: "这里还没有单词",
+            message: NotebookPresentation.emptySubtitle(for: model.filter),
+            actionTitle: "去查词",
+            actionIdentifier: "notebook.empty.search"
+        ) {
+            openSearch()
         }
-        .frame(maxWidth: .infinity, minHeight: 230)
-        .padding(Tokens.Spacing.lg)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
         .accessibilityIdentifier("notebook.empty")
     }
 

@@ -142,6 +142,9 @@ final class LessonAudioPlayer: ObservableObject {
 
     func cycleLoopMode() { loopMode = loopMode.next }
 
+    /// 直接设置循环模式（用于进入课文时按账号「单句循环」偏好初始化，或在设置页同步切换）。
+    func setLoopMode(_ mode: LessonLoopMode) { loopMode = mode }
+
     /// 选句与循环偏好分开保存；无时间轴传 nil，清除旧句，不能继续循环之前的内容。
     /// 调用方随后 seek 安装新边界；暂停状态下设置范围本身不会发声。
     func setLoopSentence(_ sentence: LessonSentence?) {

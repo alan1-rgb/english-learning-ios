@@ -33,6 +33,7 @@ struct LearningHistoryView: View {
 
     var body: some View {
         let presentation = LearningHistoryPresentation(entries: history.entries)
+        // 根据顶部四段筛选（全部/课文/单词/对话）生成当前要在卡片中展示的条目列表。
         let items = visibleItems(from: presentation)
 
         ScrollView {
@@ -193,17 +194,18 @@ struct LearningHistoryView: View {
         }
     }
 
-    /// 课文为空时的居中引导卡片，保留原有 accessibilityIdentifier 与“选择课文”跳转动作。
+    /// 课文为空时的居中引导卡片：复用全站统一 AppStateView（保留 P11 统一状态样式与 P10 空态文案/跳转动作）。
     private func emptyLessonCard(message: String) -> some View {
-        SpeakerEmptyCard(
+        // 这里处于 ScrollView 内而非 List 行内，保持默认的 inCard: true 即可呈现标准圆角灰卡与 230pt 最小高度；
+        // 同时保留 learningHistory.empty 与 learningHistory.chooseLesson 标识，确保 UI 测试和无障碍定位稳定。
+        AppStateView.empty(
             symbol: "book.closed",
             title: "暂无课文记录",
             message: message,
-            messageIdentifier: "learningHistory.empty"
-        ) {
-            Button("选择课文", action: showAllCourses)
-                .buttonStyle(.appSecondary)
-                .accessibilityIdentifier("learningHistory.chooseLesson")
-        }
+            actionTitle: "选择课文",
+            actionIdentifier: "learningHistory.chooseLesson",
+            action: showAllCourses
+        )
+        .accessibilityIdentifier("learningHistory.empty")
     }
 }

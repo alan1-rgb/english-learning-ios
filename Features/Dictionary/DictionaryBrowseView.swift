@@ -26,12 +26,21 @@ struct DictionaryBrowseView: View {
                     .accessibilityIdentifier("dictionary.browseWord.\(word.id)")
                 }
                 if model.isLoading {
-                    ProgressView("正在读取词条…")
+                    AppStateView.loading(
+                        message: "正在读取词条…",
+                        inCard: false,
+                        compact: !model.words.isEmpty
+                    )
                 } else if let message = model.errorMessage {
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                        Text(message)
-                        Button("重试加载") { actionTask = Task { await model.retry() } }
-                            .buttonStyle(.appSecondary)
+                    AppStateView.error(
+                        title: "词条加载失败",
+                        message: message,
+                        actionTitle: "重试加载",
+                        isRetrying: model.isLoading,
+                        inCard: false,
+                        compact: !model.words.isEmpty
+                    ) {
+                        actionTask = Task { await model.retry() }
                     }
                     .accessibilityIdentifier("dictionary.browseError")
                 } else if model.hasLoaded {
@@ -40,9 +49,17 @@ struct DictionaryBrowseView: View {
                         Button("加载更多（每页 50 词）") { actionTask = Task { await model.loadMore() } }
                             .buttonStyle(.appSecondary)
                             .accessibilityIdentifier("dictionary.browseMore")
+                    } else if model.words.isEmpty {
+                        AppStateView.empty(
+                            symbol: "character.book.closed",
+                            title: "暂无词条",
+                            message: "当前分类下还没有可浏览的词条。",
+                            inCard: false
+                        )
+                        .accessibilityIdentifier("dictionary.browseEnd")
                     } else {
-                        Text(model.words.isEmpty ? "暂无词条。" : "已加载全部词条")
-                            .foregroundStyle(Tokens.Colors.textSecondary)
+                        Text("已加载全部词条")
+                            .foregroundStyle(Tokens.Colors.textTertiary)
                             .accessibilityIdentifier("dictionary.browseEnd")
                     }
                 }

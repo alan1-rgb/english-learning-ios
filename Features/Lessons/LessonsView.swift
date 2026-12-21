@@ -238,18 +238,33 @@ private struct CatalogSearchResultsView: View {
                 }
             }
             if let message = model.errorMessage {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                    Text(message)
-                    Button("重试搜索") { model.retry() }
+                // 已有部分搜索结果时用紧凑错误态，空白时用标准 230pt 错误卡片。
+                AppStateView.error(
+                    title: "搜索暂时失败",
+                    message: message,
+                    actionTitle: "重试搜索",
+                    isRetrying: model.isLoading,
+                    inCard: false,
+                    compact: !courses.isEmpty || !results.isEmpty
+                ) {
+                    model.retry()
                 }
                 .listRowBackground(Tokens.Colors.card)
             } else if model.isLoading || !model.isComplete {
-                ProgressView("正在搜索全部课程与课文…")
-                    .listRowBackground(Tokens.Colors.background)
+                AppStateView.loading(
+                    message: "正在搜索全部课程与课文…",
+                    inCard: false,
+                    compact: !courses.isEmpty || !results.isEmpty
+                )
+                .listRowBackground(Tokens.Colors.card)
             } else if courses.isEmpty && results.isEmpty {
-                Text("没有匹配的课程或课文。")
-                    .foregroundStyle(Tokens.Colors.textTertiary)
-                    .listRowBackground(Tokens.Colors.background)
+                AppStateView.empty(
+                    symbol: "magnifyingglass",
+                    title: "没有匹配结果",
+                    message: "没有匹配的课程或课文，可尝试换个关键词或调整筛选。",
+                    inCard: false
+                )
+                .listRowBackground(Tokens.Colors.card)
             }
         }
         .catalogListStyle()
@@ -282,20 +297,29 @@ private struct ContentListView<Item: Decodable & Identifiable, Row: View>: View 
         List {
             ForEach(items) { item in row(item).listRowBackground(Tokens.Colors.card) }
             if let message = model.errorMessage {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                    Text(message)
-                    Button("重试加载") {
-                        actionTask?.cancel()
-                        actionTask = Task {
-                            await model.retry()
-                            if isFiltering { await model.loadRemainingPages() }
-                        }
+                // 无数据时展示标准 230pt 错误重试卡片；已有列表项时使用紧凑形态避免遮挡已有内容。
+                AppStateView.error(
+                    title: "暂时无法加载",
+                    message: message,
+                    actionTitle: "重试加载",
+                    isRetrying: model.isLoading,
+                    inCard: false,
+                    compact: !items.isEmpty
+                ) {
+                    actionTask?.cancel()
+                    actionTask = Task {
+                        await model.retry()
+                        if isFiltering { await model.loadRemainingPages() }
                     }
-                    .disabled(model.isLoading)
                 }
                 .listRowBackground(Tokens.Colors.card)
             } else if !model.hasLoaded || model.isLoading {
-                ProgressView(loadingText).listRowBackground(Tokens.Colors.background)
+                AppStateView.loading(
+                    message: loadingText,
+                    inCard: false,
+                    compact: !items.isEmpty
+                )
+                .listRowBackground(Tokens.Colors.card)
             } else if model.nextAfterId != nil {
                 Button("加载更多") {
                     actionTask?.cancel()
@@ -304,8 +328,13 @@ private struct ContentListView<Item: Decodable & Identifiable, Row: View>: View 
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Tokens.Colors.background)
             } else if items.isEmpty {
-                Text(emptyText).foregroundStyle(Tokens.Colors.textTertiary)
-                    .listRowBackground(Tokens.Colors.background)
+                AppStateView.empty(
+                    symbol: "books.vertical",
+                    title: "暂无内容",
+                    message: emptyText,
+                    inCard: false
+                )
+                .listRowBackground(Tokens.Colors.card)
             }
         }
         .catalogListStyle()

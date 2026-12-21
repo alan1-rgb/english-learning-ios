@@ -160,15 +160,21 @@ struct HomeView: View {
                     .padding(.top, Tokens.Spacing.xs)
             }
         } else if model.isLoading {
-            ProgressView("正在读取今日计划…")
+            AppStateView.loading(message: "正在读取今日计划…", compact: true)
                 .padding(.top, Tokens.Spacing.xs)
         }
         if let message = model.errorMessage {
-            Text(message).foregroundStyle(Tokens.Colors.error).accessibilityIdentifier("home.error")
-                .padding(.top, Tokens.Spacing.xs)
-            Button("刷新队列") { Task { await model.refresh() } }
-                .buttonStyle(.appSecondary).disabled(model.isLoading)
-                .padding(.top, Tokens.Spacing.xs)
+            AppStateView.error(
+                title: "今日计划加载失败",
+                message: message,
+                actionTitle: "刷新队列",
+                isRetrying: model.isLoading,
+                compact: true
+            ) {
+                Task { await model.refresh() }
+            }
+            .accessibilityIdentifier("home.error")
+            .padding(.top, Tokens.Spacing.xs)
         }
     }
 
@@ -195,17 +201,27 @@ struct HomeView: View {
             }
         }
         if let message = courses.errorMessage {
-            Text(message).foregroundStyle(Tokens.Colors.error)
-                .padding(.top, Tokens.Spacing.xs)
-            Button("重试加载课程") { Task { await refreshCourses(retry: true) } }
-                .foregroundStyle(Tokens.Colors.primary).frame(minHeight: 44).disabled(courses.isLoading)
-                .padding(.top, Tokens.Spacing.xs)
+            AppStateView.error(
+                title: "课程加载失败",
+                message: message,
+                actionTitle: "重试加载课程",
+                isRetrying: courses.isLoading,
+                compact: true
+            ) {
+                Task { await refreshCourses(retry: true) }
+            }
+            .padding(.top, Tokens.Spacing.xs)
         } else if courses.isLoading || !courses.hasLoaded {
-            ProgressView("正在读取课程…")
+            AppStateView.loading(message: "正在读取课程…", compact: true)
                 .padding(.top, Tokens.Spacing.xs)
         } else if courses.items.isEmpty {
-            Text("暂无课程。")
-                .padding(.top, Tokens.Spacing.xs)
+            AppStateView.empty(
+                symbol: "books.vertical",
+                title: "暂无课程",
+                message: "当前还没有可学习的课程。",
+                compact: true
+            )
+            .padding(.top, Tokens.Spacing.xs)
         }
     }
 

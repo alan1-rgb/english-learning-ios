@@ -30,15 +30,20 @@ struct WordbookView: View {
                 }
 
                 if let message = model.errorMessage {
-                    WordbookErrorNotice(message: message) { await model.refresh() }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .speakerCard()
+                    AppStateView.error(
+                        title: "词书加载失败",
+                        message: message,
+                        actionTitle: "重试加载",
+                        isRetrying: model.isLoading,
+                        compact: !model.books.isEmpty
+                    ) {
+                        Task { await model.refresh() }
+                    }
+                    .accessibilityIdentifier("wordbook.error")
                 }
 
                 if model.isLoading && model.books.isEmpty {
-                    ProgressView("正在读取词书…")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, Tokens.Spacing.md)
+                    AppStateView.loading(message: "正在读取词书…")
                 }
 
                 if model.hasLoaded && model.books.isEmpty && model.errorMessage == nil {
@@ -97,32 +102,18 @@ struct WordbookView: View {
         .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.savingBookId)
     }
 
-    /// 居中空状态卡片：与生词本共用 60×60 浅蓝图标块 + 标题 + 说明 + 操作按钮结构。
+    /// 居中空状态卡片：复用全站统一 AppStateView，保留新建词书主操作按钮与 230pt 最小高度。
     private var emptyStateCard: some View {
-        VStack(spacing: Tokens.Spacing.sm) {
-            Image(systemName: "books.vertical")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(Tokens.Colors.primary)
-                .frame(width: 60, height: 60)
-                .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-                .accessibilityHidden(true)
-
-            Text("暂无词书")
-                .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
-
-            Text("新建一本词书，再搜索并添加想学的单词。")
-                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.textTertiary)
-                .multilineTextAlignment(.center)
-
-            Button("新建词书") { showingCreate = true }
-                .buttonStyle(.appPrimary)
-                .disabled(model.isBusy)
+        AppStateView.empty(
+            symbol: "books.vertical",
+            title: "暂无词书",
+            message: "新建一本词书，再搜索并添加想学的单词。",
+            actionTitle: "新建词书",
+            actionDisabled: model.isBusy,
+            usesPrimaryAction: true
+        ) {
+            showingCreate = true
         }
-        .frame(maxWidth: .infinity, minHeight: 230)
-        .padding(Tokens.Spacing.lg)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
     }
 
     /// 单行词书：左侧点击直接推入词书内单词页，右侧放置启用开关；
