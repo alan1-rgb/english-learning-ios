@@ -4,9 +4,9 @@ import SwiftUI
 @MainActor
 struct RootTabView: View {
     @State private var selection: AppTab = .home
-    // 首页推入的页面仍在原栈里，底栏只改变高亮。点击底栏才执行真正的 Tab 切换。
-    @State private var homePath = NavigationPath()
-    @State private var homeHighlight: AppTab = .home
+    // 首页导航栈由集中状态机管理：内部保留 NavigationPath 与强类型镜像栈，并通过 stackID 精确重建 HomeView 内部 NavigationStack，
+    // 既能在返回首页根页时彻底清理底层 UINavigationController 状态，又不会销毁 HomeView 的 @StateObject 数据缓存。
+    @StateObject private var homeNavigation: HomeNavigationState
     @State private var studyNavigationID = UUID()
     @State private var chatNavigationID = UUID()
     @State private var meNavigationID = UUID()
@@ -23,21 +23,34 @@ struct RootTabView: View {
     @StateObject private var chat: ChatListModel
     // 首页和“我的”共享本次登录的客户端；路由延迟创建服务时，也不能借用新账号凭据。
     @State private var navigationClient: APIClient
+    #if DEBUG
+    /// 仅供 XCTest 端到端导航回归测试挂载的控制器引用，用于驱动真实的 `selectTab` 与 `showAllCourses`。
+    private let testDriver: RootTabTestDriver?
+    #endif
 
     /// 根 Tab 持有本次登录的业务模型；退出登录后整棵视图移除，下一次登录创建全新队列。
-    init(service: StudyService, history: LessonHistoryStore? = nil) {
+    /// `homeNavigation` 默认内部创建，允许单元测试传入外部观测实例进行导航状态断言。
+    init(
+        service: StudyService,
+        history: LessonHistoryStore? = nil,
+        homeNavigation: HomeNavigationState? = nil
+    ) {
         // 生产环境由 AuthSession 注入；空历史仅供未登录预览使用。
         let history = history ?? LessonHistoryStore()
         self.history = history
+        _homeNavigation = StateObject(wrappedValue: homeNavigation ?? HomeNavigationState())
         _today = StateObject(wrappedValue: TodayModel(service: service))
         _study = StateObject(wrappedValue: StudyModel(service: service))
         _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
         _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
+        #if DEBUG
+        self.testDriver = nil
+        #endif
     }
 
     #if DEBUG
-    /// 调试截图专用构造器：允许直接指定初始 Tab、首页栈内预推入页面、学习模式及首张闪卡自动翻面态。
+    /// 调试截图与自动化测试专用构造器：允许指定初始 Tab、首页预推入页面、学习模式及测试驱动桥接。
     /// 仅存在于 DEBUG 构建中，Release 编译期完全剔除。
     init(
         service: StudyService,
@@ -45,17 +58,19 @@ struct RootTabView: View {
         initialTab: AppTab,
         initialHomePages: [HomePage] = [],
         initialStudyMode: StudyModel.Mode = .flashcard,
-        autoFlipFirstStudyCard: Bool = false
+        autoFlipFirstStudyCard: Bool = false,
+        homeNavigation: HomeNavigationState? = nil,
+        testDriver: RootTabTestDriver? = nil
     ) {
         let history = history ?? LessonHistoryStore()
         self.history = history
         _selection = State(initialValue: initialTab)
-        var initialPath = NavigationPath()
-        for page in initialHomePages {
-            initialPath.append(page)
-        }
-        _homePath = State(initialValue: initialPath)
-        _homeHighlight = State(initialValue: initialHomePages.last?.tab ?? initialTab)
+        _homeNavigation = StateObject(
+            wrappedValue: homeNavigation ?? HomeNavigationState(
+                initialPages: initialHomePages,
+                initialHighlightedTab: initialHomePages.last?.tab ?? initialTab
+            )
+        )
         _today = StateObject(wrappedValue: TodayModel(service: service))
         let studyModel = StudyModel(service: service)
         studyModel.configureDebugSeed(mode: initialStudyMode, autoFlipFirstCard: autoFlipFirstStudyCard)
@@ -63,21 +78,20 @@ struct RootTabView: View {
         _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
         _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
+        self.testDriver = testDriver
     }
     #endif
 
     var body: some View {
         RootTabLayout {
+            // 使用显式 5 个静态分支替代动态 ForEach，让 UITabBarController 底层 5 个子控制器身份完全固定，
+            // 避免切页或状态刷新时误触发额外的子控制器重建与 transitionFromViewController 竞态。
             TabView(selection: $selection) {
-                ForEach(AppTab.allCases) { tab in
-                    page(for: tab)
-                        .tag(tab)
-                        .tabItem {
-                            Label(tab.title, systemImage: tab.symbol)
-                        }
-                        // iOS 16 支持隐藏系统 TabBar；每个子页面都声明，切页时不会恢复系统栏。
-                        .toolbar(.hidden, for: .tabBar)
-                }
+                tabContent(.home)
+                tabContent(.study)
+                tabContent(.chat)
+                tabContent(.lessons)
+                tabContent(.me)
             }
             // 根容器也明确隐藏系统栏，避免导航栈首次挂载或键盘改变安全区时恢复系统栏占位。
             // 子页面上的声明继续保留，确保切换 Tab 后同样生效。
@@ -85,7 +99,7 @@ struct RootTabView: View {
         } bar: {
             // 底栏由根 VStack 实际分配高度，不再依赖 TabView 向导航栈传递底部 inset。
             // 全站五个 Tab 共用同一套原型尺寸和外边距，切页（含“开始今日学习”）时高度和图标不再跳变。
-            CapsuleTabBar(selection: Binding(get: { selection == .home ? homeHighlight : selection },
+            CapsuleTabBar(selection: Binding(get: { selection == .home ? homeNavigation.highlightedTab : selection },
                                              set: selectTab))
                 .padding(.horizontal, 14)
                 .padding(.top, 5)
@@ -98,6 +112,15 @@ struct RootTabView: View {
                     .ignoresSafeArea()
             }
         }
+        #if DEBUG
+        .onAppear {
+            testDriver?.bind(
+                selectTab: { selectTab($0) },
+                showAllCourses: { showAllCourses() },
+                currentTab: { selection }
+            )
+        }
+        #endif
     }
 
     /// 首页与学习 Tab 共用同一份聚合页依赖，确保单词中心、今日学习摘要、学习历史和正在进行的闪卡队列始终同步。
@@ -118,18 +141,36 @@ struct RootTabView: View {
         )
     }
 
+    /// 为静态 5 分支 `TabView` 统一包装 `.tag`、`.tabItem` 与隐藏系统 TabBar 声明。
+    private func tabContent(_ tab: AppTab) -> some View {
+        page(for: tab)
+            .tag(tab)
+            .tabItem {
+                Label(tab.title, systemImage: tab.symbol)
+            }
+            // iOS 16 支持隐藏系统 TabBar；每个子页面都声明，切页时不会恢复系统栏。
+            .toolbar(.hidden, for: .tabBar)
+    }
+
     @ViewBuilder
     private func page(for tab: AppTab) -> some View {
         switch tab {
         case .home:
-            // 保留 P1 首页完整路由：首页与练习中心在 homePath 中推入二级页面，通过 homeHighlight 联动底栏高亮。
+            // 保留 P1 首页完整路由：首页与练习中心在 homeNavigation 中推入二级页面，并联动底栏高亮。
             HomeView(model: today, service: lessonsService, history: history, study: study, chat: chat,
-                     navigationClient: navigationClient, path: $homePath, highlighted: $homeHighlight,
+                     navigationClient: navigationClient, navigation: homeNavigation,
                      showAllCourses: showAllCourses, showChatHistory: { selectTab(.chat) }) {
                 // 先准备好本次闪卡，再让学习页读取队列。正在确认的答案由模型保护。
                 study.startToday()
-                studyNavigationID = UUID()
-                selection = .study
+                homeNavigation.resetToRoot()
+                var resetTransaction = Transaction(animation: nil)
+                resetTransaction.disablesAnimations = true
+                withTransaction(resetTransaction) {
+                    studyNavigationID = UUID()
+                }
+                withTransaction(Transaction(animation: nil)) {
+                    selection = .study
+                }
             }
         case .study:
             // 学习 Tab 注入共享聚合依赖，支持从顶栏/工具弹层/拼写快捷入口进入 P2 单词中心；
@@ -166,23 +207,44 @@ struct RootTabView: View {
 
     /// 点底栏时按原型回到目标根页，包括重新点击当前高亮项。学习和聊天的业务模型归根层持有。
     private func selectTab(_ tab: AppTab) {
-        homePath = NavigationPath()
-        homeHighlight = .home
-        switch tab {
-        case .home: break
-        case .study: studyNavigationID = UUID()
-        case .lessons: coursesNavigationID = UUID()
-        case .chat: chatNavigationID = UUID()
-        case .me: meNavigationID = UUID()
+        CrashLogStore.shared.recordBreadcrumb("tab:\(tab.rawValue)")
+        // 先安全重置首页导航栈（已在首页根页时完全幂等，不会无意义重建 NavigationStack）。
+        homeNavigation.resetToRoot()
+        // 其余 4 个 Tab 的导航栈 ID 替换同样禁用隐式动画，避免 CapsuleTabBar 的 300ms 胶囊动画
+        // 泄漏到 UITabBarController transitionFromViewController 与 UINavigationBar 布局事务中。
+        var resetTransaction = Transaction(animation: nil)
+        resetTransaction.disablesAnimations = true
+        withTransaction(resetTransaction) {
+            switch tab {
+            case .home: break
+            case .study: studyNavigationID = UUID()
+            case .lessons: coursesNavigationID = UUID()
+            case .chat: chatNavigationID = UUID()
+            case .me: meNavigationID = UUID()
+            }
         }
-        selection = tab
+        // Tab 切换本身使用无动画事务，防止底层 UINavigationController 在 viewDidMoveToWindow 中发生栏状态竞态；
+        // 底部 CapsuleTabBar 自身的胶囊平移仍由其内部的 `.animation(..., value: selection)` 正常驱动。
+        withTransaction(Transaction(animation: nil)) {
+            selection = tab
+        }
     }
 
     /// 首页“查看全部”和历史空态共用动作；更换身份会重建课文 Tab 的导航栈，
     /// 即使该 Tab 原先停在正文，点击“选择课文”也会回到课程列表供用户重新选择。
     private func showAllCourses() {
-        coursesNavigationID = UUID()
-        selection = .lessons
+        CrashLogStore.shared.recordBreadcrumb("tab:lessons.allCourses")
+        // 切去“课文”Tab 前一并清理首页栈残留（例如无阅读历史从练习中心触发阅读/听力跳转时残留的练习中心页），
+        // 防止之后点底部“首页”Tab 切回时旧栈 pop 与 UITabBarController 过渡并发冲突。
+        homeNavigation.resetToRoot()
+        var resetTransaction = Transaction(animation: nil)
+        resetTransaction.disablesAnimations = true
+        withTransaction(resetTransaction) {
+            coursesNavigationID = UUID()
+        }
+        withTransaction(Transaction(animation: nil)) {
+            selection = .lessons
+        }
     }
 }
 
@@ -244,6 +306,39 @@ struct CapsuleTabBar: View {
 }
 
 #if DEBUG
+/// 仅供 XCTest 端到端导航回归测试使用的轻量驱动器：
+/// 直接转发到真实挂载中的 `RootTabView.selectTab(_:)` 与 `showAllCourses()`，不复制任何生产导航逻辑。
+@MainActor
+final class RootTabTestDriver {
+    private var selectTabHandler: ((AppTab) -> Void)?
+    private var showAllCoursesHandler: (() -> Void)?
+    private var currentTabReader: (() -> AppTab)?
+
+    /// 标记是否已经与挂载中的 `RootTabView` 完成绑定。
+    var isReady: Bool { selectTabHandler != nil }
+
+    /// 读取 `RootTabView` 当前真实选中的 Tab。
+    var currentTab: AppTab? { currentTabReader?() }
+
+    func bind(
+        selectTab: @escaping (AppTab) -> Void,
+        showAllCourses: @escaping () -> Void,
+        currentTab: @escaping () -> AppTab
+    ) {
+        self.selectTabHandler = selectTab
+        self.showAllCoursesHandler = showAllCourses
+        self.currentTabReader = currentTab
+    }
+
+    func selectTab(_ tab: AppTab) {
+        selectTabHandler?(tab)
+    }
+
+    func showAllCourses() {
+        showAllCoursesHandler?()
+    }
+}
+
 /// 组件预览不连接网络：把真实组件放到一屏，便于在 Xcode 核对明暗外观与点击反馈。
 /// 它不是业务入口，也不替代 Simulator 中的登录、查词与聊天页面验收。
 private struct GlobalComponentsPreview: View {

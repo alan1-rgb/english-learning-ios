@@ -161,4 +161,88 @@ final class HomeRoutingTests: XCTestCase {
         model.didOpenConversation(activeID)
         XCTAssertEqual(model.currentConversationID, activeID)
     }
+
+    func testHomeNavigationStatePushDeduplicatesAndUpdatesHighlight() {
+        var recordedBreadcrumbs: [String] = []
+        let state = HomeNavigationState { recordedBreadcrumbs.append($0) }
+
+        let entries: [(HomePage, AppTab, String)] = [
+            (.reader(id: "lesson-1", course: "course-1", title: "课文一", blind: false), .lessons, "push:reader"),
+            (.reader(id: "lesson-1", course: "course-1", title: "课文一", blind: true), .lessons, "push:listening"),
+            (.speaking, .chat, "push:speaking"),
+            (.grammar, .home, "push:grammar")
+        ]
+
+        for (page, expectedTab, expectedBreadcrumb) in entries {
+            let initialStackID = state.stackID
+            // 每次从干净根栈推入单个快捷练习入口。
+            let pushed = state.push(page)
+            XCTAssertTrue(pushed, "首次推入 \(page) 应成功")
+            XCTAssertEqual(state.path.count, 1)
+            XCTAssertEqual(state.pushedPages, [page])
+            XCTAssertEqual(state.highlightedTab, expectedTab)
+            XCTAssertEqual(state.stackID, initialStackID, "普通 push 不应重建 NavigationStack")
+            XCTAssertEqual(recordedBreadcrumbs.last, expectedBreadcrumb)
+
+            // 快速双击同一入口必须被去重拦截，避免重复推入两层相同页面。
+            let duplicated = state.push(page)
+            XCTAssertFalse(duplicated, "连续重复推入相同页面 \(page) 必须被拦截")
+            XCTAssertEqual(state.path.count, 1)
+            XCTAssertEqual(state.pushedPages, [page])
+
+            // 重置回首页根页应清空路径、复位高亮并更换 stackID 以彻底重建底层 UINavigationController。
+            state.resetToRoot()
+            XCTAssertTrue(state.path.isEmpty)
+            XCTAssertTrue(state.pushedPages.isEmpty)
+            XCTAssertEqual(state.highlightedTab, .home)
+            XCTAssertNotEqual(state.stackID, initialStackID, "非空栈重置必须生成新的 stackID")
+            XCTAssertEqual(recordedBreadcrumbs.last, "reset:home")
+        }
+
+        // 面包屑只记录静态路由名，绝不含课文 ID、课程 ID 或标题等业务内容。
+        XCTAssertFalse(recordedBreadcrumbs.joined(separator: "\n").contains("lesson-1"))
+        XCTAssertFalse(recordedBreadcrumbs.joined(separator: "\n").contains("course-1"))
+        XCTAssertFalse(recordedBreadcrumbs.joined(separator: "\n").contains("课文一"))
+    }
+
+    func testHomeNavigationStateResetToRootIsIdempotentWhenAlreadyAtRoot() {
+        var recordedBreadcrumbs: [String] = []
+        let state = HomeNavigationState { recordedBreadcrumbs.append($0) }
+        let initialStackID = state.stackID
+
+        // 已在首页根页且高亮为 .home 时，重复点击底部“首页”Tab 不得更换 stackID 或触发多余重建。
+        state.resetToRoot()
+        XCTAssertEqual(state.stackID, initialStackID)
+        XCTAssertTrue(state.path.isEmpty)
+        XCTAssertTrue(state.pushedPages.isEmpty)
+        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertTrue(recordedBreadcrumbs.isEmpty, "幂等空重置不应产生多余面包屑或重建")
+    }
+
+    func testHomeNavigationStateSyncPathCountTrimsMirrorStackAndRestoresHighlight() {
+        let state = HomeNavigationState { _ in }
+        let initialStackID = state.stackID
+
+        // 模拟两级跳转：首页 -> 练习中心(.home) -> 口语(.chat)
+        XCTAssertTrue(state.push(.practice))
+        XCTAssertTrue(state.push(.speaking))
+        XCTAssertEqual(state.path.count, 2)
+        XCTAssertEqual(state.pushedPages, [.practice, .speaking])
+        XCTAssertEqual(state.highlightedTab, .chat)
+
+        // 模拟系统右滑返回一层（从口语回到练习中心）：镜像栈应裁成 1 层，底栏高亮恢复 .home。
+        state.path.removeLast()
+        state.syncPathCount(state.path.count)
+        XCTAssertEqual(state.pushedPages, [.practice])
+        XCTAssertEqual(state.highlightedTab, .home)
+        XCTAssertEqual(state.stackID, initialStackID, "系统返回手势不应重建 stackID")
+
+        // 继续推入语法再全部退回首页根页。
+        XCTAssertTrue(state.push(.grammar))
+        XCTAssertEqual(state.pushedPages, [.practice, .grammar])
+        state.path.removeLast(state.path.count)
+        state.syncPathCount(0)
+        XCTAssertTrue(state.pushedPages.isEmpty)
+        XCTAssertEqual(state.highlightedTab, .home)
+    }
 }

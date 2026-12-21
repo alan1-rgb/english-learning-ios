@@ -8,17 +8,20 @@ struct SettingsView: View {
     @StateObject private var model: SettingsModel
     @ObservedObject private var displayPreferences: AppDisplayPreferences
     @ObservedObject private var chatPreferences: ChatReplyPreferences
+    private let crashLogStore: CrashLogStore
     private let title: String
 
     init(
         service: SettingsService,
         title: String = "偏好设置",
         displayPreferences: AppDisplayPreferences = .shared,
-        chatPreferences: ChatReplyPreferences = .shared
+        chatPreferences: ChatReplyPreferences = .shared,
+        crashLogStore: CrashLogStore = .shared
     ) {
         self.title = title
         self.displayPreferences = displayPreferences
         self.chatPreferences = chatPreferences
+        self.crashLogStore = crashLogStore
         _model = StateObject(wrappedValue: SettingsModel(service: service))
     }
 
@@ -31,7 +34,8 @@ struct SettingsView: View {
             model: model,
             readingPreferences: session.readingPreferences,
             displayPreferences: displayPreferences,
-            chatPreferences: chatPreferences
+            chatPreferences: chatPreferences,
+            crashLogStore: crashLogStore
         )
     }
 }
@@ -52,8 +56,12 @@ private struct SettingsContentView: View {
     @ObservedObject var readingPreferences: TTSReadingPreferences
     @ObservedObject var displayPreferences: AppDisplayPreferences
     @ObservedObject var chatPreferences: ChatReplyPreferences
+    let crashLogStore: CrashLogStore
     @Environment(\.colorScheme) private var colorScheme
     @State private var activeSheet: SettingsSheet?
+    /// 本机崩溃日志摘要列表与合并导出文件路径；每次进入设置页或清空日志时刷新。
+    @State private var crashReports: [CrashLogReport] = []
+    @State private var crashExportURL: URL?
 
     var body: some View {
         ScrollView {
@@ -63,6 +71,7 @@ private struct SettingsContentView: View {
                 chatSection
                 speechSection
                 accountSection
+                diagnosticsSection
                 logoutButton
                     .padding(.top, Tokens.Spacing.lg)
             }
@@ -78,7 +87,13 @@ private struct SettingsContentView: View {
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await model.refresh() }
+        .refreshable {
+            refreshCrashLogs()
+            await model.refresh()
+        }
+        .onAppear {
+            refreshCrashLogs()
+        }
         .task {
             // 已登录页面每次进入都读取 /me；预览的未登录会话不会访问真实 API。
             guard session.phase == .signedIn else { return }
@@ -350,6 +365,94 @@ private struct SettingsContentView: View {
                 }
             }
         }
+    }
+
+    // MARK: - 分组 6：诊断日志（本机）
+
+    private var diagnosticsSection: some View {
+        SettingsSection(
+            title: "诊断日志",
+            footer: "崩溃日志仅保存在本机，包含 App 版本、设备型号、脱敏路由记录与原生堆栈，不包含账号密码、令牌或学习正文。"
+        ) {
+            SettingsGroupCard {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本机崩溃日志")
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                    Text(crashLogSummaryText)
+                        .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, Tokens.Spacing.sm)
+                .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("settings.crashLogs.summary")
+
+                if let exportURL = crashExportURL, !crashReports.isEmpty {
+                    SettingsDivider()
+                    // 使用 iOS 16 原生 ShareLink，点击直接拉起系统分享表（支持 AirDrop、存文件、发微信）。
+                    ShareLink(
+                        item: exportURL,
+                        subject: Text("English Learning 崩溃日志")
+                    ) {
+                        HStack(spacing: Tokens.Spacing.sm) {
+                            Text("导出崩溃日志")
+                                .foregroundStyle(Tokens.Colors.primary)
+                            Spacer(minLength: Tokens.Spacing.xs)
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Tokens.Colors.primary)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.vertical, Tokens.Spacing.xs)
+                        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.crashLogs.export")
+
+                    SettingsDivider()
+                    Button(role: .destructive) {
+                        crashLogStore.clearAll()
+                        refreshCrashLogs()
+                    } label: {
+                        HStack(spacing: Tokens.Spacing.sm) {
+                            Text("清空崩溃日志")
+                                .foregroundStyle(Tokens.Colors.error)
+                            Spacer(minLength: Tokens.Spacing.xs)
+                        }
+                        .padding(.vertical, Tokens.Spacing.xs)
+                        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.crashLogs.clear")
+                }
+            }
+        }
+    }
+
+    /// 汇总本机崩溃日志数量与最近记录时间，无日志时显示“暂无崩溃日志”。
+    private var crashLogSummaryText: String {
+        guard let latest = crashReports.first else {
+            return "暂无崩溃日志"
+        }
+        return "共 \(crashReports.count) 份 · 最近：\(Self.formatCrashDate(latest.createdAt))"
+    }
+
+    /// 重新扫描本机崩溃日志并刷新合并导出文件链接。
+    private func refreshCrashLogs() {
+        let reports = crashLogStore.listReports()
+        crashReports = reports
+        crashExportURL = reports.isEmpty ? nil : crashLogStore.combinedExportURL()
+    }
+
+    /// 将崩溃时间格式化为便于用户查看的本地时间字符串。
+    private static func formatCrashDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
     }
 
     // MARK: - 页底危险操作：退出登录
