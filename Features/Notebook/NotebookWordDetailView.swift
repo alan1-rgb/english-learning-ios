@@ -13,7 +13,8 @@ struct NotebookWordDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            // 与词典单词详情页统一：块间距 12pt，顶部 8pt，底部 32pt 呼吸空间，避免底部按钮紧贴 Tab 栏。
+            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                 // 必须持续读取 model.selectedWord，而不是推入时的快照，收藏和掌握才会实时同步。
                 if let word = model.selectedWord {
                     let dictionaryWord = word.dictionaryWord
@@ -73,7 +74,9 @@ struct NotebookWordDetailView: View {
                     masterButton(for: word)
                 }
             }
-            .padding(Tokens.Spacing.md)
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.top, Tokens.Spacing.xs)
+            .padding(.bottom, Tokens.Spacing.xxl)
         }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)

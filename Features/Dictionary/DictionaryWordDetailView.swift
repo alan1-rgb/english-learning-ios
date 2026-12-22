@@ -30,7 +30,9 @@ struct DictionaryWordDetailView: View {
         // 按原型组织单词详情：首屏主卡（词头 + 可点音标发音 + 中文核心释义）、
         // 卡外分节“英文释义”、“例句”、默认折叠“词形变化”与“词条信息与更多设置”、底部全宽“标记为已掌握”次按钮。
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            // 区块间距由 16pt 收敛至 12pt（Tokens.Spacing.sm），配合顶部 8pt 边距共释放约 28pt 高度，
+            // 让常规词条与底部「标记为已掌握」按钮舒适落在底栏上方，不再紧贴 Tab 栏。
+            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                 if let word = model.word {
                     WordDetailPrimaryCard(
                         word: word,
@@ -94,7 +96,7 @@ struct DictionaryWordDetailView: View {
                     .accessibilityLabel(notebookState.mastered ? "已掌握" : "标记为已掌握")
                     .accessibilityHint("将这个单词移至已掌握")
                     .accessibilityValue(notebookState.hasLoaded ? (notebookState.mastered ? "已掌握" : "未掌握") : "状态未读取")
-                    .accessibilityIdentifier("dictionary.master")
+                    .uiLayoutMeasured("dictionary.master")
                 } else if let message = model.errorMessage {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                         Text(message)
@@ -109,7 +111,12 @@ struct DictionaryWordDetailView: View {
                         .padding(.top, Tokens.Spacing.xl)
                 }
             }
-            .padding(Tokens.Spacing.md)
+            // 顶部收紧至 8pt（与设置页/生词本/配对页统一），底部增至 32pt（Tokens.Spacing.xxl），
+            // 保证滚到底部时「标记为已掌握」按钮与下方 Tab 栏之间有清晰呼吸区。
+            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.top, Tokens.Spacing.xs)
+            .padding(.bottom, Tokens.Spacing.xxl)
+            .uiLayoutMeasured("dictionary.detail.content")
         }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)

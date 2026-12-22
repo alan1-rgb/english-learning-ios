@@ -180,10 +180,10 @@ private struct DebugDetailRouteShell: View {
             LearningHubView(hub: .words, dependencies: hubDependencies)
 
         case .dictionary:
-            // 传入默认搜索词，截图直接呈现完整搜索结果与底部按标签浏览入口。
+            // 传入前缀 "res" 贴合真实用户输入前缀联想的场景，稳定命中 5 条丰富词条并展示下方分类浏览快捷标签。
             DictionaryLookupView(
                 service: dictionaryService,
-                initialQuery: "resilient",
+                initialQuery: "res",
                 showsTagBrowsing: true,
                 title: "查词"
             )

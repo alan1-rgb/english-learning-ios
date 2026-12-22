@@ -25,7 +25,9 @@ struct LoginView: View {
                         .accessibilityAddTraits(.isHeader)
                     Text("按自己的节奏，慢慢积累。")
                         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-                        .foregroundStyle(Tokens.Colors.textSecondary)
+                        // 浅色模式下 textSecondary（#D7D7D7）在白底上对比度仅 1.44:1，
+                        // 改用全站可读辅助色 textTertiary（#68736A，对比度 4.98:1）满足 WCAG AA 标准。
+                        .foregroundStyle(Tokens.Colors.textTertiary)
                 }
                 VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
                     if let message = session.errorMessage {
@@ -52,7 +54,8 @@ struct LoginView: View {
                             .accessibilityIdentifier("login.username")
                         Text("使用注册时的用户名登录。")
                             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textSecondary)
+                            // 卡片底色 #F8F8F8 上使用 textTertiary 可达 4.69:1 对比度，保证辅助说明清晰可读。
+                            .foregroundStyle(Tokens.Colors.textTertiary)
                     }
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                         SecureField("请输入密码", text: $password)
@@ -66,7 +69,8 @@ struct LoginView: View {
                             .accessibilityIdentifier("login.password")
                         Text("密码中的空格会保留。")
                             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textSecondary)
+                            // 与用户名提示统一使用可读辅助文字色，避免浅灰叠浅灰导致看不清。
+                            .foregroundStyle(Tokens.Colors.textTertiary)
                     }
                     Button(action: submit) {
                         HStack(spacing: Tokens.Spacing.xs) {

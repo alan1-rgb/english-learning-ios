@@ -17,6 +17,13 @@ struct DictionaryView: View {
 /// 课文通过 initialQuery 传入单词，并固定 lessonSource，让详情收藏保留点词时的句子来源。
 @MainActor
 struct DictionaryLookupView: View {
+    /// 查词页内部二级跳转目的：统一管理「单词详情」与「快捷标签浏览」，
+    /// 避免在 iOS 16 上同级叠加多个 `navigationDestination(isPresented:)` 造成跳转冲突。
+    private enum LookupDestination: Equatable {
+        case wordDetail(String)
+        case browseTag(String)
+    }
+
     let service: DictionaryService
     let lessonSource: DictionaryLessonSource?
     let showsTagBrowsing: Bool
@@ -24,12 +31,14 @@ struct DictionaryLookupView: View {
     let title: String
     @State private var query: String
     @State private var retry = 0
-    /// 记录当前点选进入详情页的词条 ID，配合 iOS 16 的 navigationDestination(isPresented:) 推入详情页。
-    /// 这样左侧词条区和右侧发音按钮可以并列在同一列表行里，互不抢占点击事件。
-    @State private var selectedWordID: String?
+    /// 记录当前点选进入的二级页（单词详情或快捷标签词库），配合单一 navigationDestination 推入，
+    /// 让列表行内的词条区、发音按钮与快捷标签胶囊互不抢占点击事件。
+    @State private var activeDestination: LookupDestination?
     /// 记录正在播报的词条 ID，仅把对应行的发音图标切换为停止态。
     @State private var speakingWordID: String?
     @StateObject private var model: DictionarySearchModel
+    /// 分类浏览快捷标签预览模型：复用 DictionaryTagsModel，接口失败时静默降级不弹错误横幅。
+    @StateObject private var tagsModel: DictionaryTagsModel
     /// 整个查词页共用一台发音播放器，避免连续点击多行时多个声音叠加播放。
     @StateObject private var pronunciation: DictionaryPronunciationModel
     @EnvironmentObject private var session: AuthSession
@@ -45,6 +54,7 @@ struct DictionaryLookupView: View {
         self.showsTagBrowsing = showsTagBrowsing
         _query = State(initialValue: initialQuery)
         _model = StateObject(wrappedValue: DictionarySearchModel(fetch: service.search))
+        _tagsModel = StateObject(wrappedValue: DictionaryTagsModel(fetch: service.tags))
         _pronunciation = StateObject(wrappedValue: DictionaryPronunciationModel(service: service))
     }
 
@@ -112,20 +122,53 @@ struct DictionaryLookupView: View {
                 .listRowBackground(Tokens.Colors.card)
             }
 
-            // 按标签浏览词库收拢到查词页底部次要区域，保留旧入口但不抢占搜索首屏。
+            // 按标签浏览词库收拢到查词页底部次要区域，升级为全站统一图标卡片入口 + 快捷热门标签胶囊网格，
+            // 既保留完整标签目录入口，又让空态或少结果态不再空旷孤立。
             if showsTagBrowsing {
                 Section {
                     NavigationLink {
                         DictionaryTagsView(service: service)
                     } label: {
-                        Label("按标签浏览词库", systemImage: "tag")
-                            .foregroundStyle(Tokens.Colors.textPrimary)
-                            .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                        HStack(spacing: Tokens.Spacing.sm) {
+                            Image(systemName: "tag")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(Tokens.Colors.primary)
+                                .frame(width: 40, height: 40)
+                                .background(
+                                    Tokens.Colors.surfaceBlue,
+                                    in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                )
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("按标签浏览词库")
+                                    .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
+                                    .foregroundStyle(Tokens.Colors.textPrimary)
+                                Text("按四六级、雅思、托福、考研等标签浏览")
+                                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                                    .foregroundStyle(Tokens.Colors.textTertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, Tokens.Spacing.xxs)
+                        .frame(minHeight: 53)
                     }
                     .accessibilityIdentifier("dictionary.browseTags")
+
+                    // 静默加载到词库标签后，在主入口下方展示前 6 个高频标签胶囊；
+                    // 严格保留服务端原始 tag 文案，不私自改写标签名，点击直达对应词库列表。
+                    if !tagsModel.tags.isEmpty {
+                        quickTagsGrid(Array(tagsModel.tags.prefix(6)))
+                            .listRowInsets(EdgeInsets(top: Tokens.Spacing.sm, leading: Tokens.Spacing.md,
+                                                      bottom: Tokens.Spacing.sm, trailing: Tokens.Spacing.md))
+                    }
                 } header: {
                     Text("分类浏览")
                         .foregroundStyle(Tokens.Colors.textTertiary)
+                } footer: {
+                    // 底部预留清晰呼吸边距，防止滑到底部时分类卡片紧贴底部 Tab 栏。
+                    Color.clear.frame(height: Tokens.Spacing.md)
                 }
                 .listRowBackground(Tokens.Colors.card)
             }
@@ -143,17 +186,29 @@ struct DictionaryLookupView: View {
             searchBar
         }
         .navigationDestination(isPresented: Binding(
-            get: { selectedWordID != nil },
-            set: { if !$0 { selectedWordID = nil } }
+            get: { activeDestination != nil },
+            set: { if !$0 { activeDestination = nil } }
         )) {
-            if let wordID = selectedWordID {
-                DictionaryWordDetailView(wordID: wordID, service: service, lessonSource: lessonSource)
+            if let destination = activeDestination {
+                switch destination {
+                case .wordDetail(let wordID):
+                    DictionaryWordDetailView(wordID: wordID, service: service, lessonSource: lessonSource)
+                case .browseTag(let tag):
+                    DictionaryBrowseView(tag: tag, service: service)
+                }
             }
         }
         // 输入与显式重试都是任务身份的一部分，系统在身份改变时先取消旧任务。
         .task(id: SearchIdentity(query: query, retry: retry)) { await model.search(query) }
+        // 仅在启用分类浏览时静默拉取标签目录，若服务端未配置或单测未 mock 该接口则静默降级不弹窗。
+        .task(id: showsTagBrowsing) {
+            if showsTagBrowsing {
+                await tagsModel.loadIfNeeded()
+            }
+        }
         .onDisappear {
             model.cancel()
+            tagsModel.cancel()
             pronunciation.stop()
             speakingWordID = nil
         }
@@ -241,7 +296,7 @@ struct DictionaryLookupView: View {
         Button {
             pronunciation.stop()
             speakingWordID = nil
-            selectedWordID = word.id
+            activeDestination = .wordDetail(word.id)
         } label: {
             DictionaryResultRow(word: word)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -250,6 +305,49 @@ struct DictionaryLookupView: View {
         .buttonStyle(.borderless)
         .accessibilityHint("查看单词详情")
         .accessibilityIdentifier("dictionary.result.\(word.id)")
+    }
+
+    /// 快捷词库标签胶囊网格（常规 2 列，辅助大字号自动折成单列防截断）：
+    /// 列表行内使用 `.buttonStyle(.borderless)` 保证每个胶囊按钮独立响应点击并直达对应标签词库。
+    private func quickTagsGrid(_ tags: [DictionaryTag]) -> some View {
+        let columns = Array(
+            repeating: GridItem(.flexible(minimum: 0), spacing: Tokens.Spacing.xs),
+            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
+        )
+        return LazyVGrid(columns: columns, spacing: Tokens.Spacing.xs) {
+            ForEach(tags) { item in
+                Button {
+                    pronunciation.stop()
+                    speakingWordID = nil
+                    activeDestination = .browseTag(item.tag)
+                } label: {
+                    HStack(spacing: Tokens.Spacing.xs) {
+                        Text(item.tag)
+                            .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .semibold)
+                            .foregroundStyle(Tokens.Colors.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: Tokens.Spacing.xxs)
+                        Text("\(item.wordCount) 词")
+                            .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                            .monospacedDigit()
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, Tokens.Spacing.sm)
+                    .padding(.vertical, Tokens.Spacing.xs)
+                    .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize, alignment: .leading)
+                    .background(
+                        Tokens.Colors.surfaceBlue,
+                        in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("浏览 \(item.tag) 标签，共 \(item.wordCount) 词")
+                .accessibilityIdentifier("dictionary.quickTag.\(item.tag)")
+            }
+        }
     }
 
     private func resultPronunciationButton(_ word: DictionaryWord, isSpeaking: Bool) -> some View {

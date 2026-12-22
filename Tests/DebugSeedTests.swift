@@ -127,6 +127,11 @@ final class DebugSeedTests: XCTestCase {
         let dictionaryService = DictionaryService(client: client)
         let searchResults = try await dictionaryService.search(query: "resilient")
         XCTAssertFalse(searchResults.isEmpty)
+        // 验证查词路由默认前缀 "res" 可稳定命中至少 5 条高频词条，使结果区密度充实。
+        let prefixSearchResults = try await dictionaryService.search(query: "res")
+        XCTAssertGreaterThanOrEqual(prefixSearchResults.count, 5)
+        XCTAssertTrue(prefixSearchResults.map(\.word).contains("resilient"))
+        XCTAssertTrue(prefixSearchResults.map(\.word).contains("resolve"))
         let tags = try await dictionaryService.tags()
         XCTAssertFalse(tags.items.isEmpty)
         let browsePage = try await dictionaryService.browse(tag: nil, afterId: "0")
@@ -142,13 +147,13 @@ final class DebugSeedTests: XCTestCase {
 
         let notebookService = NotebookService(client: client)
         let favoritePage = try await notebookService.words(filter: .favorite)
-        XCTAssertFalse(favoritePage.items.isEmpty)
+        XCTAssertEqual(favoritePage.items.count, 8)
         let mistakenPage = try await notebookService.words(filter: .mistaken)
         XCTAssertFalse(mistakenPage.items.isEmpty)
         let masteredPage = try await notebookService.words(filter: .mastered)
         XCTAssertFalse(masteredPage.items.isEmpty)
         let notebookCounts = try await notebookService.counts()
-        XCTAssertEqual(notebookCounts.favorite, 3)
+        XCTAssertEqual(notebookCounts.favorite, 8)
 
         let wordbookService = WordbookService(client: client)
         let books = try await wordbookService.books()
