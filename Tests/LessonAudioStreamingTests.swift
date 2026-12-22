@@ -403,6 +403,55 @@ final class LessonAudioStreamingTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path), "temporaryFile 仍应由播放器清理，保持向后兼容")
     }
 
+    /// 回归测试：当服务端既未提供 `sizeBytes` 也未返回 `Content-Length` 响应头，且响应分块传输时，
+    /// 加载器必须等待 EOF 明确总长度并填完 `contentInformationRequest` 后再完成加载请求，
+    /// 避免在 `knownContentLength == nil` 窗口提前结束 2 字节探测请求导致 CoreMedia 判解码失败。
+    func testStreamingWithoutSizeBytesOrContentLengthWaitsForTotalLengthBeforeFinishingProbe() async throws {
+        let wavData = try makeSilentWAVData(seconds: 2)
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
+        let harness = try NetworkTestHarness { _ in
+            // 故意拆成 8 块且不附带 Content-Length，放大 chunk 到达与 EOF 之间的窗口。
+            let step = max(1, wavData.count / 8)
+            var chunks: [Data] = []
+            var offset = 0
+            while offset < wavData.count {
+                let end = min(wavData.count, offset + step)
+                chunks.append(wavData.subdata(in: offset..<end))
+                offset = end
+            }
+            return MockHTTPResponse(
+                statusCode: 200,
+                headers: ["Content-Type": mimeType],
+                chunks: chunks
+            )
+        }
+        defer { withExtendedLifetime(harness) {} }
+
+        let client = makeClient(harness: harness, token: "unknown-length-token")
+        let media = LessonMedia(
+            id: "99", lessonId: "10", originalName: "lesson.wav",
+            contentType: mimeType, sizeBytes: nil
+        )
+        // 连续重复 5 轮，确保在无 Content-Length 场景下 100% 稳定就绪，不触发偶发解码失败。
+        for round in 0..<5 {
+            let handle = LessonStreamingAudioHandle(
+                media: media,
+                client: client,
+                cacheStore: NoOpLessonAudioCacheStore(),
+                stagingDirectory: tempRoot.appendingPathComponent("staging-unknown-\(round)", isDirectory: true)
+            )
+            let player = LessonAudioPlayer()
+            defer { player.reset() }
+            let ready = expectation(description: "第 \(round) 轮无 Content-Length 流式音频就绪")
+            let obs = player.$isReady.filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
+            defer { obs.cancel() }
+            try await player.prepare(source: .streaming(handle), positionMs: 0)
+            await fulfillment(of: [ready], timeout: 5)
+            XCTAssertTrue(player.isReady)
+            XCTAssertEqual(Double(player.durationMs), 2_000, accuracy: 50)
+        }
+    }
+
     // MARK: - 测试辅助方法
 
     private func makeClient(

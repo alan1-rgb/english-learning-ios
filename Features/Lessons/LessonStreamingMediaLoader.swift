@@ -386,21 +386,22 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
             }
 
             // 1. 优先填充内容信息（UTI + 总长度 + 支持 Range）。
+            // Apple AVAssetResourceLoader 要求：包含 contentInformationRequest 的请求必须在填完
+            // contentType / contentLength 之后才能喂数据并 finishLoading()；
+            // 若服务端既未提供 sizeBytes 也未提供 Content-Length，需暂存等待 EOF 明确总长，绝不能提前结束请求。
             if let info = request.contentInformationRequest {
-                if let totalLength = knownContentLength {
-                    info.contentType = Self.utiIdentifier(for: knownContentType)
-                    info.contentLength = totalLength
-                    info.isByteRangeAccessSupported = true
+                guard let totalLength = knownContentLength else {
+                    remaining.append(request)
+                    continue
                 }
+                info.contentType = Self.utiIdentifier(for: knownContentType)
+                info.contentLength = totalLength
+                info.isByteRangeAccessSupported = true
             }
 
-            // 2. 仅请求元信息、无数据区间的请求：一旦已知总长立刻完成。
+            // 2. 仅请求元信息、无数据区间的请求：填完内容信息后立刻完成。
             guard let dataRequest = request.dataRequest else {
-                if request.contentInformationRequest == nil || knownContentLength != nil {
-                    request.finishLoading()
-                } else {
-                    remaining.append(request)
-                }
+                request.finishLoading()
                 continue
             }
 
