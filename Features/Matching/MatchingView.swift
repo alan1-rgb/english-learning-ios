@@ -24,19 +24,22 @@ struct MatchingView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            VStack(alignment: .leading, spacing: model.game == nil ? Tokens.Spacing.md : Tokens.Spacing.xxs) {
                 if let game = model.game {
                     roundContent(game)
                 } else {
                     setupContent
                 }
             }
-            // 对齐原型：左右 16pt、顶部 8pt、底部 16pt。
+            // 开局态收紧顶部内边距为 2pt（顶栏 44pt 按钮上方自有视觉留白），
+            // 底部呼吸边距由 16pt 提升至 24pt（Tokens.Spacing.xl），确保滚到底部不紧贴 Tab 栏。
             .padding(.horizontal, Tokens.Spacing.md)
-            .padding(.top, Tokens.Spacing.xs)
-            .padding(.bottom, Tokens.Spacing.md)
+            .padding(.top, model.game == nil ? Tokens.Spacing.xs : 2)
+            .padding(.bottom, Tokens.Spacing.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // 显式展示滚动指示条，提示 10 词以上对局下方还有待滚动配对行。
+        .scrollIndicators(.visible)
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
@@ -196,58 +199,61 @@ struct MatchingView: View {
     /// 开局后的核心内容：顶栏进度与重开、紧凑用时/换源条、等高 2 列配对网格与底部状态区。
     @ViewBuilder
     private func roundContent(_ game: MatchingGame) -> some View {
-        // 对齐原型 .section 顶部进度行：左“配对进度  X / Y”粗体大字，右“重新开始 >”链接按钮。
-        HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
-            Text("配对进度  \(game.matchedIDs.count) / \(game.words.count)")
-                .designFont(Tokens.Typography.titleSmall.size, relativeTo: .title3, weight: .bold)
-                .monospacedDigit()
-                .accessibilityIdentifier("matching.progress")
-
-            Spacer(minLength: Tokens.Spacing.xs)
-
-            Button(action: startRound) {
-                HStack(spacing: Tokens.Spacing.xxs) {
-                    Text("重新开始")
-                    Image(systemName: "chevron.right")
-                        .designFont(Tokens.Typography.captionSize, relativeTo: .caption2, weight: .semibold)
-                }
-                .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
-                .foregroundStyle(model.canStart ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
-                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-            }
-            .buttonStyle(.plain)
-            .disabled(!model.canStart)
-            .accessibilityIdentifier("matching.restart")
-        }
-        .frame(minHeight: 45)
-
-        // 紧凑元信息行：左侧实时显示用时与错配次数，右侧提供随时返回配置卡的“更换来源”入口。
-        HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
-            if game.isComplete {
-                Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
-                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+        // 合并顶头两行到独立紧凑块：两个右侧按钮都保留完整的 44pt 无障碍触控高度，
+        // 同时消除旧版两行之间叠加的 16pt 外层间距，为下方配对网格释放约 45pt 宝贵首屏高度。
+        VStack(alignment: .leading, spacing: 0) {
+            // 对齐原型 .section 顶部进度行：左“配对进度  X / Y”粗体大字，右“重新开始 >”链接按钮。
+            HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+                Text("配对进度  \(game.matchedIDs.count) / \(game.words.count)")
+                    .designFont(Tokens.Typography.titleSmall.size, relativeTo: .title3, weight: .bold)
                     .monospacedDigit()
-                    .accessibilityIdentifier("matching.result")
-            } else {
-                // TimelineView 只负责刷新显示文本，不靠累计 tick 计时，后台切回仍按真实流逝时间计算。
-                TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                    .accessibilityIdentifier("matching.progress")
+
+                Spacer(minLength: Tokens.Spacing.xs)
+
+                Button(action: startRound) {
+                    HStack(spacing: Tokens.Spacing.xxs) {
+                        Text("重新开始")
+                        Image(systemName: "chevron.right")
+                            .designFont(Tokens.Typography.captionSize, relativeTo: .caption2, weight: .semibold)
+                    }
+                    .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
+                    .foregroundStyle(model.canStart ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.canStart)
+                .accessibilityIdentifier("matching.restart")
+            }
+
+            // 紧凑元信息行：左侧实时显示用时与错配次数，右侧提供随时返回配置卡的“更换来源”入口。
+            HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+                if game.isComplete {
                     Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
                         .foregroundStyle(Tokens.Colors.textTertiary)
                         .monospacedDigit()
+                        .accessibilityIdentifier("matching.result")
+                } else {
+                    // TimelineView 只负责刷新显示文本，不靠累计 tick 计时，后台切回仍按真实流逝时间计算。
+                    TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                        Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
+                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .monospacedDigit()
+                    }
+                    .accessibilityIdentifier("matching.time")
                 }
-                .accessibilityIdentifier("matching.time")
+
+                Spacer(minLength: Tokens.Spacing.xs)
+
+                Button("更换来源") { model.endRound() }
+                    .designFont(Tokens.Typography.labelSmall.size, relativeTo: .footnote, weight: .medium)
+                    .foregroundStyle(model.isLoading ? Tokens.Colors.textSecondary : Tokens.Colors.primary)
+                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                    .disabled(model.isLoading)
+                    .accessibilityIdentifier("matching.changeSource")
             }
-
-            Spacer(minLength: Tokens.Spacing.xs)
-
-            Button("更换来源") { model.endRound() }
-                .designFont(Tokens.Typography.labelSmall.size, relativeTo: .footnote, weight: .medium)
-                .foregroundStyle(model.isLoading ? Tokens.Colors.textSecondary : Tokens.Colors.primary)
-                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                .disabled(model.isLoading)
-                .accessibilityIdentifier("matching.changeSource")
         }
 
         statusNotices
@@ -259,7 +265,8 @@ struct MatchingView: View {
 
         // 等高 2 列配对网格：使用 iOS 16 原生 Grid + GridRow，保证同行左右两卡严格等高、
         // 并且在 Dynamic Type 大字号下依然保持 2 列不退化为单列，同时完整保留原有洗牌顺序。
-        Grid(horizontalSpacing: Tokens.Spacing.sm, verticalSpacing: Tokens.Spacing.sm) {
+        // 行距收敛至 8pt（Tokens.Spacing.xs），配合 62pt 最小卡高，iPhone 16 首屏恰好完整展示 8 整行不半切。
+        Grid(horizontalSpacing: Tokens.Spacing.sm, verticalSpacing: Tokens.Spacing.xs) {
             ForEach(MatchingCardPresentation.rows(for: game)) { row in
                 GridRow {
                     card(row.word, isWord: true, game: game)
@@ -270,6 +277,7 @@ struct MatchingView: View {
         .frame(maxWidth: .infinity)
 
         bottomFeedback(game)
+            .padding(.top, Tokens.Spacing.xs)
     }
 
     /// 网格下方的居中提示或完成摘要卡。
@@ -361,9 +369,12 @@ struct MatchingView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(Tokens.Spacing.sm)
+            // 卡片内边距收紧为水平 10pt、垂直 8pt，最小高度 62pt（仍远超 44pt 触控红线），
+            // 可完整容纳 2 行中文释义，遇到更长文案或辅助大字号时仍由 fixedSize(vertical: true) 自动撑高整行。
+            .padding(.horizontal, 10)
+            .padding(.vertical, Tokens.Spacing.xs)
             // maxHeight: .infinity 配合 GridRow 让同行较矮的卡片自动拉伸到与较高卡片完全等高。
-            .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 62, maxHeight: .infinity)
             .background(cardBackground(for: state), in: shape)
             .overlay {
                 if let strokeColor = cardBorderColor(for: state) {
@@ -377,7 +388,7 @@ struct MatchingView: View {
         .disabled(state == .matched || game.isComplete)
         .accessibilityAddTraits(state == .selected ? .isSelected : [])
         .accessibilityValue(cardAccessibilityValue(for: state))
-        .accessibilityIdentifier("matching.\(isWord ? "word" : "meaning").\(item.id)")
+        .uiLayoutMeasured("matching.\(isWord ? "word" : "meaning").\(item.id)")
     }
 
     private func cardBackground(for state: MatchingCardVisualState) -> Color {

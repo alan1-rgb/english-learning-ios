@@ -318,7 +318,8 @@ enum DebugSeedFixtures {
             return .json(notebookPageJSON(filter: query["filter"] ?? "favorite"))
         }
         if method == "GET" && path == "/api/v1/me/words/counts" {
-            return .json(#"{"favorite":3,"mistaken":2,"paused":0,"mastered":2}"#)
+            // 与下方 notebookPageJSON(filter: "favorite") 扩充后的 8 条高频生词保持严格一致。
+            return .json(#"{"favorite":8,"mistaken":2,"paused":0,"mastered":2}"#)
         }
         if method == "GET" && path == "/api/v1/books" {
             return .json(wordbooksJSON)
@@ -881,6 +882,111 @@ enum DebugSeedFixtures {
               "source": "ecdict"
             }
             """
+        ),
+        (
+            id: "5007",
+            word: "resolve",
+            json: """
+            {
+              "id": "5007",
+              "word": "resolve",
+              "phonetic": "rɪˈzɒlv",
+              "definition": "settle or find a solution to a problem or contentious matter; decide firmly on a course of action",
+              "translation": "v. 解决；决定；消除\\nn. 决心；坚定的信念",
+              "pos": "v.",
+              "collins": 4,
+              "oxford": 1,
+              "bnc": 2180,
+              "frq": 2340,
+              "exchange": "p:resolved/d:resolved/i:resolving/3:resolves",
+              "tags": "cet4 cet6 ielts toefl",
+              "source": "ecdict"
+            }
+            """
+        ),
+        (
+            id: "5008",
+            word: "resource",
+            json: """
+            {
+              "id": "5008",
+              "word": "resource",
+              "phonetic": "rɪˈsɔːs",
+              "definition": "a stock or supply of money, materials, staff, and other assets that can be drawn on to function effectively",
+              "translation": "n. 资源；财力；应对办法",
+              "pos": "n.",
+              "collins": 4,
+              "oxford": 1,
+              "bnc": 1050,
+              "frq": 1120,
+              "exchange": "s:resources",
+              "tags": "cet4 cet6 ky ielts",
+              "source": "ecdict"
+            }
+            """
+        ),
+        (
+            id: "5009",
+            word: "respond",
+            json: """
+            {
+              "id": "5009",
+              "word": "respond",
+              "phonetic": "rɪˈspɒnd",
+              "definition": "say something in reply; do something as a reaction to someone or something",
+              "translation": "v. 回应；响应；作出反应",
+              "pos": "v.",
+              "collins": 4,
+              "oxford": 1,
+              "bnc": 1340,
+              "frq": 1490,
+              "exchange": "p:responded/d:responded/i:responding/3:responds",
+              "tags": "cet4 cet6 toefl",
+              "source": "ecdict"
+            }
+            """
+        ),
+        (
+            id: "5010",
+            word: "clarity",
+            json: """
+            {
+              "id": "5010",
+              "word": "clarity",
+              "phonetic": "ˈklærəti",
+              "definition": "the quality of being coherent, intelligible, and easy to understand",
+              "translation": "n. 清晰；明晰；清澈",
+              "pos": "n.",
+              "collins": 3,
+              "oxford": 1,
+              "bnc": 4620,
+              "frq": 4210,
+              "exchange": null,
+              "tags": "cet6 ielts toefl",
+              "source": "ecdict"
+            }
+            """
+        ),
+        (
+            id: "5011",
+            word: "refine",
+            json: """
+            {
+              "id": "5011",
+              "word": "refine",
+              "phonetic": "rɪˈfaɪn",
+              "definition": "improve an idea, method, or system by making small changes",
+              "translation": "v. 完善；精炼；改进",
+              "pos": "v.",
+              "collins": 3,
+              "oxford": 1,
+              "bnc": 5190,
+              "frq": 4760,
+              "exchange": "p:refined/d:refined/i:refining/3:refines",
+              "tags": "cet6 ky ielts",
+              "source": "ecdict"
+            }
+            """
         )
     ]
 
@@ -1011,6 +1117,116 @@ enum DebugSeedFixtures {
                   "version": 3,
                   "dueAt": "2026-12-22T09:00:00Z",
                   "firstLearnedAt": "2026-12-14T11:20:00Z",
+                  "status": "active",
+                  "state": "Review"
+                },
+                {
+                  "id": "5007",
+                  "word": "resolve",
+                  "phonetic": "rɪˈzɒlv",
+                  "definition": "settle or find a solution to a problem; decide firmly on a course of action",
+                  "translation": "v. 解决；决定；消除",
+                  "pos": "v.",
+                  "collins": 4,
+                  "oxford": 1,
+                  "bnc": 2180,
+                  "frq": 2340,
+                  "exchange": "p:resolved/d:resolved/i:resolving/3:resolves",
+                  "tags": "cet4 cet6 ielts toefl",
+                  "source": "ecdict",
+                  "favorite": true,
+                  "mistaken": false,
+                  "version": 2,
+                  "dueAt": "2026-12-22T10:30:00Z",
+                  "firstLearnedAt": "2026-12-15T08:40:00Z",
+                  "status": "active",
+                  "state": "Review"
+                },
+                {
+                  "id": "5008",
+                  "word": "resource",
+                  "phonetic": "rɪˈsɔːs",
+                  "definition": "a stock or supply of assets that can be drawn on to function effectively",
+                  "translation": "n. 资源；财力；应对办法",
+                  "pos": "n.",
+                  "collins": 4,
+                  "oxford": 1,
+                  "bnc": 1050,
+                  "frq": 1120,
+                  "exchange": "s:resources",
+                  "tags": "cet4 cet6 ky ielts",
+                  "source": "ecdict",
+                  "favorite": true,
+                  "mistaken": false,
+                  "version": 2,
+                  "dueAt": "2026-12-23T09:00:00Z",
+                  "firstLearnedAt": "2026-12-16T09:15:00Z",
+                  "status": "active",
+                  "state": "Review"
+                },
+                {
+                  "id": "5009",
+                  "word": "respond",
+                  "phonetic": "rɪˈspɒnd",
+                  "definition": "say something in reply; do something as a reaction",
+                  "translation": "v. 回应；响应；作出反应",
+                  "pos": "v.",
+                  "collins": 4,
+                  "oxford": 1,
+                  "bnc": 1340,
+                  "frq": 1490,
+                  "exchange": "p:responded/d:responded/i:responding/3:responds",
+                  "tags": "cet4 cet6 toefl",
+                  "source": "ecdict",
+                  "favorite": true,
+                  "mistaken": false,
+                  "version": 1,
+                  "dueAt": "2026-12-23T14:00:00Z",
+                  "firstLearnedAt": "2026-12-17T10:05:00Z",
+                  "status": "active",
+                  "state": "Review"
+                },
+                {
+                  "id": "5010",
+                  "word": "clarity",
+                  "phonetic": "ˈklærəti",
+                  "definition": "the quality of being coherent, intelligible, and easy to understand",
+                  "translation": "n. 清晰；明晰；清澈",
+                  "pos": "n.",
+                  "collins": 3,
+                  "oxford": 1,
+                  "bnc": 4620,
+                  "frq": 4210,
+                  "exchange": null,
+                  "tags": "cet6 ielts toefl",
+                  "source": "ecdict",
+                  "favorite": true,
+                  "mistaken": false,
+                  "version": 1,
+                  "dueAt": "2026-12-24T09:00:00Z",
+                  "firstLearnedAt": "2026-12-18T11:30:00Z",
+                  "status": "active",
+                  "state": "Review"
+                },
+                {
+                  "id": "5011",
+                  "word": "refine",
+                  "phonetic": "rɪˈfaɪn",
+                  "definition": "improve an idea, method, or system by making small changes",
+                  "translation": "v. 完善；精炼；改进",
+                  "pos": "v.",
+                  "collins": 3,
+                  "oxford": 1,
+                  "bnc": 5190,
+                  "frq": 4760,
+                  "exchange": "p:refined/d:refined/i:refining/3:refines",
+                  "tags": "cet6 ky ielts",
+                  "source": "ecdict",
+                  "favorite": true,
+                  "mistaken": false,
+                  "version": 1,
+                  "dueAt": "2026-12-24T16:00:00Z",
+                  "firstLearnedAt": "2026-12-19T15:00:00Z",
                   "status": "active",
                   "state": "Review"
                 }

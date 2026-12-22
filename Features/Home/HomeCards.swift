@@ -43,14 +43,16 @@ struct TodayStudyCard: View {
                 metric("已学新词", value: String(queue.newWordsUsed), unit: " / \(queue.dailyNewLimit)")
                 metric("待复习", value: due, unit: " 词")
             }
-            .padding(.vertical, 13)
+            // 适度收紧指标区上下内边距（由 13pt 调为 8pt），保持视觉呼吸的同时为下方「我的课程」腾出首屏空间。
+            .padding(.vertical, 8)
             // 额度为零时没有可用的新词进度。不要把分母替换为一个虚构的显示额度。
             GeometryReader { bounds in
                 HomeTrack(fraction: queue.dailyNewLimit > 0 ? Double(queue.newWordsUsed) / Double(queue.dailyNewLimit) : 0,
                           title: "新词进度", trackColor: heroTrackColor)
                     .frame(width: bounds.size.width * 0.46)
             }
-            .frame(height: 6).padding(.bottom, 18)
+            // 进度条与主按钮之间收紧至 12pt，整体卡片更紧凑而不显得松散。
+            .frame(height: 6).padding(.bottom, 12)
             Button(action: start) {
                 HStack(spacing: 8) {
                     Text("开始今日学习").designFont(16, relativeTo: .body, weight: .semibold)
@@ -64,7 +66,8 @@ struct TodayStudyCard: View {
             }
             .accessibilityIdentifier("home.startStudy")
         }
-        .padding(.horizontal, 17).padding(.top, 17).padding(.bottom, 15)
+        // 上下内边距微调为 14pt / 13pt，累计节省 5pt 高度且保持卡片四周留白均衡。
+        .padding(.horizontal, 17).padding(.top, 14).padding(.bottom, 13)
         .background {
             // 插画只占右上方，左侧渐隐，并在整张背景上叠加底部向 surfaceBlue 过渡的遮罩（对应原型 .hero:after），
             // 避免插画底边直接贴到主按钮上方产生硬切，同时关闭点击响应防止抢走按钮触摸事件。
@@ -88,7 +91,8 @@ struct TodayStudyCard: View {
         }
         .background(Tokens.Colors.surfaceBlue)
         .clipShape(RoundedRectangle(cornerRadius: 23))
-        .padding(.top, 14)
+        // 搜索框到今日学习卡的间距由 14pt 收紧至 8pt，避免首屏上半部留白过松。
+        .padding(.top, 8)
     }
 
     private func metric(_ label: String, value: String, unit: String) -> some View {
@@ -121,7 +125,9 @@ struct ResumeLessonCard: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 13) {
-                HomeScene(type: scene).frame(width: typeSize >= .xxLarge ? 58 : 77, height: 75)
+                // 封面高度由 75pt 调整为 64pt、外层内边距由 12pt 调整为 10pt，
+                // 保持整张继续学习卡高度精简（共省 15pt），让下方「我的课程」首条在首屏完整露出。
+                HomeScene(type: scene).frame(width: typeSize >= .xxLarge ? 58 : 77, height: 64)
                     .background(Tokens.Colors.surfaceBlue)
                     .clipShape(RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 2) {
@@ -146,7 +152,7 @@ struct ResumeLessonCard: View {
                     .foregroundStyle(Tokens.Colors.primary).frame(width: 40, height: 40)
                     .background(Tokens.Colors.surfaceBlue, in: Circle()).accessibilityHidden(true)
             }
-            .padding(12).background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: 19))
+            .padding(10).background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: 19))
             .contentShape(Rectangle())
         }
         .accessibilityIdentifier("home.continueLesson")

@@ -72,18 +72,20 @@ struct HomeView: View {
                         summary
                         // 按既定空态取舍：没有阅读历史时整块不渲染，避免留下孤立的“继续学习”标题。
                         // 用户仍可通过“快捷练习 -> 全部 -> 学习历史”或“我的”Tab 查看历史记录。
+                        // 首页包含多个固定模块，将分节标题顶距收紧为 3pt（默认 9pt 仍保留给练习中心等页面），
+                        // 配合上方卡片紧缩共释放约 68pt，使「我的课程」首条课程完整呈现在首屏内。
                         if let recent = history.entries.first {
-                            LearningSectionTitle(title: "继续学习", link: "学习历史", identifier: "home.history") {
+                            LearningSectionTitle(title: "继续学习", link: "学习历史", identifier: "home.history", topPadding: 3) {
                                 open(.history)
                             }
                             resume(recent)
                         }
-                        LearningSectionTitle(title: "快捷练习", link: "全部", identifier: "home.hub.practice") {
+                        LearningSectionTitle(title: "快捷练习", link: "全部", identifier: "home.hub.practice", topPadding: 3) {
                             navigation.push(.practice)
                         }
                         PracticeEntryGrid(expanded: false, open: open)
                         LearningSectionTitle(title: "我的课程", link: "查看全部", identifier: "home.allCourses",
-                                             action: showAllCourses)
+                                             topPadding: 3, action: showAllCourses)
                         courseList
                     }
                     .refreshable {
@@ -159,7 +161,8 @@ struct HomeView: View {
             }
             .accessibilityLabel("偏好设置").accessibilityIdentifier("home.settings")
         }
-        .padding(.leading, 18).padding(.trailing, 10).padding(.top, 5).padding(.bottom, 10)
+        // 下方 LearningScroll 顶部已自带 8pt 占位留白，页头底部收紧到 2pt 避免双重留白，释放 8pt 首屏高度。
+        .padding(.leading, 18).padding(.trailing, 10).padding(.top, 5).padding(.bottom, 2)
     }
 
     private var search: some View {
@@ -229,7 +232,9 @@ struct HomeView: View {
                 Button { navigation.push(.catalog(course.id)) } label: {
                     LearningRow(symbol: "book", title: course.title,
                                 subtitle: "共 \(course.lessonCount) 课 · 已完成 \(course.completedCount) 课")
-                }.accessibilityIdentifier("home.course.\(course.id)")
+                }
+                // 使用 uiLayoutMeasured 同时保留原无障碍 ID 并在 Debug 测试中提供真实布局坐标锚点。
+                .uiLayoutMeasured("home.course.\(course.id)")
             }
         }
         if let message = courses.errorMessage {

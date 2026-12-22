@@ -89,6 +89,8 @@ struct LearningSectionTitle: View {
     let title: String
     var link: String? = nil
     var identifier: String = ""
+    /// 允许调用方按页面密度微调分节标题上方留白；默认保持 9pt，不影响练习中心等其他复用页。
+    var topPadding: CGFloat = 9
     var action: (() -> Void)? = nil
 
     var body: some View {
@@ -112,7 +114,7 @@ struct LearningSectionTitle: View {
         }
         .frame(minHeight: 45)
         .padding(.horizontal, 2)
-        .padding(.top, 9)
+        .padding(.top, topPadding)
     }
 }
 
@@ -176,7 +178,8 @@ struct LearningScroll<Content: View>: View {
                     content()
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 14)
+                // 底部留白由 14pt 微增至 20pt，确保滑到底部时最后一张卡片与底部 Tab 栏留出清晰呼吸间距。
+                .padding(.bottom, 20)
             }
             .onAppear {
                 // 延后到下一个主线程 RunLoop tick 再滚动回顶部，避免在 UINavigationController

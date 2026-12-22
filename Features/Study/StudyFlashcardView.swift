@@ -75,9 +75,20 @@ struct StudyFlashcardView: View {
     /// 卡片主体内容：无论正面、背面还是沉浸态，顶部都保留单词与音标发音按钮；
     /// 点击主体空白区在非沉浸态触发翻面，在沉浸态播放发音，内部独立按钮优先响应且不冒泡。
     private var cardBody: some View {
-        // 正面只有单词和音标，用 10pt 保持居中舒展；
+        // 正面只有单词、非泄题学习状态胶囊、音标与轻量引导语，用 10pt 保持居中舒展；
         // 揭晓释义后音标按钮（44pt 触控热区）上下本身已有透明留白，改为 4pt 间距可让小屏短释义免滚动一屏完整可见。
         VStack(spacing: model.showsAnswer ? 4 : 10) {
+            // 仅在闪卡正面展示学习状态与词性胶囊（如「待复习 · adj.」），绝不包含任何中英文释义，
+            // 既提升正面视觉层次感，又严格防止向界面或 VoiceOver 泄露答案。
+            if !model.showsAnswer, let metaText = frontMetaText {
+                Text(metaText)
+                    .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .padding(.horizontal, Tokens.Spacing.sm)
+                    .padding(.vertical, 5)
+                    .background(Tokens.Colors.surfaceBlue, in: Capsule())
+                    .accessibilityIdentifier("study.front.meta")
+            }
             wordTitle
             pronunciationButton
             if model.showsAnswer {
@@ -86,6 +97,15 @@ struct StudyFlashcardView: View {
                     // .move(edge: .bottom) 在翻面起始帧会把释义块向下偏移整个区块高度，
                     // 既容易在小屏上短暂滑出卡片底栏与安全区，又会让布局测量读到未落位的过渡坐标。
                     .transition(reduceMotion ? .identity : .opacity)
+            } else {
+                // 正面底部轻量回忆引导语：使用可读辅助色 textTertiary，帮助用户形成「先回忆再点翻面」的节奏。
+                Text("先在心里回忆释义，轻点卡片查看答案")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Tokens.Spacing.xs)
+                    .accessibilityIdentifier("study.front.hint")
             }
         }
         .frame(maxWidth: .infinity)
@@ -98,6 +118,24 @@ struct StudyFlashcardView: View {
             }
         }
         .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.showsAnswer)
+    }
+
+    /// 组装正面非泄题元信息（学习阶段 + 可选词性）：
+    /// 只读取 `card.state` 与 `word?.pos`，绝不读取任何翻译或释义字段，从数据源头保证不泄题。
+    private var frontMetaText: String? {
+        let stateLabel: String?
+        switch card.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "new":
+            stateLabel = "新词"
+        case "review":
+            stateLabel = "待复习"
+        case "relearning", "learning":
+            stateLabel = "重学中"
+        default:
+            stateLabel = nil
+        }
+        let parts = [stateLabel, StudyText.readable(word?.pos)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// 单词主标题：正面保持原型 `2.3em`（约 36pt，超过 14 字符降到 25pt）；
@@ -132,8 +170,15 @@ struct StudyFlashcardView: View {
                     Image(systemName: "speaker.wave.2.fill")
                         .font(.subheadline.weight(.semibold))
                 }
-                .padding(.horizontal, Tokens.Spacing.sm)
+                // 正面为音标发音按钮叠加轻盈的 Speaker 浅蓝胶囊底衬，强化正面视觉重心与可点击提示；
+                // 背面释义展开后撤去胶囊底衬，避免与下方释义块争抢注意力，同时保持最小 44pt 触控区不变。
+                .padding(.horizontal, model.showsAnswer ? Tokens.Spacing.sm : Tokens.Spacing.md)
                 .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
+                .background {
+                    if !model.showsAnswer {
+                        Capsule().fill(Tokens.Colors.surfaceBlue)
+                    }
+                }
                 if let notice = pronunciation.notice {
                     Text(notice)
                         .designFont(Tokens.Typography.captionSize, relativeTo: .caption)

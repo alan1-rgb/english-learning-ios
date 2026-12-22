@@ -281,8 +281,11 @@ private struct LessonReaderContent: View {
                                         .disabled(model.isLoading || model.isSavingCompletion)
                                 }
                             }
-                            if blindMode { blindNotice }
-                            else { visibleLesson(lesson) }
+                            if blindMode {
+                                blindNotice(lesson: lesson, viewportHeight: viewport.size.height)
+                            } else {
+                                visibleLesson(lesson)
+                            }
                         }
                         if model.lesson == nil {
                             if model.isLoading {
@@ -337,18 +340,92 @@ private struct LessonReaderContent: View {
         proxy.scrollTo(model.currentSentenceIndex, anchor: (height ?? currentHeight) > available ? .top : .center)
     }
 
-    private var blindNotice: some View {
-        // 盲听提示复用全站统一空状态卡片，补齐原型要求的 60×60 浅蓝圆角图标块与 230pt 居中高度。
-        AppStateView.empty(
-            symbol: "headphones",
-            title: "盲听中",
-            message: "暂停后可以重复播放当前句，或退出盲听查看原文。",
-            actionTitle: "显示原文",
-            actionIdentifier: "lesson.blindNotice.showText"
-        ) {
-            blindBinding.wrappedValue = false
+    /// 盲听主卡片：在顶栏与底部播放器之间的可视区垂直居中，消除下半屏死白；
+    /// 同时展示当前课文标题、课程名与当前句进度，让盲听态既不剧透正文又能感知听读位置。
+    private func blindNotice(lesson: LessonDetail, viewportHeight: CGFloat) -> some View {
+        let totalSentences = max(1, lesson.sentences.count)
+        let currentSentence = min(totalSentences, max(1, model.currentSentenceIndex + 1))
+        let progressFraction = Double(currentSentence) / Double(totalSentences)
+
+        return VStack(spacing: 0) {
+            VStack(spacing: Tokens.Spacing.sm) {
+                // 沿用原型 60×60 浅蓝圆角耳机图标块，与 AppStateView.empty 视觉语言保持统一。
+                Image(systemName: "headphones")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .frame(width: 60, height: 60)
+                    .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .accessibilityHidden(true)
+
+                VStack(spacing: Tokens.Spacing.xxs) {
+                    Text("盲听中")
+                        .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .bold)
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .multilineTextAlignment(.center)
+
+                    Text(lesson.title)
+                        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
+                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("lesson.blindNotice.title")
+
+                    if !courseTitle.isEmpty {
+                        Text(courseTitle)
+                            .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                // 盲听句序进度胶囊 + 细进度条：数据源均来自 LessonModel，随播放切句实时更新。
+                VStack(spacing: Tokens.Spacing.xs) {
+                    Text("第 \(currentSentence) / \(totalSentences) 句")
+                        .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(Tokens.Colors.primary)
+                        .padding(.horizontal, Tokens.Spacing.sm)
+                        .padding(.vertical, 5)
+                        .background(Tokens.Colors.surfaceBlue, in: Capsule())
+                        .accessibilityIdentifier("lesson.blindNotice.progress")
+
+                    GeometryReader { bounds in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Tokens.Colors.surfaceBlue)
+                            Capsule()
+                                .fill(Tokens.Colors.primary)
+                                .frame(width: max(0, bounds.size.width * progressFraction))
+                        }
+                    }
+                    .frame(maxWidth: 200, minHeight: 6, maxHeight: 6)
+                    .accessibilityHidden(true)
+                }
+                .padding(.vertical, Tokens.Spacing.xxs)
+
+                Text("暂停后可以重复播放当前句，或退出盲听查看原文。")
+                    .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("显示原文") {
+                    blindBinding.wrappedValue = false
+                }
+                .buttonStyle(.appSecondary)
+                .padding(.top, Tokens.Spacing.xxs)
+                .accessibilityIdentifier("lesson.blindNotice.showText")
+            }
+            .frame(maxWidth: .infinity, minHeight: 230)
+            .padding(Tokens.Spacing.lg)
+            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
+            // 挂在卡片本身，方便布局回归测试直接校验盲听主卡在可视区内的垂直居中位置。
+            .uiLayoutMeasured("lesson.blindNotice")
         }
-        .accessibilityIdentifier("lesson.blindNotice")
+        // 外层 VStack 顶部 8pt + 底部 14pt = 22pt，此处用 viewportHeight - 22 撑满可视视口并将卡片垂直居中；
+        // 辅助大字号下内容若超出视口高度，ScrollView 仍可自然纵向滚动，不会裁切文案或按钮。
+        .frame(maxWidth: .infinity, minHeight: max(230, viewportHeight - 22), alignment: .center)
     }
 
     @ViewBuilder

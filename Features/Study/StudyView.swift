@@ -227,15 +227,19 @@ struct StudyView: View {
                     .foregroundStyle(Tokens.Colors.textPrimary)
                     .lineLimit(1)
                 Capsule()
-                    .fill(isOn ? Tokens.Colors.primary : Tokens.Colors.border)
+                    // 同步复用 AppToggleStyle 的高辨识度开关配色公式：
+                    // 关闭态轨道改用 textPrimary@22% 并叠加轻描边，避免在浅色背景上几乎看不见；
+                    // 圆形滑块叠加轻投影，确保白球边界锐利清晰。
+                    .fill(AppToggleStyle.trackFill(isOn: isOn, isEnabled: true))
                     .overlay(alignment: isOn ? .trailing : .leading) {
                         Circle()
                             .fill(Tokens.Colors.onPrimary)
+                            .shadow(color: AppToggleStyle.thumbShadowColor, radius: 1.5, y: 1)
                             .frame(width: 23, height: 23)
                             .padding(3)
                     }
                     .overlay {
-                        Capsule().strokeBorder(Tokens.Colors.border, lineWidth: isOn ? 0 : 1)
+                        Capsule().strokeBorder(isOn ? Color.clear : AppToggleStyle.offTrackStroke, lineWidth: 1)
                     }
                     .frame(width: 48, height: 29)
                     .animation(reduceMotion ? nil : Tokens.Motion.standard, value: isOn)
@@ -646,6 +650,12 @@ struct StudyView: View {
                         if model.currentCard?.id == card.id { isSpellingEditing = $0 }
                     }
                 } else {
+                    // 仅在闪卡正面且容器高度大于 440pt 的大屏（如 iPhone 16）下，为正面卡片设置 450pt 舒适最大高度，
+                    // 由外层 ZStack 默认居中对齐，避免卡片被高屏无节制拉伸成巨幅空白灰框；
+                    // 小屏（375×667，size.height ≤ 440）与翻面揭晓释义态保持完全铺满不变，且不引入外层滚动容器。
+                    let frontMaxHeight: CGFloat? = (!model.showsAnswer && size.height > 440)
+                        ? min(size.height, 450)
+                        : nil
                     StudyFlashcardView(
                         card: card, word: model.word, model: model, width: size.width,
                         isShowingPreviousCard: showingPreviousCard,
@@ -654,6 +664,7 @@ struct StudyView: View {
                         },
                         navigate: navigate
                     )
+                    .frame(maxHeight: frontMaxHeight)
                 }
             }
             .id(card.id)
