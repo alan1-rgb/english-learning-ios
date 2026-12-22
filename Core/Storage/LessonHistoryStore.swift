@@ -51,6 +51,15 @@ final class LessonHistoryStore: ObservableObject {
     private var prefix: String { "english-learning:lesson-history:\(namespace):" }
     private var identityKey: String { "english-learning:lesson-history-identity:\(namespace)" }
 
+    /// 透出当前账号的隔离命名空间（`<originDigest>` + `<accountDigest>`），供音频缓存与后续离线模块复用同源账号口径；
+    /// 退出登录或未建立映射的旧会话返回 `nil`。
+    var currentAccountNamespace: LessonAccountNamespace? {
+        guard let accountKey = accountKey, accountKey.hasPrefix(prefix) else { return nil }
+        let accountDigest = String(accountKey.dropFirst(prefix.count))
+        guard !accountDigest.isEmpty else { return nil }
+        return LessonAccountNamespace(originDigest: namespace, accountDigest: accountDigest)
+    }
+
     init(defaults: UserDefaults = .standard, origin: String = Config.apiBaseURL?.absoluteString ?? "",
          write: ((Data, String) throws -> Void)? = nil) {
         self.defaults = defaults

@@ -243,11 +243,23 @@ final class LessonContractTests: XCTestCase {
 
     func testMediaMetadataDecodesAndHTTPFailureIsNotTreatedAsNoMedia() async throws {
         let harness = try NetworkTestHarness { _ in
-            lessonJSONResponse(#"{"id":"99","lessonId":"10","originalName":"lesson.mp3","contentType":"audio/mpeg","sizeBytes":1234,"contentUrl":"https://ignored.invalid/file"}"#)
+            lessonJSONResponse(#"{"id":"99","lessonId":"10","originalName":"lesson.mp3","contentType":"audio/mpeg","sizeBytes":1234,"sha256":"deadbeef","contentUrl":"https://ignored.invalid/file"}"#)
         }
         let media = try await lessonsTestService(harness).media(lessonId: "10")
         XCTAssertEqual(media?.id, "99")
         XCTAssertEqual(media?.contentType, "audio/mpeg")
+        XCTAssertEqual(media?.sizeBytes, 1_234)
+        XCTAssertEqual(media?.sha256, "deadbeef")
+
+        // 兼容旧版响应未携带 sizeBytes / sha256 字段时正常解码为 nil。
+        let legacyHarness = try NetworkTestHarness { _ in
+            lessonJSONResponse(#"{"id":"99","lessonId":"10","originalName":"lesson.mp3","contentType":"audio/mpeg"}"#)
+        }
+        let legacyMedia = try await lessonsTestService(legacyHarness).media(lessonId: "10")
+        XCTAssertEqual(legacyMedia?.id, "99")
+        XCTAssertNil(legacyMedia?.sizeBytes)
+        XCTAssertNil(legacyMedia?.sha256)
+
         for status in [401, 404, 500] {
             let failed = try NetworkTestHarness { _ in MockHTTPResponse(statusCode: status) }
             do {
@@ -257,6 +269,44 @@ final class LessonContractTests: XCTestCase {
                 XCTAssertEqual(actual, status)
             }
         }
+    }
+
+    func testSessionCachesCompleteDirectoryAndCapabilitiesWithinSameLogin() async throws {
+        let harness = try NetworkTestHarness { request in
+            switch request.url?.path {
+            case "/api/v1/courses/7/lessons":
+                return lessonJSONResponse(#"{"items":[{"id":"10","courseId":"7","title":"课文一","currentVersion":1,"updatedAt":"2026-12-06T12:00:00Z"},{"id":"11","courseId":"7","title":"课文二","currentVersion":1,"updatedAt":"2026-12-06T12:00:00Z"}],"nextAfterId":null}"#)
+            case "/api/v1/speaking/capabilities":
+                return lessonJSONResponse(#"{"transcriptionAvailable":true,"maxRecordingBytes":1048576,"maxDurationMs":60000,"scoringMethod":"asr","scoreNotice":""}"#)
+            case "/api/v1/ai/capabilities":
+                return lessonJSONResponse(#"{"configured":true,"examplesAvailable":true,"message":""}"#)
+            default:
+                return MockHTTPResponse(statusCode: 404)
+            }
+        }
+        let service = lessonsTestService(harness)
+
+        // 1. 列表页完整加载一页目录后，同会话 LessonNavigationModel 直接命中缓存，不重复发目录请求。
+        _ = try await service.lessons(courseId: "7", afterId: nil)
+        let nav = LessonNavigationModel(lessonId: "10", courseId: "7", service: service)
+        await nav.load()
+        XCTAssertEqual(nav.lessons.map(\.id), ["10", "11"])
+        XCTAssertEqual(nav.next?.id, "11")
+        XCTAssertEqual(harness.requests.filter { $0.url?.path == "/api/v1/courses/7/lessons" }.count, 1)
+
+        // 2. 同登录会话内，已确认可用的跟读和 AI 例句能力结果应被复用；新建会话服务则重新查询。
+        _ = try await service.speakingService.capabilities()
+        _ = try await service.speakingService.capabilities()
+        _ = try await service.examplesService.capability()
+        _ = try await service.examplesService.capability()
+        XCTAssertEqual(harness.requests.filter { $0.url?.path == "/api/v1/speaking/capabilities" }.count, 1)
+        XCTAssertEqual(harness.requests.filter { $0.url?.path == "/api/v1/ai/capabilities" }.count, 1)
+
+        let nextSessionService = lessonsTestService(harness)
+        _ = try await nextSessionService.speakingService.capabilities()
+        _ = try await nextSessionService.examplesService.capability()
+        XCTAssertEqual(harness.requests.filter { $0.url?.path == "/api/v1/speaking/capabilities" }.count, 2)
+        XCTAssertEqual(harness.requests.filter { $0.url?.path == "/api/v1/ai/capabilities" }.count, 2)
     }
 
     func testMediaDownloadUsesMediaIDBearerAndTemporaryFile() async throws {

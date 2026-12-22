@@ -150,17 +150,18 @@ final class LessonSpeakingReferenceModel: ObservableObject {
                 }
             }
             guard case .available(let media) = mediaState else { return }
-            let file = try await service.downloadMedia(id: media.id)
-            // 下载完成到播放器接管之间，文件暂时由本方法负责；取消时也不能留下临时文件。
+            // 统一复用当前账号缓存与流式边下边播入口，从课文点开跟读听原句命中缓存零重复下载。
+            let source = try service.prepareAudioSource(media: media)
+            // 解析完成到播放器接管之间，若页面退出则立即取消未接管的流式句柄并清理临时文件。
             do {
                 try validateResources(resources)
             } catch {
-                try? FileManager.default.removeItem(at: file)
+                if case .streaming(let handle) = source { handle.cancel() }
                 throw error
             }
             // 关键约束：缓存准备永远不携带自动播放意图。stop 即使发生在 prepare 的 await
             // 期间，后续就绪回调也只能停在 0；真正的单句开播必须经过 play 的代次校验。
-            try await audio.prepare(fileURL: file, positionMs: 0, playWhenReady: false)
+            try await audio.prepare(source: source, positionMs: 0, playWhenReady: false)
             try validateResources(resources)
         } catch {
             if resourceGeneration == resources {

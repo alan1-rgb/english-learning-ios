@@ -45,13 +45,15 @@ final class DictationPlaybackModel: ObservableObject {
             self.media = media
             if let media = media {
                 guard media.lessonId == lesson.id else { throw APIError.invalidResponse }
-                let fileURL = try await service.downloadMedia(id: media.id)
-                // 下载结束时可能已经离页；未交给播放器管理的临时文件也需要清理。
+                // 复用课文音频解析入口：若课文页已缓存本首音频则直接命中本地只读文件，零网络下载秒开；
+                // 未命中时走流式边下边播，下载完成后原子提交当前账号缓存。
+                let source = try service.prepareAudioSource(media: media)
+                // 准备期间可能已经离页；未交给播放器管理的流式句柄需要立即取消并清理临时文件。
                 guard generation == request, !Task.isCancelled else {
-                    try? FileManager.default.removeItem(at: fileURL)
+                    if case .streaming(let handle) = source { handle.cancel() }
                     return
                 }
-                try await audio.prepare(fileURL: fileURL, positionMs: 0)
+                try await audio.prepare(source: source, positionMs: 0)
             } else {
                 await reading.refreshCapability()
             }

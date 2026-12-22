@@ -123,6 +123,26 @@ struct LessonMedia: Decodable {
     let lessonId: String
     let originalName: String
     let contentType: String
+    /// 服务端返回的媒体文件总字节数；旧版 mock 或未返回该字段时为 nil，保持向后兼容。
+    let sizeBytes: Int64?
+    /// 服务端返回的媒体文件 SHA-256 摘要（预留完整性校验）；未返回时为 nil。
+    let sha256: String?
+
+    init(
+        id: String,
+        lessonId: String,
+        originalName: String,
+        contentType: String,
+        sizeBytes: Int64? = nil,
+        sha256: String? = nil
+    ) {
+        self.id = id
+        self.lessonId = lessonId
+        self.originalName = originalName
+        self.contentType = contentType
+        self.sizeBytes = sizeBytes
+        self.sha256 = sha256
+    }
 }
 
 /// 使用半开区间 [startMs, endMs)：相邻句共享边界时，只高亮刚开始的下一句。

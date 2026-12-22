@@ -38,6 +38,18 @@ final class AuthSession: ObservableObject {
 
     var sessionIdentifier: UUID { sessionContext.identifier }
 
+    /// 当前登录账号的隔离命名空间（与 `readingPreferences`、`lessonHistory` 完全同源）。
+    /// 未登录或尚未建立账号映射的旧会话返回 `nil`，此时音频缓存自动退化为仅临时目录、不落永久缓存。
+    var accountNamespace: LessonAccountNamespace? {
+        phase == .signedIn ? lessonHistory.currentAccountNamespace : nil
+    }
+
+    /// 按当前登录账号构造对应的音频缓存存储：有账号命名空间时落磁盘隔离目录，否则自动退化为无持久化实现。
+    func makeLessonAudioCacheStore(baseDirectory: URL? = nil) -> any LessonAudioCacheStoring {
+        guard let namespace = accountNamespace else { return NoOpLessonAudioCacheStore() }
+        return DiskLessonAudioCacheStore(namespace: namespace, baseDirectory: baseDirectory)
+    }
+
     /// 启动只读取本地凭据，不额外请求用户资料；实际过期状态由后续请求的 401 告知。
     func restore() async {
         guard !hasRestored else { return }

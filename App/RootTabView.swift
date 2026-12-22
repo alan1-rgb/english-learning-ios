@@ -24,10 +24,11 @@ struct RootTabView: View {
     #endif
 
     /// 根 Tab 持有本次登录的业务模型；退出登录后整棵视图移除，下一次登录创建全新队列。
-    /// `homeNavigation` 与 `rootNavigation` 默认内部创建，允许单元测试传入外部观测实例进行导航状态断言。
+    /// `homeNavigation`、`rootNavigation` 与 `audioCache` 均提供默认值，允许单元测试与预览按需注入。
     init(
         service: StudyService,
         history: LessonHistoryStore? = nil,
+        audioCache: (any LessonAudioCacheStoring)? = nil,
         homeNavigation: HomeNavigationState? = nil,
         rootNavigation: RootTabNavigationState? = nil
     ) {
@@ -42,7 +43,11 @@ struct RootTabView: View {
         )
         _today = StateObject(wrappedValue: TodayModel(service: service))
         _study = StateObject(wrappedValue: StudyModel(service: service))
-        _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
+        _lessonsService = State(initialValue: LessonsService(
+            client: service.client,
+            history: history,
+            audioCache: audioCache
+        ))
         _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
         #if DEBUG

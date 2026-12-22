@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import UniformTypeIdentifiers
 import XCTest
 @testable import EnglishLearning
 
@@ -287,6 +288,205 @@ final class LessonAudioPlayerTests: XCTestCase {
 
         // 退出测试前排空进度保存队列，避免节流定时器在 harness 释放后访问已失效的 URLSession。
         await service.progressSaver(lessonId: "10").flush()
+    }
+
+    /// 回归测试：新开课文（positionMs == 0）就绪时跳过高开销的零容差初始 seek；
+    /// 恢复非零历史进度（如 positionMs == 200）仍走精确 seek，不丢精准定位。
+    func testZeroPositionSkipsRedundantInitialSeekWhileNonzeroPositionSeeksPrecisely() async throws {
+        let zeroAudio = LessonAudioPlayer()
+        defer { zeroAudio.reset() }
+        try await prepareSilentAudio(zeroAudio)
+        XCTAssertTrue(zeroAudio.isReady)
+        XCTAssertEqual(zeroAudio.positionMs, 0)
+        XCTAssertEqual(zeroAudio.initialZeroSeekSkippedCount, 1, "0ms 初始就绪应跳过无意义的零容差 seek")
+
+        let nonzeroAudio = LessonAudioPlayer()
+        defer { nonzeroAudio.reset() }
+        let url = try makeSilentCAFFile()
+        try await nonzeroAudio.prepare(fileURL: url, positionMs: 200)
+        let ready = expectation(description: "非零初始位置精确 seek 就绪")
+        let obs = nonzeroAudio.$isReady.filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
+        defer { obs.cancel() }
+        await fulfillment(of: [ready], timeout: 5)
+        XCTAssertTrue(nonzeroAudio.isReady)
+        XCTAssertEqual(nonzeroAudio.initialZeroSeekSkippedCount, 0, "非零恢复位置不能跳过精确 seek")
+        XCTAssertEqual(Double(nonzeroAudio.positionMs), 200, accuracy: 20)
+    }
+
+    /// 回归测试：验证 `LessonModel.activate()` 并行发出 `GET /lessons/{id}` 与 `GET /lessons/{id}/media`，
+    /// 即使正文请求被挂起，媒体请求也已并行发出；且正文返回非零历史进度（positionMs = 1500）后，
+    /// 播放器准确恢复到目标位置、单句循环范围与句末边界不丢。
+    func testActivateFetchesLessonAndMediaInParallelAndRestoresNonzeroProgress() async throws {
+        let wavData = try makeSilentWAVData(seconds: 2)
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
+        let lessonJSON = """
+        {"id":"10","courseId":"7","title":"Parallel Load","version":1,"sentences":[
+          {"text":"First sentence.","translation":"第一句。","startMs":0,"endMs":1000},
+          {"text":"Second sentence.","translation":"第二句。","startMs":1000,"endMs":1800}
+        ],"progress":{"contentVersion":1,"sentenceIndex":1,"positionMs":1500,"completed":false}}
+        """
+        let mediaJSON = """
+        {"id":"99","lessonId":"10","originalName":"lesson.wav","contentType":"\(mimeType)","sizeBytes":\(wavData.count)}
+        """
+
+        let lessonStarted = expectation(description: "正文 GET 请求已发出")
+        let mediaArrivedWhileLessonBlocked = expectation(description: "正文尚未返回前，媒体 GET 已并行到达")
+        let releaseLessonGate = DispatchSemaphore(value: 0)
+
+        let harness = try NetworkTestHarness { request in
+            switch request.url?.path {
+            case "/api/v1/lessons/10":
+                lessonStarted.fulfill()
+                // 挂起正文响应，只有媒体请求也已并发到达后才放行，用结构性同步证明两者并行。
+                XCTAssertEqual(releaseLessonGate.wait(timeout: .now() + 5), .success)
+                return MockHTTPResponse(chunks: [Data(lessonJSON.utf8)])
+            case "/api/v1/lessons/10/media":
+                mediaArrivedWhileLessonBlocked.fulfill()
+                return MockHTTPResponse(chunks: [Data(mediaJSON.utf8)])
+            case "/api/v1/media/99/content":
+                return MockHTTPResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": mimeType, "Content-Length": "\(wavData.count)", "Accept-Ranges": "bytes"],
+                    chunks: [wavData]
+                )
+            case "/api/v1/me/lessons/10/progress":
+                return MockHTTPResponse(statusCode: 204)
+            default:
+                return MockHTTPResponse(statusCode: 404)
+            }
+        }
+        defer {
+            releaseLessonGate.signal()
+            withExtendedLifetime(harness) {}
+        }
+
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service)
+        model.audio.setLoopMode(.sentence)
+        defer { model.deactivate() }
+
+        let activateTask = Task { await model.activate(autoNext: false) }
+        // 正文阻塞期间，媒体请求必须已经发出并触发 mediaArrivedWhileLessonBlocked。
+        await fulfillment(of: [lessonStarted, mediaArrivedWhileLessonBlocked], timeout: 3)
+        releaseLessonGate.signal()
+        await activateTask.value
+
+        let restored = expectation(description: "播放器就绪并恢复到 1500ms")
+        let obs = model.audio.$isReady.combineLatest(model.audio.$positionMs)
+            .filter { $0.0 && (1_470...1_530).contains($0.1) }
+            .prefix(1)
+            .sink { _ in restored.fulfill() }
+        defer { obs.cancel() }
+        await fulfillment(of: [restored], timeout: 5)
+
+        XCTAssertEqual(model.currentSentenceIndex, 1)
+        XCTAssertEqual(Double(model.audio.positionMs), 1_500, accuracy: 30)
+        XCTAssertEqual(model.audio.sentenceLoopRange?.startMs, 1_000)
+        XCTAssertEqual(model.audio.sentenceLoopRange?.endMs, 1_800)
+
+        model.deactivate()
+        await service.progressSaver(lessonId: "10").flush()
+    }
+
+    /// 回归测试：TTS 能力按需查询——有原音频课文不触发 `/api/v1/tts/status`，
+    /// 仅在服务端明确返回 204 或 JSON `null` 确认无原音频后才查询 TTS 能力。
+    func testTTSCapabilityIsRequestedOnlyWhenConfirmedNoOriginalAudio() async throws {
+        let wavData = try makeSilentWAVData(seconds: 1)
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
+        let lessonJSON = """
+        {"id":"10","courseId":"7","title":"TTS Demand","version":1,"sentences":[
+          {"text":"Hello.","translation":"你好。","startMs":0,"endMs":500}
+        ],"progress":null}
+        """
+        let mediaJSON = """
+        {"id":"99","lessonId":"10","originalName":"lesson.wav","contentType":"\(mimeType)","sizeBytes":\(wavData.count)}
+        """
+
+        // 1. 有原音频课文：shouldRefreshTTSCapability 为 false，不触发 /api/v1/tts/status。
+        let harnessWithMedia = try NetworkTestHarness { request in
+            switch request.url?.path {
+            case "/api/v1/lessons/10":
+                return MockHTTPResponse(chunks: [Data(lessonJSON.utf8)])
+            case "/api/v1/lessons/10/media":
+                return MockHTTPResponse(chunks: [Data(mediaJSON.utf8)])
+            case "/api/v1/media/99/content":
+                return MockHTTPResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": mimeType, "Content-Length": "\(wavData.count)"],
+                    chunks: [wavData]
+                )
+            case "/api/v1/tts/status":
+                XCTFail("有原音频的课文不应触发 /api/v1/tts/status")
+                return MockHTTPResponse(chunks: [Data(#"{"configured":true}"#.utf8)])
+            case "/api/v1/me/lessons/10/progress":
+                return MockHTTPResponse(statusCode: 204)
+            default:
+                return MockHTTPResponse(statusCode: 404)
+            }
+        }
+        let serviceWithMedia = lessonsTestService(harnessWithMedia)
+        let modelWithMedia = LessonModel(lessonId: "10", service: serviceWithMedia)
+        await modelWithMedia.activate()
+        XCTAssertFalse(modelWithMedia.shouldRefreshTTSCapability)
+        await modelWithMedia.refreshTTSCapabilityIfNeeded()
+        XCTAssertEqual(harnessWithMedia.requests.filter { $0.url?.path == "/api/v1/tts/status" }.count, 0)
+        modelWithMedia.deactivate()
+        await serviceWithMedia.progressSaver(lessonId: "10").flush()
+
+        // 2. 确认无原音频（204 与 JSON null）：正常触发 1 次 /api/v1/tts/status。
+        for noMediaResponse in [MockHTTPResponse(statusCode: 204), MockHTTPResponse(chunks: [Data("null".utf8)])] {
+            let harnessNoMedia = try NetworkTestHarness { request in
+                switch request.url?.path {
+                case "/api/v1/lessons/10":
+                    return MockHTTPResponse(chunks: [Data(lessonJSON.utf8)])
+                case "/api/v1/lessons/10/media":
+                    return noMediaResponse
+                case "/api/v1/tts/status":
+                    return MockHTTPResponse(chunks: [Data(#"{"configured":true}"#.utf8)])
+                case "/api/v1/me/lessons/10/progress":
+                    return MockHTTPResponse(statusCode: 204)
+                default:
+                    return MockHTTPResponse(statusCode: 404)
+                }
+            }
+            let serviceNoMedia = lessonsTestService(harnessNoMedia)
+            let modelNoMedia = LessonModel(lessonId: "10", service: serviceNoMedia)
+            await modelNoMedia.activate()
+            XCTAssertTrue(modelNoMedia.shouldRefreshTTSCapability)
+            await modelNoMedia.refreshTTSCapabilityIfNeeded()
+            XCTAssertEqual(harnessNoMedia.requests.filter { $0.url?.path == "/api/v1/tts/status" }.count, 1)
+            XCTAssertTrue(modelNoMedia.reading.configured)
+            modelNoMedia.deactivate()
+            await serviceNoMedia.progressSaver(lessonId: "10").flush()
+        }
+    }
+
+    private func makeSilentCAFFile() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 22_050))
+        buffer.frameLength = buffer.frameCapacity
+        try XCTUnwrap(buffer.floatChannelData?[0]).initialize(repeating: 0, count: Int(buffer.frameLength))
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        return url
+    }
+
+    private func makeSilentWAVData(seconds: Int) throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let frameCount = AVAudioFrameCount(44_100 * seconds)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
+        buffer.frameLength = frameCount
+        try XCTUnwrap(buffer.floatChannelData?[0]).initialize(repeating: 0, count: Int(frameCount))
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        return try Data(contentsOf: url)
     }
 }
 

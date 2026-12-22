@@ -427,6 +427,17 @@ struct CourseLessonsView: View {
             }
         }
         .tint(Tokens.Colors.primary)
+        // 多页目录滑到底部全部拉完时同步写入会话缓存，供进入课文详情页时零网络复用相邻课列表。
+        .onChange(of: model.nextAfterId) { nextAfterId in
+            if model.hasLoaded, nextAfterId == nil, model.errorMessage == nil {
+                service.cacheCompleteCourseDirectory(courseId: course.id, lessons: model.items)
+            }
+        }
+        .onChange(of: model.items.count) { _ in
+            if model.hasLoaded, model.nextAfterId == nil, model.errorMessage == nil {
+                service.cacheCompleteCourseDirectory(courseId: course.id, lessons: model.items)
+            }
+        }
     }
 
     private func refreshCourse() async {
