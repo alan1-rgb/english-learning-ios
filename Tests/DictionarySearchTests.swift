@@ -111,6 +111,14 @@ final class DictionaryTestGate {
     }
 
     func waitForCount(_ target: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
+        // 调用方通常在 @MainActor 上刚创建 `Task { ... }` 就立刻调用 waitForCount。
+        // 先协作式让出若干个主线程调度拍，让已排队的内存异步任务直接推进到 gate.wait()，
+        // 避免在 CI 虚拟机偶发主线程卡顿时被 XCTWaiter 的壁钟计时器抢先误判超时；
+        // 若让出调度拍后仍未到达挂起点，继续保留原 2 秒 XCTWaiter 兜底以捕获真实逻辑缺陷。
+        for _ in 0..<8 {
+            if count >= target { return }
+            await Task.yield()
+        }
         guard count < target else { return }
         let expectation = XCTestExpectation(description: "等待第 \(target) 个测试任务进入挂起点")
         observers.append((target, expectation))
