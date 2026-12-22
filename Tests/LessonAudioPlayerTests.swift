@@ -183,7 +183,6 @@ final class LessonAudioPlayerTests: XCTestCase {
         }
         let service = lessonsTestService(harness)
         let model = LessonModel(lessonId: "10", service: service)
-        defer { model.deactivate() }
         await model.activate()
         XCTAssertEqual(model.currentSentenceIndex, 0)
         XCTAssertEqual(model.highlightedSentenceIndex, 0)
@@ -213,6 +212,10 @@ final class LessonAudioPlayerTests: XCTestCase {
         model.updatePlaybackPosition(4_000)
         XCTAssertEqual(model.positionMs, 4_000)
         XCTAssertEqual(objectWillChangeCount, countAfterCrossSentence)
+
+        // 退出测试前先停用模型并排空进度保存队列，防止节流任务在 NetworkTestHarness 释放后访问已失效的 URLSession。
+        model.deactivate()
+        await service.progressSaver(lessonId: "10").flush()
     }
 
     /// 回归测试（问题一端到端状态机）：
@@ -281,6 +284,9 @@ final class LessonAudioPlayerTests: XCTestCase {
         // 4. 新建另一个登录会话的 LessonsService 不得共享上一账号的听写草稿。
         let anotherSessionService = lessonsTestService(harness)
         XCTAssertNil(anotherSessionService.dictationModel(lessonId: lesson.id, version: lesson.version))
+
+        // 退出测试前排空进度保存队列，避免节流定时器在 harness 释放后访问已失效的 URLSession。
+        await service.progressSaver(lessonId: "10").flush()
     }
 }
 
