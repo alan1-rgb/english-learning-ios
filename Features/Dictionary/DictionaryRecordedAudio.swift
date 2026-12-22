@@ -48,11 +48,11 @@ final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDe
                 self.player = player
                 // mixWithOthers 保留其他音源；default 不要求系统按 spokenAudio 策略处理其他朗读。
                 // 同 App 内并行播放还依赖下方不取得会话停用权，单加混音标志是不够的。
-                try AVAudioSession.sharedInstance().setCategory(
-                    .playback, mode: self.mixesWithOthers ? .default : .spokenAudio,
+                try AudioSessionCoordinator.shared.activate(
+                    category: .playback,
+                    mode: self.mixesWithOthers ? .default : .spokenAudio,
                     options: self.mixesWithOthers ? [.mixWithOthers] : []
                 )
-                try AVAudioSession.sharedInstance().setActive(true)
                 self.ownsAudioSession = !self.mixesWithOthers
                 guard player.prepareToPlay(), player.play() else { throw APIError.invalidResponse }
                 self.started()
@@ -85,7 +85,7 @@ final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDe
         player?.stop()
         player = nil
         if ownsAudioSession {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            AudioSessionCoordinator.shared.scheduleDeactivate()
             ownsAudioSession = false
         }
         if let fileURL = fileURL { try? FileManager.default.removeItem(at: fileURL) }
@@ -115,7 +115,7 @@ final class DictionaryRecordedAudio: NSObject, TTSPlaybackGroup, AVAudioPlayerDe
         player?.stop()
         if let fileURL = fileURL { try? FileManager.default.removeItem(at: fileURL) }
         if ownsAudioSession {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            AudioSessionCoordinator.shared.scheduleDeactivate()
         }
     }
 }

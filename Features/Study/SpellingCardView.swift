@@ -12,9 +12,13 @@ struct SpellingCardView: View {
     var onEditingChanged: (Bool) -> Void
     /// 记录本视图绑定的卡片 ID，防止退出转场延迟回调时误清下一词的草稿。
     private let cardID: String?
-    @GestureState private var drag = StudyCardGesture()
+    /// 使用 `@State` 持久保存手势方向锁与偏移量，避免 `@GestureState` 在 `.onEnded` 前被提前重置。
+    @State private var drag = StudyCardGesture()
+    /// 仅作为手势存活哨兵，系统中断手势时自动复位并触发回弹清理。
+    @GestureState private var isDragging = false
     @StateObject private var pronunciation: DictionaryPronunciationModel
     @EnvironmentObject private var session: AuthSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var focusedField: Field?
     @State private var showingPrompt = false
@@ -58,16 +62,30 @@ struct SpellingCardView: View {
             )
             // 非编辑态下支持在卡片区域横滑切词；编辑态把水平手势留给输入框光标移动与文本选择。
             .simultaneousGesture(cardSwipe(width: geometry.size.width))
+            .offset(x: CGFloat(drag.offset))
+            .transaction { if reduceMotion { $0.animation = nil } }
         }
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
         .studyMeasured("study.spelling.card")
-        .onChange(of: focusedField) { onEditingChanged($0 != nil) }
+        .onChange(of: focusedField) { field in
+            // 进入输入框编辑态时立即清理残留拖动偏移，避免干扰键盘输入与光标拖动。
+            if field != nil { drag.cancel() }
+            onEditingChanged(field != nil)
+        }
         .onChange(of: dismissKeyboardSignal) { _ in focusedField = nil }
         .onChange(of: model.currentCard?.id) { _ in
-            // 切词时停止上一词的音频播放并清除输入焦点。
+            // 切词时停止上一词的音频播放、清除输入焦点并归零手势状态。
+            drag.cancel()
             focusedField = nil
             pronunciation.stop()
+        }
+        .onChange(of: isDragging) { active in
+            // 手势被系统取消而未进入 `.onEnded` 时，带标准动画平滑复位卡片偏移。
+            guard !active, drag.offset != 0 || drag.isHorizontal != nil else { return }
+            withAnimation(reduceMotion ? nil : Tokens.Motion.standard) {
+                drag.cancel()
+            }
         }
         .onChange(of: scenePhase) { if $0 != .active { pronunciation.stop() } }
         .onChange(of: showingPrompt) { if $0 { pronunciation.stop() } }
@@ -269,24 +287,48 @@ struct SpellingCardView: View {
     }
 
     private func cardSwipe(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: CGFloat(StudyCardGesture.minimumDistance))
-            .updating($drag) { value, state, _ in
+        // 与闪卡统一使用 `.global` 坐标系，防止卡片跟手偏移改变局部坐标系引起抖动。
+        DragGesture(minimumDistance: CGFloat(StudyCardGesture.minimumDistance), coordinateSpace: .global)
+            .updating($isDragging) { _, active, _ in
+                active = true
+            }
+            .onChanged { value in
                 // 聚焦输入时不抢夺水平拖动，保留 TextField 原本的光标移动与选区交互。
                 guard focusedField == nil else { return }
-                state.update(x: Double(value.translation.width), y: Double(value.translation.height),
-                             canGoPrevious: model.canGoPrevious, canGoNext: model.canGoNext,
-                             canNavigate: model.canNavigate)
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    drag.update(
+                        x: Double(value.translation.width),
+                        y: Double(value.translation.height),
+                        canGoPrevious: model.canGoPrevious,
+                        canGoNext: model.canGoNext,
+                        canNavigate: model.canNavigate
+                    )
+                }
             }
             .onEnded { value in
-                guard focusedField == nil else { return }
-                guard let direction = drag.destination(
+                guard focusedField == nil else {
+                    drag.cancel()
+                    return
+                }
+                var settled = drag
+                let direction = settled.end(
                     x: Double(value.translation.width),
                     y: Double(value.translation.height),
                     width: Double(width),
                     canGoPrevious: model.canGoPrevious,
-                    canGoNext: model.canGoNext
-                ) else { return }
-                browse(direction)
+                    canGoNext: model.canGoNext,
+                    canNavigate: model.canNavigate
+                )
+                if let direction {
+                    drag = settled
+                    browse(direction)
+                } else {
+                    withAnimation(reduceMotion ? nil : Tokens.Motion.standard) {
+                        drag = settled
+                    }
+                }
             }
     }
 

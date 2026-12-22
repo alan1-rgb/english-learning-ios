@@ -546,7 +546,8 @@ final class CrashLogStore: @unchecked Sendable {
 
     #if DEBUG
     /// 判断当前是否处于 XCTest 测试宿主或 `--debug-seed` 截图启动模式，避免接管测试运行器信号。
-    private static func shouldSkipGlobalInstallInDebug() -> Bool {
+    /// 设为模块内可见，供 `MainThreadWatchdog` 复用完全一致的测试/截图隔离判定。
+    static func shouldSkipGlobalInstallInDebug() -> Bool {
         let processInfo = ProcessInfo.processInfo
         if processInfo.environment["XCTestConfigurationFilePath"] != nil {
             return true

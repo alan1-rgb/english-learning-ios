@@ -18,8 +18,13 @@ struct StudyFlashcardView: View {
     @EnvironmentObject private var session: AuthSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @GestureState(resetTransaction: Transaction(animation: Tokens.Motion.standard))
-    private var drag = StudyCardGesture()
+    /// 使用 `@State`（而非 `@GestureState`）保存手势方向锁与跟手偏移：
+    /// SwiftUI 在执行 `.onEnded` 之前会先重置 `@GestureState`，导致旧版在 `.onEnded` 读到的永远是初始空状态；
+    /// 改为 `@State` 后可跨 `onChanged → onEnded` 完整保留方向锁与资格标记。
+    @State private var drag = StudyCardGesture()
+    /// 仅作为手势存活哨兵：若触摸被系统中断（来电/侧滑/ScrollView 抢占）而未回调 `onEnded`，
+    /// `isDragging` 会自动复位为 `false`，触发下方 `.onChange(of: isDragging)` 清理半偏移状态。
+    @GestureState private var isDragging = false
 
     init(card: StudyCard, word: StudyWord?, model: StudyModel, width: CGFloat,
          isShowingPreviousCard: Bool, pronunciation: DictionaryPronunciationModel? = nil,
@@ -65,7 +70,18 @@ struct StudyFlashcardView: View {
         .studyMeasured("study.flashcard")
         .onAppear(perform: enterCard)
         .onChange(of: model.isImmersive) { _ in enterCard() }
-        .onChange(of: card.id) { _ in enterCard() }
+        .onChange(of: card.id) { _ in
+            // 切换到新卡片时立刻清理旧卡片的偏移状态，防止残留位移带入下一词。
+            drag.cancel()
+            enterCard()
+        }
+        .onChange(of: isDragging) { active in
+            // 手势被系统取消而跳过 `.onEnded` 时，带标准回弹动画将卡片复位居中，防止停在半偏移态。
+            guard !active, drag.offset != 0 || drag.isHorizontal != nil else { return }
+            withAnimation(reduceMotion ? nil : Tokens.Motion.standard) {
+                drag.cancel()
+            }
+        }
         .onChange(of: isShowingPreviousCard) { if $0 { pronunciation.stop() } }
         .onChange(of: session.readingPreferences.pronunciationAccent) { _ in pronunciation.stop() }
         .onChange(of: scenePhase) { if $0 != .active { pronunciation.stop() } }
@@ -314,19 +330,43 @@ struct StudyFlashcardView: View {
 
     private var cardDrag: some Gesture {
         DragGesture(minimumDistance: CGFloat(StudyCardGesture.minimumDistance), coordinateSpace: .global)
-            .updating($drag) { value, state, transaction in
-                transaction.animation = nil
-                state.update(x: Double(value.translation.width), y: Double(value.translation.height),
-                             canGoPrevious: model.canGoPrevious, canGoNext: model.canGoNext,
-                             canNavigate: model.canNavigate)
+            .updating($isDragging) { _, active, _ in
+                active = true
+            }
+            .onChanged { value in
+                // 跟手拖动阶段禁用隐式动画，确保卡片位移零延迟贴合手指。
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    drag.update(
+                        x: Double(value.translation.width),
+                        y: Double(value.translation.height),
+                        canGoPrevious: model.canGoPrevious,
+                        canGoNext: model.canGoNext,
+                        canNavigate: model.canNavigate
+                    )
+                }
             }
             .onEnded { value in
-                guard let direction = drag.destination(
-                    x: Double(value.translation.width), y: Double(value.translation.height), width: Double(width),
-                    canGoPrevious: model.canGoPrevious, canGoNext: model.canGoNext
-                ) else { return }
-                pronunciation.stop()
-                navigate(direction)
+                // 在局部变量上完成结算并复位状态机，随后决定是立刻切词还是带回弹动画复位。
+                var settled = drag
+                let direction = settled.end(
+                    x: Double(value.translation.width),
+                    y: Double(value.translation.height),
+                    width: Double(width),
+                    canGoPrevious: model.canGoPrevious,
+                    canGoNext: model.canGoNext,
+                    canNavigate: model.canNavigate
+                )
+                if let direction {
+                    drag = settled
+                    pronunciation.stop()
+                    navigate(direction)
+                } else {
+                    withAnimation(reduceMotion ? nil : Tokens.Motion.standard) {
+                        drag = settled
+                    }
+                }
             }
     }
 

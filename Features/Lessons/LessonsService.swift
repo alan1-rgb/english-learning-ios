@@ -1,11 +1,67 @@
 import Foundation
 
+/// 按登录会话生命周期隔离的听写模型缓存（与 `LessonProgressStore` / `LessonSpeakingStore` 同模式）：
+/// 1. 使用 `(lessonId, version)` 作为缓存键，让外层值类型路由 `LessonReaderDestination.dictation`
+///    只需携带纯值参数（不把引用类型 `DictationModel` 塞进导航状态）；
+/// 2. 返回课文再次点击「听写」时仍能自动找回同一篇、同一版本下未提交的听写草稿与结果；
+/// 3. 由本次登录的 `LessonsService` 持有，不使用静态全局缓存，退出登录即彻底释放。
+@MainActor
+final class DictationSessionStore {
+    private struct Key: Hashable {
+        let lessonId: String
+        let version: Int
+    }
+
+    private var models: [Key: DictationModel] = [:]
+
+    /// 为指定课文准备或复用 `DictationModel`，并按入口语义对齐初始句子索引。
+    /// - Parameters:
+    ///   - lesson: 当前已加载的课文详情。
+    ///   - explicitSentenceIndex: 从单句练习面板进入时传入的明确句号；顶栏进入时为 `nil`。
+    ///   - currentSentenceIndex: 阅读页当前正在听/读的句号。
+    ///   - service: 绑定本次登录会话的听写服务。
+    func prepare(
+        lesson: LessonDetail,
+        explicitSentenceIndex: Int?,
+        currentSentenceIndex: Int,
+        service: DictationService
+    ) -> DictationModel {
+        let key = Key(lessonId: lesson.id, version: lesson.version)
+        let model: DictationModel
+        if let existing = models[key] {
+            model = existing
+        } else {
+            let created = DictationModel(lesson: lesson, service: service)
+            models[key] = created
+            model = created
+        }
+
+        // 与原 openDictation 保持完全一致的草稿保护逻辑：
+        // - 单句练习显式指定句号时，若与当前句不同才切句（同句保留草稿，待提交时由 model.canSelect 拦截）；
+        // - 顶栏打开时仅在当前尚无草稿且无结果且允许切句时对齐到课文当前句。
+        if let index = explicitSentenceIndex {
+            if index != model.sentenceIndex {
+                model.selectSentence(index)
+            }
+        } else if model.answer.isEmpty && model.result == nil && model.canSelect {
+            model.selectSentence(currentSentenceIndex)
+        }
+        return model
+    }
+
+    /// 按 `(lessonId, version)` 读取已缓存的 `DictationModel`；若未命中则返回 `nil`。
+    func cachedModel(lessonId: String, version: Int) -> DictationModel? {
+        models[Key(lessonId: lessonId, version: version)]
+    }
+}
+
 /// 所有路径都相对于 Config 的 API origin，版本前缀只添加一次；不使用媒体响应中的任意 URL。
 struct LessonsService {
     static let pageLimit = 50
     private let client: APIClient
     private let progressStore: LessonProgressStore
     private let speakingStore: LessonSpeakingStore
+    private let dictationStore: DictationSessionStore
     private let readerSession: LessonReaderSession
 
     private let history: LessonHistoryStore?
@@ -18,6 +74,7 @@ struct LessonsService {
         self.client = client.scopedToCurrentSession()
         progressStore = LessonProgressStore()
         speakingStore = LessonSpeakingStore()
+        dictationStore = DictationSessionStore()
         readerSession = LessonReaderSession()
     }
 
@@ -68,6 +125,27 @@ struct LessonsService {
     @MainActor
     func speakingModel(lessonId: String) -> LessonSpeakingModel {
         speakingStore.model(lessonId: lessonId, service: speakingService)
+    }
+
+    /// 同一登录会话内按 `(lessonId, version)` 准备或复用听写模型，供值类型路由推入 `DictationView` 时复用草稿。
+    @MainActor
+    func prepareDictationModel(
+        lesson: LessonDetail,
+        explicitSentenceIndex: Int?,
+        currentSentenceIndex: Int
+    ) -> DictationModel {
+        dictationStore.prepare(
+            lesson: lesson,
+            explicitSentenceIndex: explicitSentenceIndex,
+            currentSentenceIndex: currentSentenceIndex,
+            service: dictationService
+        )
+    }
+
+    /// 读取已缓存的听写模型；配合 `LessonReaderDestination.dictation` 实现纯值路由与零闪烁呈现。
+    @MainActor
+    func dictationModel(lessonId: String, version: Int) -> DictationModel? {
+        dictationStore.cachedModel(lessonId: lessonId, version: version)
     }
 
     /// 只消费正文 GET 已返回的快照；此方法没有网络请求，也不会调用进度保存接口。

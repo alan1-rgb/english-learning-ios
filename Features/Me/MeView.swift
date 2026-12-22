@@ -104,6 +104,28 @@ struct MeView: View {
                     today: today
                 )
             }
+            // 学习历史进入课文改为值类型 LessonsRoute，在「我的」导航栈统一注册以保持路径驱动一致性。
+            .navigationDestination(for: LessonsRoute.self) { route in
+                switch route {
+                case .course(let course):
+                    CourseLessonsView(course: course, service: lessonsService, history: history)
+                case let .lesson(lessonId, courseId, courseTitle):
+                    LessonView(
+                        lessonId: lessonId,
+                        courseId: courseId,
+                        courseTitle: courseTitle,
+                        service: lessonsService
+                    )
+                }
+            }
+            // 统一承接由「我的 → 学习历史 → 课文」推出的听写、设置与查词详情值路由。
+            .navigationDestination(for: LessonReaderDestination.self) { destination in
+                LessonReaderDestinationView(destination: destination, service: lessonsService)
+            }
+        }
+        // 将「我的」导航栈的推栈动作注入环境，供从学习历史打开的 LessonView 复用。
+        .environment(\.pushLessonReaderDestination) { destination in
+            pathBinding.wrappedValue.append(destination)
         }
     }
 

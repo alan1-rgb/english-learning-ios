@@ -42,6 +42,40 @@ struct StudyCardGesture: Equatable {
         return nil
     }
 
+    /// 结束一次拖动手势并结算切词方向，随后立刻将手势状态机归零：
+    /// 1. 若用户手势极快，SwiftUI 直接跳过中间帧进入 `.onEnded`（此时尚未锁定方向），
+    ///    先兜底调用一次 `update(...)` 完成方向与切词资格判定；
+    /// 2. 只有当起拖和松手瞬间都允许切词（`canNavigate == true`）且位移超过阈值时，才返回目标方向；
+    /// 3. 无论是否触发切词，都在返回前把自身复位为 `StudyCardGesture()`，避免残留偏移影响下一次交互。
+    mutating func end(
+        x: Double,
+        y: Double,
+        width: Double,
+        canGoPrevious: Bool,
+        canGoNext: Bool,
+        canNavigate: Bool = true
+    ) -> StudySwipeDirection? {
+        if isHorizontal == nil {
+            update(
+                x: x,
+                y: y,
+                canGoPrevious: canGoPrevious,
+                canGoNext: canGoNext,
+                canNavigate: canNavigate
+            )
+        }
+        let result: StudySwipeDirection? = canNavigate
+            ? destination(x: x, y: y, width: width, canGoPrevious: canGoPrevious, canGoNext: canGoNext)
+            : nil
+        self = StudyCardGesture()
+        return result
+    }
+
+    /// 当手势被系统意外取消（来电、边缘返回手势或内层滚动抢占）或切卡时，强制清零偏移与方向锁。
+    mutating func cancel() {
+        self = StudyCardGesture()
+    }
+
     private static func isHorizontalMovement(x: Double, y: Double) -> Bool {
         abs(x) > abs(y) * 1.25
     }

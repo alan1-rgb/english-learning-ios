@@ -78,6 +78,9 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .center)
             }
+            // 短内容（如闪卡正面）下按内容尺寸禁用多余的纵向回弹，避免略斜横滑切词时卡片上下抖动；
+            // 长释义溢出时仍自动允许正常纵向滚动。兼容 iOS 16.0 最低部署版本。
+            .modifier(VerticalScrollBounceBasedOnSize())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -190,5 +193,16 @@ struct StudyCardFavoriteButton: View {
         if notebookState.isBusy { return "更新中" }
         if notebookState.hasLoaded { return notebookState.favorite ? "已收藏" : "未收藏" }
         return notebookState.errorMessage == nil ? "状态未读取" : "读取失败，点按重试"
+    }
+}
+
+/// 在 iOS 16.4+ 上按内容高度自动决定纵向回弹，保持对 iOS 16.0 最低版本的编译与运行兼容。
+private struct VerticalScrollBounceBasedOnSize: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.scrollBounceBehavior(.basedOnSize)
+        } else {
+            content
+        }
     }
 }

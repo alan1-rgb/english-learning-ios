@@ -213,6 +213,10 @@ struct LessonsView: View {
                     )
                 }
             }
+            // 统一承接课文阅读页推出的听写、设置与查词详情值路由，避免子视图再叠加布尔 navigationDestination。
+            .navigationDestination(for: LessonReaderDestination.self) { destination in
+                LessonReaderDestinationView(destination: destination, service: service)
+            }
             .navigationDestination(for: AppRoute.self) { route in
                 if let navigationClient {
                     AppDestinationView(
@@ -253,6 +257,10 @@ struct LessonsView: View {
             .onDisappear {
                 resumeTask?.cancel()
             }
+        }
+        // 将当前 NavigationStack 的值类型推栈动作注入环境，供任意层级的 LessonView 统一压入听写/设置/查词详情。
+        .environment(\.pushLessonReaderDestination) { destination in
+            pathBinding.wrappedValue.append(destination)
         }
     }
 }

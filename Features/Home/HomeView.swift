@@ -122,6 +122,17 @@ struct HomeView: View {
                         navigation.handleLessonsRouteAppear(for: currentGeneration)
                     }
                 }
+                // 统一承接从首页阅读页推出的听写、设置与查词详情值路由，避免子视图再叠加布尔 navigationDestination。
+                .navigationDestination(for: LessonReaderDestination.self) { destination in
+                    LessonReaderDestinationView(destination: destination, service: service)
+                        .onAppear {
+                            navigation.handleLessonReaderDestinationAppear(destination, for: currentGeneration)
+                        }
+                }
+            }
+            // 将首页导航栈的 LessonReaderDestination 推栈动作注入环境，供首页路径下的 LessonView 复用。
+            .environment(\.pushLessonReaderDestination) { destination in
+                navigation.pushLessonReaderDestination(destination)
             }
         }
         .tint(Tokens.Colors.primary)

@@ -372,11 +372,11 @@ private struct SettingsContentView: View {
     private var diagnosticsSection: some View {
         SettingsSection(
             title: "诊断日志",
-            footer: "崩溃日志仅保存在本机，包含 App 版本、设备型号、脱敏路由记录与原生堆栈，不包含账号密码、令牌或学习正文。"
+            footer: "诊断日志仅保存在本机，包含崩溃与主线程卡死记录（含 App 版本、设备型号、脱敏路由记录与原生堆栈），不包含账号密码、令牌或学习正文。"
         ) {
             SettingsGroupCard {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("本机崩溃日志")
+                    Text("本机崩溃与卡死日志")
                         .foregroundStyle(Tokens.Colors.textPrimary)
                     Text(crashLogSummaryText)
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)

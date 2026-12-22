@@ -2,7 +2,8 @@ import Combine
 import Foundation
 
 /// 来源在点词时固定，不能随着课文播放切到下一句；后端会同时保存生词收藏与句子关联。
-struct DictionaryLessonSource: Equatable {
+/// 遵循 Hashable 以便作为值类型导航路由 `LessonReaderDestination.wordDetail` 的参数直接入栈。
+struct DictionaryLessonSource: Hashable {
     let lessonId: String
     let contentVersion: Int
     let sentenceIndex: Int

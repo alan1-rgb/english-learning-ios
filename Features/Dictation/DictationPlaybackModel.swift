@@ -29,6 +29,7 @@ final class DictationPlaybackModel: ObservableObject {
 
     func load() async {
         guard !isLoading else { return }
+        CrashLogStore.shared.recordBreadcrumb("dictation:load")
         generation = UUID()
         let request = generation
         isLoading = true

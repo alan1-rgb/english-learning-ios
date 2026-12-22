@@ -8,6 +8,10 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     let bar: Bar
     @State private var keyboardVisible = false
     @State private var pageHidesBar = false
+    /// 延迟恢复底栏的任务：在课文页 push 听写页的转场帧里，前页 `onDisappear` 与新页 `onAppear` 可能短暂错开，
+    /// 如果瞬间把底栏恢复又立刻隐藏，会触发整棵根容器尺寸与 Environment 震荡；
+    /// 延迟 50ms 确认无新页面请求隐藏后再恢复显示，既消除转场抖动，又保证正常返回目录时无感知恢复底栏。
+    @State private var restoreBarTask: Task<Void, Never>?
 
     init(@ViewBuilder content: () -> Content, @ViewBuilder bar: () -> Bar) {
         self.content = content()
@@ -30,7 +34,31 @@ struct RootTabLayout<Content: View, Bar: View>: View {
         }
         // 只有背景延伸至 Home 指示条；按钮和页面内容仍留在容器安全区内。
         .background(Tokens.Colors.background.ignoresSafeArea(.container, edges: .bottom))
-        .onPreferenceChange(RootTabBarHiddenKey.self) { pageHidesBar = $0 }
+        .onPreferenceChange(RootTabBarHiddenKey.self) { hidden in
+            if hidden {
+                // 任意子页要求隐藏底栏时立即取消待执行的恢复任务，并幂等切为隐藏态。
+                restoreBarTask?.cancel()
+                restoreBarTask = nil
+                if !pageHidesBar {
+                    pageHidesBar = true
+                }
+            } else {
+                // 请求恢复底栏时先做极短防抖：若同一转场内有新页面（例如从课文进入听写）立刻声明隐藏，
+                // 该任务会被取消，从而彻底杜绝 `true -> false -> true` 的偏好震荡与根布局重算。
+                guard pageHidesBar, restoreBarTask == nil else { return }
+                restoreBarTask = Task { @MainActor in
+                    do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+                    restoreBarTask = nil
+                    if pageHidesBar {
+                        pageHidesBar = false
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            restoreBarTask?.cancel()
+            restoreBarTask = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
             guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             // 本应用只支持单窗口、竖屏 iPhone。通知中的矩形使用屏幕坐标，必须与屏幕范围比较；
@@ -69,8 +97,12 @@ struct LessonHidesRootTabBar: ViewModifier {
     func body(content: Content) -> some View {
         content
             .preference(key: RootTabBarHiddenKey.self, value: isVisible)
-            .onAppear { isVisible = true }
-            .onDisappear { isVisible = false }
+            .onAppear {
+                if !isVisible { isVisible = true }
+            }
+            .onDisappear {
+                if isVisible { isVisible = false }
+            }
     }
 }
 

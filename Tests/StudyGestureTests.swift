@@ -72,6 +72,83 @@ final class StudyGestureTests: XCTestCase {
         XCTAssertNil(edge.destination(x: -100, y: 0, width: 300, canGoPrevious: false, canGoNext: false))
         XCTAssertNil(edge.destination(x: 100, y: 100, width: 300, canGoPrevious: true, canGoNext: true))
     }
+
+    /// 回归测试：覆盖完整的 `update(...) -> end(...)` 生命周期，
+    /// 验证左滑超阈值返回 `.next`、右滑超阈值返回 `.previous`，且 `end(...)` 之后状态机自动归零。
+    func testEndResolvesSwipeDirectionAndResetsStateMachine() {
+        var leftSwipe = StudyCardGesture()
+        leftSwipe.update(x: -80, y: 4, canGoPrevious: true, canGoNext: true)
+        XCTAssertEqual(leftSwipe.isHorizontal, true)
+        XCTAssertEqual(leftSwipe.offset, -80)
+        let leftDirection = leftSwipe.end(
+            x: -80, y: 4, width: 300,
+            canGoPrevious: true, canGoNext: true, canNavigate: true
+        )
+        XCTAssertEqual(leftDirection, .next, "左滑超过阈值松手应切换到下一词")
+        XCTAssertEqual(leftSwipe, StudyCardGesture(), "结算后手势状态机必须立刻归零，不能残留偏移或方向锁")
+
+        var rightSwipe = StudyCardGesture()
+        rightSwipe.update(x: 90, y: -6, canGoPrevious: true, canGoNext: true)
+        let rightDirection = rightSwipe.end(
+            x: 90, y: -6, width: 300,
+            canGoPrevious: true, canGoNext: true, canNavigate: true
+        )
+        XCTAssertEqual(rightDirection, .previous, "右滑超过阈值松手应切换到上一词")
+        XCTAssertEqual(rightSwipe, StudyCardGesture())
+    }
+
+    /// 回归测试：极速轻扫可能跳过中间 `.onChanged` 直接进入 `.onEnded`，
+    /// 验证 `end(...)` 会自动兜底完成方向与资格锁定并正确返回目标方向，同时仍拒判斜滑与无权限场景。
+    func testFastFlickDirectlyCallingEndStillNavigatesAndRespectsGuards() {
+        var fastLeft = StudyCardGesture()
+        XCTAssertEqual(
+            fastLeft.end(x: -100, y: 8, width: 320, canGoPrevious: true, canGoNext: true, canNavigate: true),
+            .next
+        )
+        XCTAssertEqual(fastLeft, StudyCardGesture())
+
+        var fastRight = StudyCardGesture()
+        XCTAssertEqual(
+            fastRight.end(x: 100, y: 5, width: 320, canGoPrevious: true, canGoNext: true, canNavigate: true),
+            .previous
+        )
+        XCTAssertEqual(fastRight, StudyCardGesture())
+
+        // 极速轻扫若处于禁用切词（如加载/提交中或拼写输入框聚焦）仍不得误导航。
+        var locked = StudyCardGesture()
+        XCTAssertNil(
+            locked.end(x: -120, y: 0, width: 320, canGoPrevious: true, canGoNext: true, canNavigate: false)
+        )
+        XCTAssertEqual(locked, StudyCardGesture())
+
+        // 起拖时允许切词，但松手瞬间切词被锁住（如提交刚发起），end 必须拒判并复位。
+        var lockedAtRelease = StudyCardGesture()
+        lockedAtRelease.update(x: -90, y: 0, canGoPrevious: true, canGoNext: true, canNavigate: true)
+        XCTAssertNil(
+            lockedAtRelease.end(x: -90, y: 0, width: 320, canGoPrevious: true, canGoNext: true, canNavigate: false)
+        )
+        XCTAssertEqual(lockedAtRelease, StudyCardGesture())
+    }
+
+    /// 回归测试：手势被系统取消（来电、边缘返回或内层 ScrollView 抢占）而未走 `.onEnded` 时，
+    /// 调用 `cancel()` 应彻底清零偏移量与方向锁，保证不会卡在半偏移状态也不误触发导航。
+    func testSystemCancellationClearsOffsetAndLocksWithoutNavigating() {
+        var interrupted = StudyCardGesture()
+        interrupted.update(x: -95, y: 3, canGoPrevious: true, canGoNext: true, canNavigate: true)
+        XCTAssertEqual(interrupted.offset, -95)
+        XCTAssertEqual(interrupted.isHorizontal, true)
+        XCTAssertEqual(interrupted.startedEnabled, true)
+
+        interrupted.cancel()
+        XCTAssertEqual(interrupted.offset, 0)
+        XCTAssertNil(interrupted.isHorizontal)
+        XCTAssertNil(interrupted.startedEnabled)
+        XCTAssertEqual(interrupted, StudyCardGesture())
+        XCTAssertNil(
+            interrupted.destination(x: -95, y: 3, width: 300, canGoPrevious: true, canGoNext: true),
+            "取消复位后不得凭旧位移误导航"
+        )
+    }
 }
 
 /// 经现有网络测试链路验证切词不会计分、评分不会删错卡，以及沉浸状态不会被换词清除。
@@ -119,10 +196,12 @@ final class StudyNavigationTests: XCTestCase {
             var gesture = StudyCardGesture()
             gesture.update(x: translation, y: 5, canGoPrevious: model.canGoPrevious,
                            canGoNext: model.canGoNext, canNavigate: model.canNavigate)
-            let direction = try XCTUnwrap(gesture.destination(
+            let direction = try XCTUnwrap(gesture.end(
                 x: translation, y: 5, width: 343,
-                canGoPrevious: model.canGoPrevious, canGoNext: model.canGoNext
+                canGoPrevious: model.canGoPrevious, canGoNext: model.canGoNext,
+                canNavigate: model.canNavigate
             ))
+            XCTAssertEqual(gesture, StudyCardGesture(), "每次松手结算后手势状态应自动归零")
             await model.navigate(direction)
             XCTAssertEqual(model.currentCard?.id, expected)
             XCTAssertFalse(model.isFlipped)
