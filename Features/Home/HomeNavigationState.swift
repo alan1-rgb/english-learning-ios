@@ -153,6 +153,28 @@ final class HomeNavigationState: ObservableObject {
         updateHighlightedTabIfNeeded(.lessons)
     }
 
+    /// 将课文阅读页的值类型二级路由（听写 / 设置 / 查词详情）推入首页唯一 `NavigationStack(path:)`：
+    /// 受重置期防重入保护，同时记录脱敏面包屑并更新底栏高亮。
+    @discardableResult
+    func pushLessonReaderDestination(_ destination: LessonReaderDestination) -> Bool {
+        guard isReadyForNavigation else { return false }
+        path.append(destination)
+        updateHighlightedTabIfNeeded(destination.tab)
+        recordBreadcrumb("push:\(destination.breadcrumbName)")
+        return true
+    }
+
+    /// 响应 `HomeView` 中 `LessonReaderDestination` 目的页的 `.onAppear`：
+    /// 用逻辑代次与非空路径守卫，避免已出栈的旧听写/设置/查词页延迟覆写底栏高亮。
+    func handleLessonReaderDestinationAppear(_ destination: LessonReaderDestination, for generation: UInt64) {
+        guard !isResetting,
+              generation == navigationGeneration,
+              !path.isEmpty else {
+            return
+        }
+        updateHighlightedTabIfNeeded(destination.tab)
+    }
+
     /// 判断当前是否允许推入指定页面（未处于重置期，且与当前栈顶不重复）。
     func canPush(_ page: HomePage) -> Bool {
         guard isReadyForNavigation else { return false }

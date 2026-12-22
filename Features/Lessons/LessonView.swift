@@ -1,6 +1,147 @@
 import Combine
 import SwiftUI
 
+/// 课文阅读页向外层 `NavigationStack(path:)` 推送的统一值类型路由：
+/// 彻底取代原先挂在 `LessonReaderContent` 上的 3 个同级 `.navigationDestination(isPresented:)`，
+/// 避免在已使用路径驱动的外层 `NavigationStack` 内混用多个布尔路由而触发 SwiftUI AttributeGraph 更新循环挂死。
+enum LessonReaderDestination: Hashable, Identifiable {
+    /// 逐句听写页：只携带纯值参数，具体 `DictationModel` 由 `LessonsService.dictationStore` 按 `(lessonId, version)` 缓存复用。
+    case dictation(lessonId: String, version: Int, initialSentenceIndex: Int)
+    /// 偏好设置页（从阅读偏好抽屉进入）。
+    case settings
+    /// 词典完整释义页（从课文点词查义卡片进入）。
+    case wordDetail(wordID: String, source: DictionaryLessonSource)
+
+    var id: Self { self }
+
+    /// 归属的底部 Tab（供首页导航栈保持底栏高亮准确）。
+    var tab: AppTab {
+        switch self {
+        case .dictation: return .lessons
+        case .settings: return .me
+        case .wordDetail: return .study
+        }
+    }
+
+    /// 脱敏面包屑静态标识（不含任何课文 ID、词条 ID 或正文内容）。
+    var breadcrumbName: String {
+        switch self {
+        case .dictation: return "lesson:dictation"
+        case .settings: return "lesson:settings"
+        case .wordDetail: return "lesson:wordDetail"
+        }
+    }
+}
+
+/// 供外层 `NavigationStack(path:)` 宿主注入的推栈动作环境键。
+private struct PushLessonReaderDestinationKey: EnvironmentKey {
+    static let defaultValue: ((LessonReaderDestination) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// 当 `LessonView` 处于已注册 `LessonReaderDestination` 的外层 `NavigationStack(path:)` 中时，
+    /// 直接把纯值路由追加到外层 `NavigationPath`；未注入（孤立预览或单测）时由 `LessonReaderContent` 回落至单一 `fullScreenCover`。
+    var pushLessonReaderDestination: ((LessonReaderDestination) -> Void)? {
+        get { self[PushLessonReaderDestinationKey.self] }
+        set { self[PushLessonReaderDestinationKey.self] = newValue }
+    }
+}
+
+/// 统一渲染 `LessonReaderDestination` 的目标视图：
+/// 由 `LessonsView`、`HomeView`、`MeView` 与 `HubDestinationSheet` 共用，保证导航栏与底栏隐藏策略一致。
+@MainActor
+struct LessonReaderDestinationView: View {
+    let destination: LessonReaderDestination
+    let service: LessonsService
+
+    var body: some View {
+        switch destination {
+        case let .dictation(lessonId, version, initialSentenceIndex):
+            LessonDictationDestinationView(
+                lessonId: lessonId,
+                version: version,
+                initialSentenceIndex: initialSentenceIndex,
+                service: service
+            )
+            .modifier(LessonHidesRootTabBar())
+            .toolbar(.visible, for: .navigationBar)
+
+        case .settings:
+            SettingsView(service: service.settingsService)
+                .toolbar(.visible, for: .navigationBar)
+
+        case let .wordDetail(wordID, source):
+            DictionaryWordDetailView(
+                wordID: wordID,
+                service: service.dictionaryService,
+                lessonSource: source
+            )
+            .toolbar(.visible, for: .navigationBar)
+        }
+    }
+}
+
+/// 逐句听写目标页容器：
+/// - 正常从课文阅读页点击「听写」进入时，缓存 `service.dictationModel(lessonId:version:)` 必然命中，零等待直接渲染 `DictationView`；
+/// - 若未来或单元测试通过纯值路径直接推入，则自动兜底拉取课文并准备 `DictationModel`。
+@MainActor
+private struct LessonDictationDestinationView: View {
+    let lessonId: String
+    let version: Int
+    let initialSentenceIndex: Int
+    let service: LessonsService
+    @State private var loadedModel: DictationModel?
+    @State private var failed = false
+    @State private var retryCount = 0
+
+    init(lessonId: String, version: Int, initialSentenceIndex: Int, service: LessonsService) {
+        self.lessonId = lessonId
+        self.version = version
+        self.initialSentenceIndex = initialSentenceIndex
+        self.service = service
+        _loadedModel = State(initialValue: service.dictationModel(lessonId: lessonId, version: version))
+    }
+
+    var body: some View {
+        Group {
+            if let model = loadedModel ?? service.dictationModel(lessonId: lessonId, version: version) {
+                DictationView(model: model, service: service)
+                    .task { await model.loadSummary() }
+            } else if failed {
+                VStack(spacing: Tokens.Spacing.sm) {
+                    Text("当前课文暂时无法进入听写。")
+                        .foregroundStyle(Tokens.Colors.error)
+                    Button("重试加载") {
+                        failed = false
+                        retryCount += 1
+                    }
+                    .buttonStyle(.appSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Tokens.Colors.background)
+            } else {
+                ProgressView("正在准备听写…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Tokens.Colors.background)
+            }
+        }
+        .task(id: retryCount) {
+            guard loadedModel == nil, service.dictationModel(lessonId: lessonId, version: version) == nil else { return }
+            do {
+                let detail = try await service.lesson(id: lessonId)
+                try Task.checkCancellation()
+                loadedModel = service.prepareDictationModel(
+                    lesson: detail,
+                    explicitSentenceIndex: initialSentenceIndex,
+                    currentSentenceIndex: initialSentenceIndex
+                )
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}
+
 @MainActor
 struct LessonView: View {
     @StateObject private var navigation: LessonNavigationModel
@@ -81,16 +222,16 @@ private struct LessonReaderContent: View {
     @ObservedObject var navigation: LessonNavigationModel
     @StateObject private var panels = LessonReaderPanels()
     @StateObject private var lookupViewport = LessonLookupViewport()
-    @State private var sentenceDictation: DictationModel?
-    @State private var showsSentenceDictation = false
-    @State private var showSettings = false
-    @State private var wordDetail: (id: String, source: DictionaryLessonSource)?
-    @State private var showWord = false
+    /// 仅当 `LessonView` 处于未注入外层 `NavigationStack(path:)` 的孤立预览/测试环境时使用的单一兜底弹窗路由。
+    @State private var fallbackDestination: LessonReaderDestination?
+    /// 防双击重入标记：点击听写/设置/查词推栈后短暂锁住，返回课文 `onAppear` 时自动解除。
+    @State private var isPushingDestination = false
     @State private var currentHeight: CGFloat = 0
     @State private var toast: String?
     @State private var toastID = UUID()
     /// 标记是否已按账号偏好初始化过当前课文播放器的默认倍速与单句循环，避免页面重现时覆盖用户课文内的临时三态切换。
     @State private var didApplyReadingDefaults = false
+    @Environment(\.pushLessonReaderDestination) private var pushLessonReaderDestination
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     let courseTitle: String
@@ -145,21 +286,17 @@ private struct LessonReaderContent: View {
         .tint(Tokens.Colors.primary)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .toolbar(.hidden, for: .navigationBar)
-        .navigationDestination(isPresented: $showsSentenceDictation) {
-            if let dictation = sentenceDictation {
-                DictationView(model: dictation, service: service)
-                    .modifier(LessonHidesRootTabBar())
-                    .toolbar(.visible, for: .navigationBar)
-                    .task { await dictation.loadSummary() }
-            }
-        }
-        .navigationDestination(isPresented: $showSettings) {
-            SettingsView(service: service.settingsService).toolbar(.visible, for: .navigationBar)
-        }
-        .navigationDestination(isPresented: $showWord) {
-            if let detail = wordDetail {
-                DictionaryWordDetailView(wordID: detail.id, service: service.dictionaryService, lessonSource: detail.source)
-                    .toolbar(.visible, for: .navigationBar)
+        // 彻底移除原先 3 个同级 `.navigationDestination(isPresented:)`：
+        // 生产环境一律通过 `pushLessonReaderDestination` 压入外层 `NavigationStack(path:)`；
+        // 仅在孤立预览或单测未注入外层路径时，回落到单一枚举驱动的 `.fullScreenCover`。
+        .fullScreenCover(item: $fallbackDestination) { destination in
+            NavigationStack {
+                LessonReaderDestinationView(destination: destination, service: service)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭") { fallbackDestination = nil }
+                        }
+                    }
             }
         }
         .task(id: toastID) {
@@ -168,6 +305,7 @@ private struct LessonReaderContent: View {
             toast = nil
         }
         .onAppear {
+            isPushingDestination = false
             if !didApplyReadingDefaults {
                 didApplyReadingDefaults = true
                 // 首次进入本课时同步账号默认的朗读倍速与单句循环偏好，课文内仍可自由切换三态循环。
@@ -249,8 +387,7 @@ private struct LessonReaderContent: View {
                                      accent: preferences.pronunciationAccent, notify: notify,
                                      onWord: { id, source in
                         closePanel()
-                        wordDetail = (id, source)
-                        showWord = true
+                        navigateReader(to: .wordDetail(wordID: id, source: source))
                     }, onExplain: { source in
                         closePanel()
                         panels.practice(source.sentenceIndex, model: model, initial: .explanation)
@@ -261,7 +398,7 @@ private struct LessonReaderContent: View {
                                     comfortable: $comfortable, panels: panels, lesson: lesson,
                                     loopChanged: loopChanged, settings: {
                     closePanel()
-                    showSettings = true
+                    navigateReader(to: .settings)
                 }, entryBlindMode: blindBinding)
             }
         }
@@ -451,22 +588,37 @@ private struct LessonReaderContent: View {
     }
 
     private func openDictation(index: Int? = nil) {
-        guard let lesson = model.lesson else { return }
+        guard let lesson = model.lesson, !isPushingDestination else { return }
+        // 记录脱敏面包屑，便于主线程挂死看门狗还原现场（不含任何课文 ID 或正文）。
+        CrashLogStore.shared.recordBreadcrumb("lesson:dictation.open")
         closePanel()
-        if sentenceDictation?.lesson.version != lesson.version {
-            sentenceDictation = DictationModel(lesson: lesson, service: service.dictationService)
-        }
-        if let dictation = sentenceDictation {
-            // 头部打开按原型继续当前听写；单句练习按原型只在用户点确认后才选择目标。
-            if let index = index {
-                // 同一句已有草稿时跳过会清空答案的 selectSentence；待提交时仍尊重模型保护。
-                if index != dictation.sentenceIndex { dictation.selectSentence(index) }
-            } else if dictation.answer.isEmpty && dictation.result == nil && dictation.canSelect {
-                dictation.selectSentence(model.currentSentenceIndex)
-            }
-        }
+        // 统一从登录会话隔离的 DictationSessionStore 准备或复用 DictationModel，确保返回课文再进入仍保留草稿。
+        let dictation = service.prepareDictationModel(
+            lesson: lesson,
+            explicitSentenceIndex: index,
+            currentSentenceIndex: model.currentSentenceIndex
+        )
+        // 先完成轻量状态暂停（音频会话停用与 TTS 释放已全部异步化，不阻塞主线程），再通过值类型路径压入听写页。
         model.suspend()
-        showsSentenceDictation = true
+        navigateReader(
+            to: .dictation(
+                lessonId: lesson.id,
+                version: lesson.version,
+                initialSentenceIndex: dictation.sentenceIndex
+            )
+        )
+    }
+
+    /// 统一的阅读页二级导航分发：优先压入外层 `NavigationStack(path:)`，孤立挂载时回落单一 `fullScreenCover`。
+    private func navigateReader(to destination: LessonReaderDestination) {
+        guard !isPushingDestination else { return }
+        CrashLogStore.shared.recordBreadcrumb(destination.breadcrumbName)
+        if let push = pushLessonReaderDestination {
+            isPushingDestination = true
+            push(destination)
+        } else {
+            fallbackDestination = destination
+        }
     }
 
     // 下载错误、无原音频、无时间轴分别有自己的恢复路径。提示随正文滚动，

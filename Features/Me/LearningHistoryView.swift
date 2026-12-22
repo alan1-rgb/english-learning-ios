@@ -124,16 +124,15 @@ struct LearningHistoryView: View {
     private func rowView(for item: HistoryRowItem) -> some View {
         switch item {
         case .lesson(let row):
-            NavigationLink {
-                // 快照没有课程名称，但保存了课程 ID；与首页一样使用通用标题，
-                // 并把真实 ID 交给已有课文页，保证上一课、下一课仍属于原课程。
-                LessonView(
+            // 统一通过值类型 LessonsRoute 推入课文阅读页，使「我的 / 首页 / 课文 / 聚合弹层」四处
+            // 全部运行在纯路径驱动的 NavigationStack(path:) 下，不再混用无值 NavigationLink。
+            NavigationLink(
+                value: LessonsRoute.lesson(
                     lessonId: row.id,
                     courseId: row.courseId,
-                    courseTitle: "课程",
-                    service: service
+                    courseTitle: "课程"
                 )
-            } label: {
+            ) {
                 // 严格按存储快照展示真实状态文字，绝不编造不存在的句号或课程名。
                 SpeakerGroupRow(title: row.title, subtitle: row.statusText, symbol: "book")
             }

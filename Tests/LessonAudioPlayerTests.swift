@@ -157,4 +157,141 @@ final class LessonAudioPlayerTests: XCTestCase {
         lessonAudio.cycleLoopMode()
         XCTAssertEqual(lessonAudio.loopMode, .off)
     }
+
+    /// 回归测试（根因 1A）：
+    /// 同句内连续推进 `LessonModel.updatePlaybackPosition`（模拟 250ms 音频播放 tick）时，
+    /// `model.positionMs` 正常更新，但 `LessonModel.objectWillChange` 触发次数必须严格为 0，
+    /// 只有跨句改变 `currentSentenceIndex` / `highlightedSentenceIndex` 时才触发 SwiftUI 重绘。
+    func testUpdatingPlaybackPositionWithinSameSentenceDoesNotTriggerLessonModelRedraw() async throws {
+        let lessonJSON = """
+        {"id":"10","courseId":"7","title":"Thirteen Equals One","version":1,"sentences":[
+          {"text":"Our vicar is always raising money.","translation":"我们的牧师总在募捐。","startMs":0,"endMs":3000},
+          {"text":"He has never managed to get enough.","translation":"他从未筹到足够的钱。","startMs":3000,"endMs":6000}
+        ],"progress":{"contentVersion":1,"sentenceIndex":0,"positionMs":0,"completed":false}}
+        """
+        let harness = try NetworkTestHarness { request in
+            switch request.url?.path {
+            case "/api/v1/lessons/10":
+                return MockHTTPResponse(chunks: [Data(lessonJSON.utf8)])
+            case "/api/v1/lessons/10/media":
+                return MockHTTPResponse(statusCode: 204)
+            case "/api/v1/me/lessons/10/progress":
+                return MockHTTPResponse(statusCode: 204)
+            default:
+                return MockHTTPResponse(statusCode: 404)
+            }
+        }
+        let service = lessonsTestService(harness)
+        let model = LessonModel(lessonId: "10", service: service)
+        await model.activate()
+        XCTAssertEqual(model.currentSentenceIndex, 0)
+        XCTAssertEqual(model.highlightedSentenceIndex, 0)
+
+        var objectWillChangeCount = 0
+        let cancellable = model.objectWillChange.sink { _ in
+            objectWillChangeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        // 模拟同一句（0...3000ms）内每 250ms 连续推进 10 次位置。
+        for ms in stride(from: 250, through: 2_500, by: 250) {
+            model.updatePlaybackPosition(ms)
+            XCTAssertEqual(model.positionMs, ms)
+        }
+        XCTAssertEqual(objectWillChangeCount, 0, "同句内更新 positionMs 不应触发 LessonModel.objectWillChange")
+
+        // 跨入第 2 句（3000...6000ms）时，currentSentenceIndex 与 highlightedSentenceIndex 变化，应正常触发重绘。
+        model.updatePlaybackPosition(3_250)
+        XCTAssertEqual(model.currentSentenceIndex, 1)
+        XCTAssertEqual(model.highlightedSentenceIndex, 1)
+        XCTAssertGreaterThan(objectWillChangeCount, 0, "跨句切换高亮时必须触发视图刷新")
+
+        // 在第 2 句内继续推进，objectWillChange 计数不再增加。
+        let countAfterCrossSentence = objectWillChangeCount
+        model.updatePlaybackPosition(3_500)
+        model.updatePlaybackPosition(4_000)
+        XCTAssertEqual(model.positionMs, 4_000)
+        XCTAssertEqual(objectWillChangeCount, countAfterCrossSentence)
+
+        // 退出测试前先停用模型并排空进度保存队列，防止节流任务在 NetworkTestHarness 释放后访问已失效的 URLSession。
+        model.deactivate()
+        await service.progressSaver(lessonId: "10").flush()
+    }
+
+    /// 回归测试（问题一端到端状态机）：
+    /// 模拟课文播放中点击「听写」（`suspend()` -> `deactivate()` -> `prepareDictationModel` -> `DictationPlaybackModel.load()`），
+    /// 验证交接干净无阻塞、草稿跨往返保留，且版本变化或新登录会话自动隔离旧草稿。
+    func testLessonToDictationHandoffPreservesDraftAcrossRoundTripsAndIsolatesSessions() async throws {
+        let lessonJSON = """
+        {"id":"10","courseId":"7","title":"Thirteen Equals One","version":2,"sentences":[
+          {"text":"Hello, world!","translation":"你好，世界！","startMs":0,"endMs":1000},
+          {"text":"Good morning.","translation":"早上好。","startMs":1000,"endMs":2000}
+        ],"progress":{"contentVersion":2,"sentenceIndex":1,"positionMs":1200,"completed":false}}
+        """
+        let harness = try NetworkTestHarness { request in
+            switch request.url?.path {
+            case "/api/v1/lessons/10":
+                return MockHTTPResponse(chunks: [Data(lessonJSON.utf8)])
+            case "/api/v1/lessons/10/media":
+                return MockHTTPResponse(statusCode: 204)
+            case "/api/v1/me/lessons/10/progress":
+                return MockHTTPResponse(statusCode: 204)
+            default:
+                return MockHTTPResponse(statusCode: 404)
+            }
+        }
+        let service = lessonsTestService(harness)
+        let lessonModel = LessonModel(lessonId: "10", service: service)
+        await lessonModel.activate()
+        let lesson = try XCTUnwrap(lessonModel.lesson)
+        XCTAssertEqual(lessonModel.currentSentenceIndex, 1)
+
+        // 1. 模拟课文播放中点击顶栏「听写」：准备听写模型 -> 暂停课文 -> 失活离页。
+        let firstDictation = service.prepareDictationModel(
+            lesson: lesson,
+            explicitSentenceIndex: nil,
+            currentSentenceIndex: lessonModel.currentSentenceIndex
+        )
+        XCTAssertEqual(firstDictation.sentenceIndex, 1, "顶栏进入听写应自动对齐当前阅读句")
+        lessonModel.suspend()
+        lessonModel.deactivate()
+        XCTAssertFalse(lessonModel.isActive)
+        XCTAssertFalse(lessonModel.audio.isPlaying)
+
+        // 2. 听写页挂载播放模型并写入作答草稿。
+        let reading = TTSReadingModel(status: { true }, prepare: { _, _, _, _ in
+            // 仅验证能力检查与播放模型状态，不依赖真实音频硬件。
+            DummyDictationPlaybackGroup()
+        })
+        let playback = DictationPlaybackModel(lesson: lesson, service: service, reading: reading)
+        await playback.load()
+        XCTAssertTrue(playback.hasLoaded)
+        firstDictation.updateAnswer("Good morn")
+        playback.deactivate()
+
+        // 3. 返回课文再次从顶栏打开听写：应命中缓存的同一实例并保留未提交草稿。
+        let cached = service.dictationModel(lessonId: lesson.id, version: lesson.version)
+        XCTAssertTrue(cached === firstDictation)
+        let secondDictation = service.prepareDictationModel(
+            lesson: lesson,
+            explicitSentenceIndex: nil,
+            currentSentenceIndex: 0
+        )
+        XCTAssertTrue(secondDictation === firstDictation, "同课文同版本往返应复用同一 DictationModel")
+        XCTAssertEqual(secondDictation.sentenceIndex, 1, "已有草稿时不应被课文当前句覆盖")
+        XCTAssertEqual(secondDictation.answer, "Good morn")
+
+        // 4. 新建另一个登录会话的 LessonsService 不得共享上一账号的听写草稿。
+        let anotherSessionService = lessonsTestService(harness)
+        XCTAssertNil(anotherSessionService.dictationModel(lessonId: lesson.id, version: lesson.version))
+
+        // 退出测试前排空进度保存队列，避免节流定时器在 harness 释放后访问已失效的 URLSession。
+        await service.progressSaver(lessonId: "10").flush()
+    }
+}
+
+@MainActor
+private final class DummyDictationPlaybackGroup: TTSPlaybackGroup {
+    func play() {}
+    func dispose() {}
 }

@@ -75,9 +75,11 @@ final class ChatLiveRecorder: LessonRecordingDevice, ChatLivePreviewRecording {
         stoppedDuration = nil
         lastPreview = ""
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: .defaultToSpeaker)
-            try session.setActive(true)
+            try AudioSessionCoordinator.shared.activate(
+                category: .playAndRecord,
+                mode: .default,
+                options: .defaultToSpeaker
+            )
             ownsSession = true
             let engine = AVAudioEngine()
             self.engine = engine
@@ -250,7 +252,7 @@ final class ChatLiveRecorder: LessonRecordingDevice, ChatLivePreviewRecording {
         recognitionTask = nil
         recognizer = nil
         if ownsSession {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            AudioSessionCoordinator.shared.scheduleDeactivate()
             ownsSession = false
         }
     }
@@ -271,7 +273,7 @@ final class ChatLiveRecorder: LessonRecordingDevice, ChatLivePreviewRecording {
         if hasInputTap { engine?.inputNode.removeTap(onBus: 0) }
         capture?.close()
         recognitionTask?.cancel()
-        if ownsSession { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        if ownsSession { AudioSessionCoordinator.shared.scheduleDeactivate() }
     }
 }
 

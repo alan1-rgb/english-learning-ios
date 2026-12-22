@@ -39,8 +39,11 @@ final class LessonAudioPlayer: ObservableObject {
     // nil 代表原有的整段播放；普通课文调用无需传入这个可选参数。
     private var playbackEndMs: Int?
     private var ownsAudioSession = false
+    /// 音频会话协调器：负责取消旧的延迟停用并把 `setActive(false)` 移到后台串行队列防抖执行。
+    private let audioSession: AudioSessionCoordinator
 
-    init() {
+    init(audioSession: AudioSessionCoordinator = .shared) {
+        self.audioSession = audioSession
         // 每四分之一秒更新一次高亮即可；保存另有节流，不会每个播放 tick 都请求服务器。
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 4), queue: .main
@@ -171,6 +174,9 @@ final class LessonAudioPlayer: ObservableObject {
         // 允许定位完成，但清除自动播放意图；系统暂时失活时不会丢失尚未恢复的位置。
         // 已经暂停后，用户可能手动选了无时间轴的句子；再次 pause 不能用旧音频位置覆盖它。
         let shouldSample = playAfterSeek || isPlaying || player.timeControlStatus != .paused
+        if isPlaying {
+            CrashLogStore.shared.recordBreadcrumb("lesson:audio.pause")
+        }
         playAfterSeek = false
         player.pause()
         if shouldSample, isReady, !isSeeking { updatePosition(player.currentTime()) }
@@ -231,7 +237,12 @@ final class LessonAudioPlayer: ObservableObject {
         endObserver = nil
         failureObserver = nil
         player.replaceCurrentItem(with: nil)
-        if let fileURL = fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        // 临时音频文件删除属于磁盘 I/O，移到后台低优先级队列执行，避免在页面转场帧阻塞主线程。
+        if let fileURL = fileURL {
+            DispatchQueue.global(qos: .utility).async {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+        }
         fileURL = nil
         isReady = false
         errorMessage = nil
@@ -250,9 +261,8 @@ final class LessonAudioPlayer: ObservableObject {
         }
         onWillPlay?()
         do {
-            // 使用系统播放会话，即使静音开关开启也能听课；本阶段不声明后台播放能力。
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try AVAudioSession.sharedInstance().setActive(true)
+            // 使用系统播放会话，即使静音开关开启也能听课；经由协调器激活，取消任何待执行的延迟停用。
+            try audioSession.activate(category: .playback, mode: .spokenAudio)
             ownsAudioSession = true
             // 每次恢复或定位后都显式使用选择的倍速；普通 play() 会恢复成 1 倍速。
             player.playImmediately(atRate: rate)
@@ -260,6 +270,7 @@ final class LessonAudioPlayer: ObservableObject {
             // 避免周期 tick 提前把 isPlaying 改成 false 后漏掉一次循环。pause() 会清除此意图。
             playAfterSeek = true
             isPlaying = true
+            CrashLogStore.shared.recordBreadcrumb("lesson:audio.play")
         } catch {
             fail()
         }
@@ -267,8 +278,8 @@ final class LessonAudioPlayer: ObservableObject {
 
     private func releaseAudioSession() {
         guard ownsAudioSession else { return }
-        // 仅释放本播放器激活的会话，让此前被中断的音乐 App 有机会恢复。
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        // 仅通知协调器在后台队列延迟停用会话：既不阻塞主线程，也能在立刻切入听写播放时被自动合并取消。
+        audioSession.scheduleDeactivate()
         ownsAudioSession = false
     }
 
@@ -289,12 +300,16 @@ final class LessonAudioPlayer: ObservableObject {
         // 回调闭包只弱引用播放器；移除观察者并暂停，避免页面释放后继续发声或持有文件。
         player.pause()
         if ownsAudioSession {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            audioSession.scheduleDeactivate()
         }
         if let observer = timeObserver { player.removeTimeObserver(observer) }
         statusObserver?.invalidate()
         if let observer = endObserver { NotificationCenter.default.removeObserver(observer) }
         if let observer = failureObserver { NotificationCenter.default.removeObserver(observer) }
-        if let fileURL = fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        if let fileURL = fileURL {
+            DispatchQueue.global(qos: .utility).async {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+        }
     }
 }

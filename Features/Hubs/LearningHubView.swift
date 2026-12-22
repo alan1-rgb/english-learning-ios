@@ -182,6 +182,8 @@ struct HubDestinationSheet: View {
     let dependencies: LearningHubDependencies
     let studyNotice: String?
     let close: () -> Void
+    /// 聚合弹层内无自有导航栈的子页（如学习历史）统一使用路径驱动的 `NavigationStack(path:)`。
+    @State private var sheetPath = NavigationPath()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -207,8 +209,8 @@ struct HubDestinationSheet: View {
             if route.destination.providesNavigationStack {
                 destination
             } else {
-                // 无导航容器的页面需要一个栈，才能继续使用页面内的 NavigationLink（如学习历史进入生词本/统计）与系统返回。
-                NavigationStack {
+                // 无导航容器的页面需要一个栈，才能继续使用页面内的值类型 NavigationLink（学习历史→课文→听写/设置/查词）。
+                NavigationStack(path: $sheetPath) {
                     destination
                         .navigationDestination(for: AppRoute.self) { appRoute in
                             AppDestinationView(
@@ -222,6 +224,32 @@ struct HubDestinationSheet: View {
                                 today: dependencies.today
                             )
                         }
+                        .navigationDestination(for: LessonsRoute.self) { lessonsRoute in
+                            switch lessonsRoute {
+                            case .course(let course):
+                                CourseLessonsView(
+                                    course: course,
+                                    service: dependencies.lessons,
+                                    history: dependencies.history
+                                )
+                            case let .lesson(lessonId, courseId, courseTitle):
+                                LessonView(
+                                    lessonId: lessonId,
+                                    courseId: courseId,
+                                    courseTitle: courseTitle,
+                                    service: dependencies.lessons
+                                )
+                            }
+                        }
+                        .navigationDestination(for: LessonReaderDestination.self) { readerDestination in
+                            LessonReaderDestinationView(
+                                destination: readerDestination,
+                                service: dependencies.lessons
+                            )
+                        }
+                }
+                .environment(\.pushLessonReaderDestination) { readerDestination in
+                    sheetPath.append(readerDestination)
                 }
             }
         }

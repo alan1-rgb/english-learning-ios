@@ -12,7 +12,10 @@ final class LessonModel: ObservableObject {
     @Published private(set) var audioErrorMessage: String?
     @Published private(set) var currentSentenceIndex = 0
     @Published private(set) var highlightedSentenceIndex: Int?
-    @Published private(set) var positionMs = 0
+    /// 当前音频播放毫秒位置（仅供进度保存、单句循环边界计算与单测读取）：
+    /// 全仓库没有任何 SwiftUI 视图直接渲染 `LessonModel.positionMs`（底部播放器只显示句号），
+    /// 去掉 `@Published` 可避免每 250ms 播放 tick 无意义重绘整棵 `LessonReaderContent` 视图树。
+    private(set) var positionMs = 0
     @Published private(set) var completed = false
     // completed 立即保留用户意图；另外两项区分保存中和待重试，避免把网络失败伪装成已同步。
     @Published private(set) var isSavingCompletion = false
@@ -198,6 +201,8 @@ final class LessonModel: ObservableObject {
             examples.close()
             explanation.close()
             self.lesson = lesson
+            // 记录脱敏面包屑（绝不包含课文 ID 或标题），便于主线程挂死看门狗定位卡死现场。
+            CrashLogStore.shared.recordBreadcrumb("lesson:open")
             // 正文成功打开后立即写历史；失败或离页的请求不会制造虚假的浏览记录。
             service.recordOpened(lesson)
             saver.prepare(contentVersion: lesson.version)
@@ -370,10 +375,19 @@ final class LessonModel: ObservableObject {
         } else {
             index = LessonTimeline.sentenceIndex(at: highlightPosition, sentences: lesson.sentences)
         }
-        highlightedSentenceIndex = index
+        // 仅当高亮句、当前句或完成状态真正变化时才赋值给 @Published 属性：
+        // Swift 的 @Published 在每次赋值（哪怕值相同）时都会发出 objectWillChange，
+        // 加上相等性守卫后，同句内每 250ms 的播放位置推进将零次触发阅读页重绘。
+        if highlightedSentenceIndex != index {
+            highlightedSentenceIndex = index
+        }
         // 音频间隙没有高亮，但保存最近有效句索引；不能把“不在某句内”编码成非法的 -1。
-        if let index = index { currentSentenceIndex = index }
-        if audio.durationMs > 0, positionMs >= audio.durationMs { completed = true }
+        if let index = index, currentSentenceIndex != index {
+            currentSentenceIndex = index
+        }
+        if audio.durationMs > 0, positionMs >= audio.durationMs, !completed {
+            completed = true
+        }
         scheduleProgress()
     }
 

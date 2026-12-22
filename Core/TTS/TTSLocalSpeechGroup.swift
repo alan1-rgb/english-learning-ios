@@ -29,8 +29,8 @@ final class TTSLocalSpeechGroup: NSObject, TTSPlaybackGroup, AVSpeechSynthesizer
         guard !disposed, !requested else { return }
         requested = true
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try AVAudioSession.sharedInstance().setActive(true)
+            // 经由 AudioSessionCoordinator 激活会话，并取消尚未执行的延迟停用任务。
+            try AudioSessionCoordinator.shared.activate(category: .playback, mode: .spokenAudio)
             ownsSession = true
             let utterance = AVSpeechUtterance(string: text)
             // 聊天支持中英文回复。根据本组文字选系统语音，不需要访问服务端或下载凭据。
@@ -51,7 +51,8 @@ final class TTSLocalSpeechGroup: NSObject, TTSPlaybackGroup, AVSpeechSynthesizer
         synthesizer.delegate = nil
         synthesizer.stopSpeaking(at: .immediate)
         if ownsSession {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            // 停用交由后台协调器防抖执行，避免在主线程同步阻塞等待 mediaserverd。
+            AudioSessionCoordinator.shared.scheduleDeactivate()
             ownsSession = false
         }
     }

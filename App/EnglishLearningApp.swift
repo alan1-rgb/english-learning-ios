@@ -26,8 +26,9 @@ struct EnglishLearningApp: App {
         }
         self.debugSeed = nil
         #endif
-        // 生产及普通调试启动时挂载轻量崩溃日志存储（测试宿主与 --debug-seed 模式会自动跳过）。
+        // 生产及普通调试启动时挂载轻量崩溃日志存储与前台主线程挂死看门狗（测试宿主与 --debug-seed 模式会自动跳过）。
         CrashLogStore.shared.install()
+        MainThreadWatchdog.shared.start()
         // 生产环境只创建一份 Keychain 存储，登录写入和后续 Bearer 读取使用同一个实例。
         _displayPreferences = ObservedObject(wrappedValue: .shared)
         let tokenStore = KeychainTokenStore()

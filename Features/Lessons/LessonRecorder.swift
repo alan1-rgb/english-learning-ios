@@ -277,11 +277,14 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
         let session = AVAudioSession.sharedInstance()
         if forRecording {
             // playAndRecord 支持麦克风输入；defaultToSpeaker 避免切换回放时默认走听筒。
-            try session.setCategory(.playAndRecord, mode: .default, options: .defaultToSpeaker)
+            try AudioSessionCoordinator.shared.activate(
+                category: .playAndRecord,
+                mode: .default,
+                options: .defaultToSpeaker
+            )
         } else {
-            try session.setCategory(.playback, mode: .spokenAudio)
+            try AudioSessionCoordinator.shared.activate(category: .playback, mode: .spokenAudio)
         }
-        try session.setActive(true)
         ownsAudioSession = true
 
         let generation = UUID()
@@ -315,9 +318,8 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
         interruptionObserver = nil
         sessionGeneration = nil
         guard ownsAudioSession else { return }
-        // 只释放本设备成功激活的会话；notifyOthersOnDeactivation 允许其他应用恢复声音。
-        // 中断时系统可能已经停用会话，释放失败不能掩盖录音的原始错误或删除已保存的文件。
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        // 停用统一交由协调器后台延迟执行，避免在主线程同步阻塞等待 mediaserverd。
+        AudioSessionCoordinator.shared.scheduleDeactivate()
         ownsAudioSession = false
     }
 
@@ -343,7 +345,7 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
         player?.delegate = nil
         player?.stop()
         if ownsAudioSession {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            AudioSessionCoordinator.shared.scheduleDeactivate()
         }
         // 不调用 deleteRecording 或 removeItem；录音文件的生命周期由模型管理。
     }
