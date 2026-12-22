@@ -1,23 +1,48 @@
 name: iOS XCTest
 
 # PR 验收只运行工程校验和 Simulator 单测；本工作流没有 archive、IPA、签名或发布步骤。
+# 遵循方案 A：不监听 push: main，PR 走增量/安全全量回退，发版前手动触发 workflow_dispatch 全量验收。
 on:
   pull_request:
     branches: [main]
-  # PR 事件未生成 run 时，允许维护者手动运行同一套校验与 XCTest。
+  # 允许维护者手动运行全量（默认）、按与 main 差异增量，或指定测试类的 XCTest。
   workflow_dispatch:
+    inputs:
+      scope:
+        description: '测试范围：full（全量，默认）/ incremental（按与 main 差异增量）/ custom（指定测试类）'
+        required: false
+        default: full
+        type: choice
+        options:
+          - full
+          - incremental
+          - custom
+      only_testing:
+        description: '仅 scope=custom 时生效：逗号分隔的测试类名（如 LessonAudioPlayerTests,StudyGestureTests）'
+        required: false
+        default: ''
+        type: string
+      parallel_workers:
+        description: '并发模拟器数：1（串行，默认稳定）/ 2（实验性并行测试，用于评估加速与抖动）'
+        required: false
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '2'
 
 permissions:
   contents: read
 
+# PR 推送新提交时自动取消旧运行；手动 dispatch 按分支名隔离且不互相取消。
 concurrency:
-  group: ios-tests-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ios-tests-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     # 使用 Intel 托管机器避开 macOS arm64 容量不足造成的长时间排队；
-    # 下方仍按已安装 SDK 动态创建 Simulator，完整执行相同 XCTest，不涉及 IPA。
+    # 下方仍按已安装 SDK 动态创建 Simulator，执行对应范围的 XCTest，不涉及 IPA。
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -26,6 +51,8 @@ jobs:
           # 测试实际提交的分支版本，结果可直接对应 PR 的 head SHA。
           # 手动 dispatch 没有 pull_request payload，改用触发该 workflow 的分支 ref。
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          # 完整拉取历史，确保 git diff 三点差异可以可靠计算变更文件。
+          fetch-depth: 0
           persist-credentials: false
 
       - name: 校验工程与资源
@@ -33,6 +60,49 @@ jobs:
           python3 -m venv /tmp/scaffold-venv
           /tmp/scaffold-venv/bin/pip install PyYAML
           /tmp/scaffold-venv/bin/python -I Scripts/validate_scaffold.py .
+          # 运行增量判定脚本的单元测试与仓库零孤儿守卫，防止映射表漂移。
+          python3 -I -m unittest discover -s Scripts -p 'test_select_xctest_targets.py' -v
+
+      - name: 计算本次 XCTest 范围
+        id: test_plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUT_SCOPE: ${{ inputs.scope || '' }}
+          INPUT_ONLY_TESTING: ${{ inputs.only_testing || '' }}
+          PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
+        run: |
+          mkdir -p build
+          SELECT_ARGS=(
+            --repo-root .
+            --plan-file build/xctest-plan.json
+            --args-file build/only-testing-args.txt
+            --github-output "$GITHUB_OUTPUT"
+            --summary-file "$GITHUB_STEP_SUMMARY"
+            --parallel-workers "$PARALLEL_WORKERS"
+          )
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # 如果 main 在 PR 切出后有新提交，补充抓取 base SHA 以保证三点 diff 可用；
+            # 抓取失败时由脚本内部 Fail-Safe 自动回退全量，不会漏测。
+            if [ -n "$PR_BASE_SHA" ] && ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$PR_BASE_SHA" || true
+            fi
+            SELECT_ARGS+=(--mode auto --base-ref "$PR_BASE_SHA" --head-ref "$PR_HEAD_SHA")
+          elif [ "$INPUT_SCOPE" = "incremental" ]; then
+            if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
+              git fetch --no-tags origin main:refs/remotes/origin/main || true
+            fi
+            SELECT_ARGS+=(--mode auto --base-ref origin/main --head-ref HEAD)
+          elif [ "$INPUT_SCOPE" = "custom" ]; then
+            SELECT_ARGS+=(--mode custom --only-testing "$INPUT_ONLY_TESTING")
+          else
+            # workflow_dispatch 默认执行全量 XCTest
+            SELECT_ARGS+=(--mode full)
+          fi
+
+          python3 -I Scripts/select_xctest_targets.py "${SELECT_ARGS[@]}"
 
       - name: 生成 XCTest 工程
         run: |
@@ -80,23 +150,57 @@ jobs:
               raise SystemExit('没有可用的 iPhone Simulator，不能跳过 XCTest。')
           PY
 
-      - name: 执行全部 XCTest
+      - name: 执行 XCTest
         id: xctest
         env:
           TEST_DESTINATION: ${{ steps.simulator.outputs.destination }}
+          TEST_SCOPE: ${{ steps.test_plan.outputs.scope }}
+          ONLY_TESTING_ARGS_FILE: ${{ steps.test_plan.outputs.args_file }}
+          PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
         run: |
-          # test 会真正启动模拟器执行全部测试；不使用 build-for-testing 冒充验收成功。
-          xcodebuild test \
-            -project EnglishLearning.xcodeproj \
-            -scheme EnglishLearning \
-            -configuration Debug \
-            -destination "$TEST_DESTINATION" \
-            -parallel-testing-enabled NO \
-            -derivedDataPath "$PWD/build/TestDerivedData" \
+          # 从参数文件逐行加载 -only-testing 列表（使用 while read 兼容 macOS 默认 bash 3.2）。
+          # full 模式下参数文件为空，xcodebuild test 自动运行全部 XCTest。
+          ONLY_TESTING_ARGS=()
+          if [ -n "$ONLY_TESTING_ARGS_FILE" ] && [ -f "$ONLY_TESTING_ARGS_FILE" ]; then
+            while IFS= read -r arg; do
+              if [ -n "$arg" ]; then
+                ONLY_TESTING_ARGS+=("$arg")
+              fi
+            done < "$ONLY_TESTING_ARGS_FILE"
+          fi
+
+          # 默认保持串行（1）避免 Intel 宿主机多模拟器竞争抖动；仅手动选 2 时启用实验性并行。
+          if [ "$PARALLEL_WORKERS" = "2" ]; then
+            PARALLEL_ARGS=(-parallel-testing-enabled YES -parallel-testing-worker-count 2)
+          else
+            PARALLEL_ARGS=(-parallel-testing-enabled NO)
+          fi
+
+          # test 会真正启动模拟器执行测试；不使用 build-for-testing 冒充验收成功。
+          CMD=(
+            xcodebuild test
+            -project EnglishLearning.xcodeproj
+            -scheme EnglishLearning
+            -configuration Debug
+            -destination "$TEST_DESTINATION"
+            "${PARALLEL_ARGS[@]}"
+            -derivedDataPath "$PWD/build/TestDerivedData"
             -resultBundlePath "$PWD/build/XCTest.xcresult"
+          )
+          if [ "${#ONLY_TESTING_ARGS[@]}" -gt 0 ]; then
+            CMD+=("${ONLY_TESTING_ARGS[@]}")
+          fi
+
+          echo "执行 XCTest（scope=${TEST_SCOPE}, parallel_workers=${PARALLEL_WORKERS}, only-testing 参数数=${#ONLY_TESTING_ARGS[@]}）"
+          "${CMD[@]}"
 
       - name: 汇总测试计数
         if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
+        env:
+          TEST_SCOPE: ${{ steps.test_plan.outputs.scope }}
+          TEST_CLASS_COUNT: ${{ steps.test_plan.outputs.test_class_count }}
+          TOTAL_TEST_CLASS_COUNT: ${{ steps.test_plan.outputs.total_test_class_count }}
+          PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
         run: |
           xcrun xcresulttool get test-results summary --path build/XCTest.xcresult > build/xctest-summary.json
           python3 -I - <<'PY'
@@ -107,7 +211,14 @@ jobs:
           result = json.loads(Path('build/xctest-summary.json').read_text())
           total, passed, failed, skipped = [result[key] for key in
               ('totalTestCount', 'passedTests', 'failedTests', 'skippedTests')]
-          summary = f'XCTest：总计 {total}，通过 {passed}，失败 {failed}，跳过 {skipped}。'
+          scope = os.environ.get('TEST_SCOPE', 'unknown')
+          class_count = os.environ.get('TEST_CLASS_COUNT', '?')
+          total_classes = os.environ.get('TOTAL_TEST_CLASS_COUNT', '?')
+          workers = os.environ.get('PARALLEL_WORKERS', '1')
+          summary = (
+              f'XCTest（scope={scope}，测试类 {class_count}/{total_classes}，并发={workers}）：'
+              f'总计 {total}，通过 {passed}，失败 {failed}，跳过 {skipped}。'
+          )
           print(summary)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
               output.write(summary + '\n')
@@ -124,5 +235,7 @@ jobs:
           path: |
             build/XCTest.xcresult
             build/xctest-summary.json
+            build/xctest-plan.json
+            build/only-testing-args.txt
           if-no-files-found: error
           retention-days: 14
