@@ -13,7 +13,7 @@ enum AppRoute: String, Hashable {
     case offlineStatus
     case settings
 
-    /// 离线内容与导入提示的真实 iOS 说明文案；弹层与兜底路由共用同一份文案，避免两处不同步。
+    /// 仅「导入提示」保留底部说明弹层；「离线内容」已升级为直连 `OfflineCacheStore` 的真实二级页面。
     var noticeContent: AppNavigationNotice? {
         switch self {
         case .importHelp:
@@ -22,14 +22,6 @@ enum AppRoute: String, Hashable {
                 title: "导入提示",
                 symbol: "info.circle",
                 message: "请在 Web 端登录同一账号并导入学习内容。iOS 端暂不支持导入。"
-            )
-        case .offlineStatus:
-            // 这里只说明功能状态，不把系统临时缓存当作可用的离线下载内容，也不请求下载接口。
-            return AppNavigationNotice(
-                id: rawValue,
-                title: "离线内容",
-                symbol: "wifi.slash",
-                message: "离线下载暂未开放。目前查看学习内容需要网络连接。"
             )
         default:
             return nil
@@ -115,9 +107,10 @@ struct AppDestinationView: View {
     let history: LessonHistoryStore
     let showAllCourses: () -> Void
     let showChatHistory: () -> Void
-    /// 可选的切换学习 Tab 闭包与今日摘要模型：默认值为 nil 以兼容只需基础路由的调用点。
+    /// 可选的切换学习 Tab 闭包、今日摘要模型与离线缓存仓库：默认值为 nil 以兼容只需基础路由的调用点。
     var showStudy: (() -> Void)? = nil
     var today: TodayModel? = nil
+    var offlineCache: OfflineCacheStore? = nil
 
     var body: some View {
         switch route {
@@ -138,10 +131,13 @@ struct AppDestinationView: View {
             NotebookView(service: NotebookService(client: client))
         case .wordbook:
             WordbookView(service: WordbookService(client: client))
-        case .importHelp, .offlineStatus:
+        case .importHelp:
             // 保留旧路由的兜底页面，确保通过 NavigationLink(value:) 直接跳转时仍可展示真实说明并返回。
             let content = route.noticeContent
             notice(title: content?.title ?? "", message: content?.message ?? "")
+        case .offlineStatus:
+            // 直连当前账号的 OfflineCacheStore；未注入时由宿主安全持有一个未绑定实例，避免重绘反复重建。
+            OfflineContentRouteHost(store: offlineCache)
         case .settings:
             SettingsView(service: SettingsService(client: client))
         }
@@ -152,5 +148,16 @@ struct AppDestinationView: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .accessibilityIdentifier("destination.\(route.rawValue)")
+    }
+}
+
+/// 离线内容路由宿主：有外部注入的账号仓库时直接透传，缺省（孤立预览/旧测试）时用 `@StateObject` 持有稳定的未绑定实例。
+@MainActor
+private struct OfflineContentRouteHost: View {
+    let store: OfflineCacheStore?
+    @StateObject private var fallbackStore = OfflineCacheStore()
+
+    var body: some View {
+        OfflineContentView(store: store ?? fallbackStore)
     }
 }
