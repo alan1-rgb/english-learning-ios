@@ -139,29 +139,98 @@ final class LessonSpeakingReferenceModel: ObservableObject {
 
     private func prepareSource(resources: UUID) async throws {
         do {
+            var offlinePreparedFile: LessonAudioPreparedFile?
+            var capturedWriteToken: OfflineCacheWriteToken?
+
             if case .unknown = mediaState {
-                let media = try await service.media(lessonId: lesson.id)
-                try validateResources(resources)
-                if let media = media {
-                    guard media.lessonId == lesson.id else { throw APIError.invalidResponse }
-                    mediaState = .available(media)
-                } else {
+                // 先确认媒体元数据并立即写入 mediaState：即使后续下载阶段失败，重试仍能复用 mediaId，不重查 `/media`。
+                let metadata = try await service.resolveLessonMediaMetadata(lessonId: lesson.id)
+                do {
+                    try validateResources(resources)
+                } catch {
+                    if case .offline(_, let file) = metadata {
+                        file.releaseByOwnership()
+                    }
+                    throw error
+                }
+                switch metadata {
+                case .none:
                     mediaState = .missing
+                case .online(let media, let token):
+                    mediaState = .available(media)
+                    capturedWriteToken = token
+                case .offline(let media, let file):
+                    mediaState = .available(media)
+                    offlinePreparedFile = file
                 }
             }
-            guard case .available(let media) = mediaState else { return }
-            // 统一复用当前账号缓存与流式边下边播入口，从课文点开跟读听原句命中缓存零重复下载。
-            let source = try service.prepareAudioSource(media: media)
-            // 解析完成到播放器接管之间，若页面退出则立即取消未接管的流式句柄并清理临时文件。
-            do {
-                try validateResources(resources)
-            } catch {
-                if case .streaming(let handle) = source { handle.cancel() }
-                throw error
+
+            guard case .available(let resolvedMedia) = mediaState else { return }
+
+            let source: LessonAudioSource
+            let isOfflineFallback: Bool
+            if let offlinePreparedFile {
+                source = .preparedFile(offlinePreparedFile)
+                isOfflineFallback = true
+            } else {
+                // 在线优先命中 O1 缓存（零下载流量、`.borrowedCached` + pin），未命中则流式边下边播并在收完后写穿 O1。
+                let preparedSource = try await service.prepareLessonAudioSource(
+                    for: resolvedMedia,
+                    lessonId: lesson.id,
+                    lessonTitle: lesson.title,
+                    contentVersion: lesson.version,
+                    capturedToken: capturedWriteToken
+                )
+                do {
+                    try validateResources(resources)
+                } catch {
+                    preparedSource.releaseByOwnership()
+                    throw error
+                }
+                source = preparedSource
+                isOfflineFallback = false
             }
+
             // 关键约束：缓存准备永远不携带自动播放意图。stop 即使发生在 prepare 的 await
             // 期间，后续就绪回调也只能停在 0；真正的单句开播必须经过 play 的代次校验。
-            try await audio.prepare(source: source, positionMs: 0, playWhenReady: false)
+            do {
+                try await audio.prepare(source: source, positionMs: 0, playWhenReady: false)
+                if case .streaming(let handle) = source {
+                    await handle.waitForCacheCommitIfFullyDownloaded()
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // 坏音频缓存自愈闭环：`.borrowedCached` 解码失败时自动清理损坏条目并在联网时流式重下一次。
+                guard source.isBorrowedCachedFile else {
+                    throw error
+                }
+                audio.reset()
+                await service.invalidateCachedLessonAudio(lessonId: lesson.id, mediaId: resolvedMedia.id)
+                guard !isOfflineFallback else {
+                    // 离线回落音频本身已损坏并清理：重置 mediaState，确保用户联网重试时重新查询真实服务端媒体。
+                    mediaState = .unknown
+                    throw error
+                }
+                try validateResources(resources)
+                let healedSource = try await service.prepareLessonAudioSource(
+                    for: resolvedMedia,
+                    lessonId: lesson.id,
+                    lessonTitle: lesson.title,
+                    contentVersion: lesson.version,
+                    bypassCache: true
+                )
+                do {
+                    try validateResources(resources)
+                } catch {
+                    healedSource.releaseByOwnership()
+                    throw error
+                }
+                try await audio.prepare(source: healedSource, positionMs: 0, playWhenReady: false)
+                if case .streaming(let handle) = healedSource {
+                    await handle.waitForCacheCommitIfFullyDownloaded()
+                }
+            }
             try validateResources(resources)
         } catch {
             if resourceGeneration == resources {
@@ -179,7 +248,7 @@ final class LessonSpeakingReferenceModel: ObservableObject {
     }
 
     deinit {
-        // 播放器自己的析构负责停声并删除接管的文件；这里取消仍未完成的网络任务。
+        // 播放器自己的析构负责停声并按所有权清理接管的音源；这里取消仍未完成的网络任务。
         loadTask?.cancel()
     }
 }

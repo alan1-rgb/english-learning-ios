@@ -1,0 +1,511 @@
+"""增量 XCTest 选择脚本（Scripts/select_xctest_targets.py）的单元测试与仓库守卫。
+
+可在 Linux 与 macOS 上离线运行：
+    python3 -I -m unittest discover -s Scripts -p 'test_select_xctest_targets.py' -v
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import select_xctest_targets as selector
+
+
+# 仓库根目录：Scripts/test_select_xctest_targets.py 的上一级目录
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class RepositoryConsistencyGuardTests(unittest.TestCase):
+    """仓库一致性守卫：防止未来新增 Feature 模块或测试文件后漏配映射表。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        # 只扫描一次真实 Tests/ 目录，供本测试类所有守卫用例复用
+        cls.inventory = selector.scan_test_inventory(ROOT)
+
+    def test_every_feature_directory_is_registered(self) -> None:
+        """真实 Features/ 下的每个子目录都必须登记在 FEATURE_MODULE_MAP 中，反之亦然。"""
+        features_dir = ROOT / "Features"
+        actual_modules = {p.name for p in features_dir.iterdir() if p.is_dir()}
+        mapped_modules = set(selector.FEATURE_MODULE_MAP.keys())
+        self.assertEqual(
+            actual_modules,
+            mapped_modules,
+            msg=(
+                f"Features/ 目录与 FEATURE_MODULE_MAP 不一致："
+                f"未登记={sorted(actual_modules - mapped_modules)}，"
+                f"多余={sorted(mapped_modules - actual_modules)}"
+            ),
+        )
+
+    def test_all_referenced_test_files_exist_and_have_xctest_cases(self) -> None:
+        """映射表与 CORE_APP_TEST_FILES 引用的所有精确测试文件都必须真实存在且含 XCTestCase。"""
+        for module_name, mapping in selector.FEATURE_MODULE_MAP.items():
+            for filename in (*mapping.direct_files, *mapping.linked_files):
+                self.assertIn(
+                    filename,
+                    self.inventory,
+                    msg=f"模块 {module_name} 引用了不存在的测试文件：Tests/{filename}",
+                )
+                self.assertTrue(
+                    self.inventory[filename],
+                    msg=f"模块 {module_name} 引用的 Tests/{filename} 不包含任何 XCTestCase 类",
+                )
+            for prefix in mapping.direct_prefixes:
+                matched = [
+                    name
+                    for name, classes in self.inventory.items()
+                    if classes and name.startswith(prefix)
+                ]
+                self.assertTrue(
+                    matched,
+                    msg=f"模块 {module_name} 的前缀 {prefix!r} 未匹配到任何含 XCTestCase 的测试文件",
+                )
+
+        for filename in selector.CORE_APP_TEST_FILES:
+            self.assertIn(
+                filename,
+                self.inventory,
+                msg=f"CORE_APP_TEST_FILES 引用了不存在的测试文件：Tests/{filename}",
+            )
+            self.assertTrue(
+                self.inventory[filename],
+                msg=f"CORE_APP_TEST_FILES 引用的 Tests/{filename} 不包含任何 XCTestCase 类",
+            )
+
+    def test_support_files_are_valid_and_complete(self) -> None:
+        """所有不含 XCTestCase 的 Tests/*.swift 辅助文件都必须归属到全局夹具或 TEST_SUPPORT_MAP。"""
+        for filename, module_name in selector.TEST_SUPPORT_MAP.items():
+            self.assertIn(
+                filename,
+                self.inventory,
+                msg=f"TEST_SUPPORT_MAP 引用了不存在的文件：Tests/{filename}",
+            )
+            self.assertIn(
+                module_name,
+                selector.FEATURE_MODULE_MAP,
+                msg=f"TEST_SUPPORT_MAP 中 Tests/{filename} 指向未知模块 {module_name}",
+            )
+            self.assertEqual(
+                self.inventory[filename],
+                [],
+                msg=f"Tests/{filename} 含有 XCTestCase，不应放在 TEST_SUPPORT_MAP 中",
+            )
+
+        # 检查仓库中所有不含 XCTestCase 的文件，防止漏登记新的 *TestSupport.swift
+        actual_support_files = {
+            name for name, classes in self.inventory.items() if not classes
+        }
+        known_support_files = set(selector.TEST_SUPPORT_MAP.keys()) | {
+            path[len("Tests/") :]
+            for path in selector.FORCE_FULL_FILES
+            if path.startswith("Tests/")
+        }
+        self.assertEqual(
+            actual_support_files,
+            known_support_files,
+            msg=(
+                f"Tests/ 辅助文件未完整登记："
+                f"未登记={sorted(actual_support_files - known_support_files)}，"
+                f"多余={sorted(known_support_files - actual_support_files)}"
+            ),
+        )
+
+    def test_zero_orphan_xctest_files(self) -> None:
+        """零孤儿守卫：Tests/ 下每一个含 XCTestCase 的文件都必须被 Feature 映射或 Core/App 覆盖。"""
+        all_test_files = {
+            name for name, classes in self.inventory.items() if classes
+        }
+        covered_files = set(selector.CORE_APP_TEST_FILES)
+        for module_name in selector.FEATURE_MODULE_MAP:
+            covered_files.update(
+                selector.resolve_module_test_files(module_name, self.inventory)
+            )
+
+        orphans = sorted(all_test_files - covered_files)
+        self.assertEqual(
+            orphans,
+            [],
+            msg=f"发现未归属到任何 Feature 模块或 Core/App 全量清单的孤儿测试文件：{orphans}",
+        )
+
+
+class SwiftClassExtractionTests(unittest.TestCase):
+    """验证 Swift 源码中 XCTestCase 类名的准确提取。"""
+
+    def test_multi_class_real_files_expand_correctly(self) -> None:
+        """核对仓库内已知的“多类测试文件”和“类名与文件名不同”的文件展开结果。"""
+        inventory = selector.scan_test_inventory(ROOT)
+        self.assertEqual(
+            set(inventory["LessonsTests.swift"]),
+            {"LessonsPaginationTests", "LessonContractTests", "LessonTimelineTests"},
+        )
+        self.assertNotIn("LessonsTests", inventory["LessonsTests.swift"])
+        self.assertEqual(
+            set(inventory["DictionaryDetailTests.swift"]),
+            {
+                "DictionaryPresentationTests",
+                "DictionaryNotebookStateTests",
+                "DictionaryCompactLayoutTests",
+                "DictionaryDetailTests",
+            },
+        )
+        self.assertEqual(
+            set(inventory["LessonProgressTests.swift"]),
+            {"LessonProgressSaverTests", "LessonModelTests"},
+        )
+        self.assertEqual(
+            set(inventory["TodayModelTests.swift"]),
+            {"TodayModelTests", "StudyIntervalTests"},
+        )
+
+    def test_comments_strings_and_modifiers_handled_safely(self) -> None:
+        """注释与字符串里的伪类声明不应误报，合法修饰符与嵌套注释应正确处理。"""
+        sample = '''
+        import XCTest
+        // final class CommentedOutTests: XCTestCase {}
+        /*
+         /* 嵌套块注释中的类也不应被提取 */
+         class NestedCommentTests: XCTestCase {}
+        */
+        let text = "class InsideStringTests: XCTestCase {}"
+        class HelperOnly: SomeProtocol {}
+        @MainActor final class RealMainActorTests: XCTestCase {}
+        public class RealPublicTests: XCTest.XCTestCase, Sendable {}
+        '''
+        self.assertEqual(
+            selector.extract_xctest_classes(sample),
+            ["RealMainActorTests", "RealPublicTests"],
+        )
+
+
+class IncrementalSelectionBehaviorTests(unittest.TestCase):
+    """验证四级判定优先级、跨模块联动、回退保护与手动模式。"""
+
+    def _plan_for_paths(self, paths, **kwargs):
+        entries = [selector.ChangedEntry(status="M", path=p) for p in paths]
+        return selector.build_test_plan(ROOT, mode="auto", changed_entries=entries, **kwargs)
+
+    def test_lessons_module_expands_classes_and_excludes_unrelated_modules(self) -> None:
+        """仅改 Features/Lessons/ 时应展开全部 Lessons 直接+联动测试类，排除无关模块。"""
+        plan = self._plan_for_paths(["Features/Lessons/LessonModel.swift"])
+        self.assertEqual(plan["scope"], "incremental")
+        classes = set(plan["selected_test_classes"])
+        # 多类文件 LessonsTests.swift 与 LessonProgressTests.swift 必须展开为真实类名
+        self.assertTrue(
+            {
+                "LessonsPaginationTests",
+                "LessonContractTests",
+                "LessonTimelineTests",
+                "LessonProgressSaverTests",
+                "LessonModelTests",
+                "LessonAudioPlayerTests",
+                "TranscriptComparisonTests",
+                "PracticeDictationSessionTests",
+                "HomeLessonModelTests",
+                "UILayoutAndContrastRegressionTests",
+            }.issubset(classes)
+        )
+        # 无关模块不应混入
+        self.assertNotIn("ChatServiceTests", classes)
+        self.assertNotIn("WordbookServiceTests", classes)
+        self.assertNotIn("MatchingGameTests", classes)
+        self.assertIn(
+            "-only-testing:EnglishLearningTests/LessonsPaginationTests",
+            plan["only_testing_args"],
+        )
+
+    def test_cross_module_linkages(self) -> None:
+        """验证计划要求的关键跨模块联动关系。"""
+        examples_plan = self._plan_for_paths(["Features/Examples/ExamplesModel.swift"])
+        self.assertEqual(examples_plan["scope"], "incremental")
+        self.assertIn("LessonSentenceSheetsTests", examples_plan["selected_test_classes"])
+
+        chat_plan = self._plan_for_paths(["Features/Chat/ChatModel.swift"])
+        self.assertEqual(chat_plan["scope"], "incremental")
+        self.assertIn("StudyEntryMigrationTests", chat_plan["selected_test_classes"])
+
+        notebook_plan = self._plan_for_paths(["Features/Notebook/NotebookModel.swift"])
+        self.assertEqual(notebook_plan["scope"], "incremental")
+        self.assertIn("DictionaryNotebookStateTests", notebook_plan["selected_test_classes"])
+
+        study_plan = self._plan_for_paths(["Features/Study/StudyModel.swift"])
+        self.assertEqual(study_plan["scope"], "incremental")
+        self.assertIn("StudyIntervalTests", study_plan["selected_test_classes"])
+
+    def test_level1_force_full_triggers(self) -> None:
+        """所有 Level 1 高风险路径与未知路径都必须安全回退到 scope=full。"""
+        force_full_cases = [
+            "Core/Networking/APIClient.swift",
+            "App/EnglishLearningApp.swift",
+            "Resources/Assets.xcassets/Contents.json",
+            "project.yml",
+            ".github/workflows/ios-tests.yml",
+            "Scripts/validate_scaffold.py",
+            "Scripts/select_xctest_targets.py",
+            "Tests/MockURLProtocol.swift",
+            "Features/BrandNewModule/NewView.swift",
+            "SomeUnknownTopLevel/file.txt",
+        ]
+        for path in force_full_cases:
+            with self.subTest(path=path):
+                plan = self._plan_for_paths([path])
+                self.assertEqual(plan["scope"], "full")
+                self.assertEqual(plan["only_testing_args"], [])
+                self.assertIn(path, plan["force_full_triggers"])
+
+    def test_mixed_changes_aggregation(self) -> None:
+        """验证混合变更：含 Core 回退 full、含 Docs 不影响增量、双模块取去重并集。"""
+        # Lessons + Core → full
+        mixed_core = self._plan_for_paths([
+            "Features/Lessons/LessonModel.swift",
+            "Core/Audio/AudioSessionCoordinator.swift",
+        ])
+        self.assertEqual(mixed_core["scope"], "full")
+
+        # Lessons + Docs → 仅跑 Lessons
+        lessons_only = self._plan_for_paths(["Features/Lessons/LessonModel.swift"])
+        lessons_and_docs = self._plan_for_paths([
+            "Features/Lessons/LessonModel.swift",
+            "docs/plan/2026-12-23-ci-incremental-xctest-plan.md",
+            "README.md",
+        ])
+        self.assertEqual(lessons_and_docs["scope"], "incremental")
+        self.assertEqual(
+            lessons_and_docs["selected_test_classes"],
+            lessons_only["selected_test_classes"],
+        )
+
+        # Lessons + Dictation → 去重并集
+        dictation_only = self._plan_for_paths(["Features/Dictation/DictationModel.swift"])
+        both = self._plan_for_paths([
+            "Features/Lessons/LessonModel.swift",
+            "Features/Dictation/DictationModel.swift",
+        ])
+        self.assertEqual(both["scope"], "incremental")
+        self.assertEqual(
+            set(both["selected_test_classes"]),
+            set(lessons_only["selected_test_classes"]) | set(dictation_only["selected_test_classes"]),
+        )
+        # 确认去重无重复项
+        self.assertEqual(len(both["selected_test_classes"]), len(set(both["selected_test_classes"])))
+
+    def test_ignored_only_changes_run_smoke_test(self) -> None:
+        """纯文档与非 XCTest 工具脚本变更应进入 scope=smoke，仅跑 EnglishLearningTests。"""
+        plan = self._plan_for_paths([
+            "docs/plan/2026-12-23-ci-incremental-xctest-plan.md",
+            "Docs/notes.md",
+            "README.md",
+            "Scripts/test_select_xctest_targets.py",
+        ])
+        self.assertEqual(plan["scope"], "smoke")
+        self.assertEqual(plan["selected_test_classes"], ["EnglishLearningTests"])
+        self.assertEqual(
+            plan["only_testing_args"],
+            ["-only-testing:EnglishLearningTests/EnglishLearningTests"],
+        )
+
+    def test_direct_test_file_and_support_file_changes(self) -> None:
+        """改单个测试文件只跑其内部类；改模块 Support 文件展开为该模块完整测试集合。"""
+        single_test = self._plan_for_paths(["Tests/LessonProgressTests.swift"])
+        self.assertEqual(single_test["scope"], "incremental")
+        self.assertEqual(
+            single_test["selected_test_classes"],
+            ["LessonModelTests", "LessonProgressSaverTests"],
+        )
+
+        support_plan = self._plan_for_paths(["Tests/StudyTestSupport.swift"])
+        study_module_plan = self._plan_for_paths(["Features/Study/StudyModel.swift"])
+        self.assertEqual(support_plan["scope"], "incremental")
+        self.assertEqual(
+            support_plan["selected_test_classes"],
+            study_module_plan["selected_test_classes"],
+        )
+
+    def test_rename_across_modules_uses_both_sides(self) -> None:
+        """跨模块重命名文件时，源路径与目标路径双边都必须参与判定。"""
+        entries = [
+            selector.ChangedEntry(
+                status="R100",
+                old_path="Features/Examples/SharedHelper.swift",
+                path="Features/Grammar/SharedHelper.swift",
+            )
+        ]
+        plan = selector.build_test_plan(ROOT, mode="auto", changed_entries=entries)
+        self.assertEqual(plan["scope"], "incremental")
+        self.assertEqual(set(plan["matched_modules"]), {"Examples", "Grammar"})
+        self.assertIn("ExamplesModelTests", plan["selected_test_classes"])
+        self.assertIn("GrammarModelsTests", plan["selected_test_classes"])
+
+    def test_deleting_test_file_only_falls_back_to_full(self) -> None:
+        """仅删除某个不存在于磁盘的测试文件且无其他映射时，应安全回退 full。"""
+        entries = [
+            selector.ChangedEntry(status="D", path="Tests/DeletedLegacyTests.swift"),
+        ]
+        plan = selector.build_test_plan(ROOT, mode="auto", changed_entries=entries)
+        self.assertEqual(plan["scope"], "full")
+        self.assertEqual(plan["only_testing_args"], [])
+
+    def test_diff_error_or_empty_diff_falls_back_to_full(self) -> None:
+        """git diff 异常或非手动模式变更为空时，均必须安全回退 full。"""
+        err_plan = selector.build_test_plan(
+            ROOT,
+            mode="auto",
+            changed_entries=None,
+            diff_error="fatal: bad revision",
+        )
+        self.assertEqual(err_plan["scope"], "full")
+        self.assertIn("fatal: bad revision", str(err_plan["reason"]))
+
+        empty_plan = selector.build_test_plan(ROOT, mode="auto", changed_entries=[])
+        self.assertEqual(empty_plan["scope"], "full")
+
+    def test_large_selection_upgrades_to_full(self) -> None:
+        """当增量命中的测试类占比达到 >= 65% 时，自动升级为 full。"""
+        # 同时改动多个大模块，确保去重类数超过总类数的 65%
+        many_modules = [
+            "Features/Chat/A.swift",
+            "Features/Lessons/A.swift",
+            "Features/Dictionary/A.swift",
+            "Features/Dictation/A.swift",
+            "Features/Grammar/A.swift",
+            "Features/Wordbook/A.swift",
+            "Features/Study/A.swift",
+            "Features/Notebook/A.swift",
+            "Features/Matching/A.swift",
+            "Features/SpeakingTasks/A.swift",
+            "Features/Home/A.swift",
+        ]
+        plan = self._plan_for_paths(many_modules)
+        self.assertEqual(plan["scope"], "full")
+        self.assertEqual(plan["only_testing_args"], [])
+        self.assertIn("65%", str(plan["reason"]))
+
+    def test_manual_full_and_custom_modes(self) -> None:
+        """验证手动 full 模式和 custom 模式（含合法与非法输入校验）。"""
+        # 即使变更里只有文档，mode=full 也必须返回 full
+        full_plan = selector.build_test_plan(
+            ROOT,
+            mode="full",
+            changed_entries=[selector.ChangedEntry(status="M", path="Docs/note.md")],
+        )
+        self.assertEqual(full_plan["scope"], "full")
+        self.assertEqual(full_plan["only_testing_args"], [])
+
+        # custom 合法输入（支持类名、带 target 前缀、带测试方法名）
+        custom_plan = selector.build_test_plan(
+            ROOT,
+            mode="custom",
+            only_testing_raw="LessonAudioPlayerTests, EnglishLearningTests/StudyGestureTests, TodayModelTests/testExample",
+        )
+        self.assertEqual(custom_plan["scope"], "custom")
+        self.assertEqual(
+            custom_plan["selected_test_classes"],
+            ["LessonAudioPlayerTests", "StudyGestureTests", "TodayModelTests"],
+        )
+        self.assertEqual(
+            custom_plan["only_testing_args"],
+            [
+                "-only-testing:EnglishLearningTests/LessonAudioPlayerTests",
+                "-only-testing:EnglishLearningTests/StudyGestureTests",
+                "-only-testing:EnglishLearningTests/TodayModelTests/testExample",
+            ],
+        )
+
+        # custom 非法输入必须抛出 ValueError
+        for invalid in ("", "   ", "NonExistentTests", "LessonsTests", "A/B/C/D"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    selector.build_test_plan(ROOT, mode="custom", only_testing_raw=invalid)
+
+
+class CliEndToEndTests(unittest.TestCase):
+    """通过子进程调用脚本 CLI，验证 JSON、参数文件、GITHUB_OUTPUT 与 Markdown 摘要写出。"""
+
+    def setUp(self) -> None:
+        build_dir = ROOT / "build"
+        build_dir.mkdir(exist_ok=True)
+        self.temp_dir = tempfile.TemporaryDirectory(dir=build_dir, prefix="select-xctest-test-")
+        self.addCleanup(self.temp_dir.cleanup)
+        self.work_dir = Path(self.temp_dir.name)
+
+    def _run_cli(self, extra_args):
+        script = ROOT / "Scripts" / "select_xctest_targets.py"
+        return subprocess.run(
+            [sys.executable, "-I", str(script), "--repo-root", str(ROOT), *extra_args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_cli_incremental_outputs_files_and_summary(self) -> None:
+        """离线变更列表驱动 CLI，验证全部产物文件与 GITHUB_OUTPUT 键值对。"""
+        changed_file = self.work_dir / "changed.txt"
+        changed_file.write_text("Features/Lessons/LessonModel.swift\n", encoding="utf-8")
+        plan_file = self.work_dir / "xctest-plan.json"
+        args_file = self.work_dir / "only-testing-args.txt"
+        gh_output = self.work_dir / "github-output.txt"
+        summary_file = self.work_dir / "summary.md"
+
+        proc = self._run_cli([
+            "--mode", "auto",
+            "--changed-files-file", str(changed_file),
+            "--plan-file", str(plan_file),
+            "--args-file", str(args_file),
+            "--github-output", str(gh_output),
+            "--summary-file", str(summary_file),
+            "--parallel-workers", "1",
+        ])
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+        plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        self.assertEqual(plan["scope"], "incremental")
+        args_lines = [line for line in args_file.read_text(encoding="utf-8").splitlines() if line]
+        self.assertEqual(len(args_lines), len(plan["selected_test_classes"]))
+        self.assertIn("-only-testing:EnglishLearningTests/LessonAudioPlayerTests", args_lines)
+
+        gh_text = gh_output.read_text(encoding="utf-8")
+        self.assertIn("scope=incremental\n", gh_text)
+        self.assertIn(f"args_file={args_file}\n", gh_text)
+
+        summary_text = summary_file.read_text(encoding="utf-8")
+        self.assertIn("### XCTest 范围判定", summary_text)
+        self.assertIn("`incremental`", summary_text)
+
+    def test_cli_invalid_git_ref_safely_falls_back_to_full(self) -> None:
+        """当传入无法解析的 git base-ref 时，CLI 应退出 0 并安全产出 scope=full。"""
+        plan_file = self.work_dir / "xctest-plan.json"
+        args_file = self.work_dir / "only-testing-args.txt"
+        proc = self._run_cli([
+            "--mode", "auto",
+            "--base-ref", "nonexistent-commit-sha-0000000",
+            "--head-ref", "HEAD",
+            "--plan-file", str(plan_file),
+            "--args-file", str(args_file),
+        ])
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        self.assertEqual(plan["scope"], "full")
+        self.assertEqual(args_file.read_text(encoding="utf-8"), "")
+
+    def test_cli_invalid_custom_class_returns_nonzero(self) -> None:
+        """custom 模式传入不存在的类名时，CLI 必须返回非 0 立即拦截。"""
+        plan_file = self.work_dir / "xctest-plan.json"
+        args_file = self.work_dir / "only-testing-args.txt"
+        proc = self._run_cli([
+            "--mode", "custom",
+            "--only-testing", "DefinitelyNotATestClass",
+            "--plan-file", str(plan_file),
+            "--args-file", str(args_file),
+        ])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("DefinitelyNotATestClass", proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

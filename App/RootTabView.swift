@@ -12,6 +12,8 @@ struct RootTabView: View {
     @StateObject private var today: TodayModel
     @StateObject private var study: StudyModel
     @ObservedObject private var history: LessonHistoryStore
+    /// 账号级离线缓存仓库：从 AuthSession 透传到「我的 → 离线内容」及共享路由容器。
+    private let offlineCache: OfflineCacheStore
     // 课程和学习共用同一个 APIClient；LessonsService 将延迟保存绑定到本次登录。
     @State private var lessonsService: LessonsService
     // 聊天服务同样属于本次登录；旧页面不能在换账号后借用新凭据读取历史。
@@ -24,17 +26,19 @@ struct RootTabView: View {
     #endif
 
     /// 根 Tab 持有本次登录的业务模型；退出登录后整棵视图移除，下一次登录创建全新队列。
-    /// `homeNavigation`、`rootNavigation` 与 `audioCache` 均提供默认值，允许单元测试与预览按需注入。
+    /// `homeNavigation` 与 `rootNavigation` 默认内部创建，允许单元测试传入外部观测实例进行导航状态断言。
     init(
         service: StudyService,
         history: LessonHistoryStore? = nil,
-        audioCache: (any LessonAudioCacheStoring)? = nil,
+        offlineCache: OfflineCacheStore? = nil,
         homeNavigation: HomeNavigationState? = nil,
         rootNavigation: RootTabNavigationState? = nil
     ) {
-        // 生产环境由 AuthSession 注入；空历史仅供未登录预览使用。
+        // 生产环境由 AuthSession 注入；空历史与空离线仓库仅供未登录预览使用。
         let history = history ?? LessonHistoryStore()
+        let resolvedOfflineCache = offlineCache ?? OfflineCacheStore()
         self.history = history
+        self.offlineCache = resolvedOfflineCache
         _rootNavigation = StateObject(
             wrappedValue: rootNavigation ?? RootTabNavigationState(
                 initialTab: .home,
@@ -43,10 +47,11 @@ struct RootTabView: View {
         )
         _today = StateObject(wrappedValue: TodayModel(service: service))
         _study = StateObject(wrappedValue: StudyModel(service: service))
+        // 将当前账号的 OfflineCacheStore 注入 LessonsService，打通 O2 课文正文与音频写穿及断网读听。
         _lessonsService = State(initialValue: LessonsService(
             client: service.client,
             history: history,
-            audioCache: audioCache
+            offlineCache: resolvedOfflineCache
         ))
         _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
@@ -61,6 +66,7 @@ struct RootTabView: View {
     init(
         service: StudyService,
         history: LessonHistoryStore? = nil,
+        offlineCache: OfflineCacheStore? = nil,
         initialTab: AppTab,
         initialHomePages: [HomePage] = [],
         initialStudyMode: StudyModel.Mode = .flashcard,
@@ -70,7 +76,9 @@ struct RootTabView: View {
         testDriver: RootTabTestDriver? = nil
     ) {
         let history = history ?? LessonHistoryStore()
+        let resolvedOfflineCache = offlineCache ?? OfflineCacheStore()
         self.history = history
+        self.offlineCache = resolvedOfflineCache
         _rootNavigation = StateObject(
             wrappedValue: rootNavigation ?? RootTabNavigationState(
                 initialTab: initialTab,
@@ -84,7 +92,11 @@ struct RootTabView: View {
         let studyModel = StudyModel(service: service)
         studyModel.configureDebugSeed(mode: initialStudyMode, autoFlipFirstCard: autoFlipFirstStudyCard)
         _study = StateObject(wrappedValue: studyModel)
-        _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
+        _lessonsService = State(initialValue: LessonsService(
+            client: service.client,
+            history: history,
+            offlineCache: resolvedOfflineCache
+        ))
         _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
         self.testDriver = testDriver
@@ -150,7 +162,8 @@ struct RootTabView: View {
             dictionary: lessonsService.dictionaryService,
             showAllCourses: showAllCourses,
             showChatHistory: { selectTab(.chat) },
-            showStudy: { selectTab(.study) }
+            showStudy: { selectTab(.study) },
+            offlineCache: offlineCache
         )
     }
 
@@ -173,7 +186,7 @@ struct RootTabView: View {
             HomeView(model: today, service: lessonsService, history: history, study: study, chat: chat,
                      navigationClient: navigationClient, navigation: rootNavigation.homeNavigation,
                      showAllCourses: showAllCourses, showChatHistory: { selectTab(.chat) },
-                     startStudy: startTodayStudy)
+                     startStudy: startTodayStudy, offlineCache: offlineCache)
         case .study:
             // 学习 Tab 注入共享聚合依赖与重置信号：点底栏“单词”或首页“开始今日学习”时只清空工具路径与弹层，不重建导航栈。
             StudyView(
@@ -194,7 +207,8 @@ struct RootTabView: View {
                 today: today,
                 navigationPath: $rootNavigation.lessonsPath,
                 resetSignal: rootNavigation.lessonsResetVersion,
-                onSearchStateChange: { rootNavigation.setLessonsSearchActive($0) }
+                onSearchStateChange: { rootNavigation.setLessonsSearchActive($0) },
+                offlineCache: offlineCache
             )
         case .chat:
             // 对话 Tab 通过 resetSignal 在原 NavigationStack 上清空二级路径与新建弹层，不再使用 .id() 重建栈。
@@ -215,7 +229,8 @@ struct RootTabView: View {
                 today: today,
                 navigationPath: $rootNavigation.mePath,
                 resetSignal: rootNavigation.meResetVersion,
-                onNoticePresentedChange: { rootNavigation.setMeNoticePresented($0) }
+                onNoticePresentedChange: { rootNavigation.setMeNoticePresented($0) },
+                offlineCache: offlineCache
             )
         }
     }

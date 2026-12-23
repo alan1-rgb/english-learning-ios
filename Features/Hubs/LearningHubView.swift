@@ -62,6 +62,8 @@ struct LearningHubDependencies {
     let showAllCourses: () -> Void
     let showChatHistory: () -> Void
     let showStudy: () -> Void
+    /// 可选离线缓存仓库，供聚合弹层内推入 `AppDestinationView` 时透传。
+    var offlineCache: OfflineCacheStore? = nil
 }
 
 /// 聚合页（主要用于 P2 单词中心）：复用外层导航栈，进入各子功能时用弹层承载，关闭后仍停在原页面。
@@ -221,7 +223,8 @@ struct HubDestinationSheet: View {
                                 showAllCourses: closeAndOpenAllCourses,
                                 showChatHistory: closeAndOpenChat,
                                 showStudy: closeAndOpenStudy,
-                                today: dependencies.today
+                                today: dependencies.today,
+                                offlineCache: dependencies.offlineCache
                             )
                         }
                         .navigationDestination(for: LessonsRoute.self) { lessonsRoute in

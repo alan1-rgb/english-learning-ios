@@ -2,10 +2,61 @@ import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
 
+/// 流式下载完整结束并校验字节数后，写穿到 O1/O2 `OfflineCacheStore` 的提交结果。
+/// - `fileURL`：位于 `Application Support/OfflineCache/v1/.../blobs/` 的只读受控缓存路径；
+/// - `pinLease`：播放期防 LRU 淘汰的引用计数租约，由流式句柄在 `cancel()` / `deinit` 时自动归还。
+struct LessonStreamingCacheCommitResult: Sendable {
+    let fileURL: URL
+    let pinLease: OfflineCachePinLease?
+}
+
+/// 流式下载完整结束后的异步写穿回调：
+/// 由 `LessonsService` 注入并桥接到 `OfflineAudioCacheAdapter.storeAudio(...)`（受 `OfflineCacheWriteToken` 双代次守卫）。
+/// - 返回非 `nil` 表示已安全落盘到 O1 `OfflineCacheStore`，所有权移交缓存层，临时 `.part` 文件随后清理；
+/// - 返回 `nil` 表示未绑定离线空间、被 `clearGeneration` 拦截或写入失败，临时 `.part` 文件继续供本次播放，离页自动清理。
+typealias LessonStreamingCacheCommitHandler = @Sendable (
+    _ stagingURL: URL,
+    _ expectedSize: Int64?,
+    _ contentType: String?
+) async -> LessonStreamingCacheCommitResult?
+
+/// 线程安全的播放期 `OfflineCachePinLease` 容器：
+/// 支持在 `cancel()` 调用线程上同步归还租约，同时保证即使写穿回调晚于 `cancel()` 返回也不会泄漏租约。
+private final class StreamingPinLeaseBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lease: OfflineCachePinLease?
+    private var isCancelled = false
+
+    /// 登记写穿成功后申请到的播放期租约；若登记时句柄已取消，立刻释放该租约。
+    func store(_ newLease: OfflineCachePinLease?) {
+        lock.lock()
+        if isCancelled {
+            lock.unlock()
+            newLease?.release()
+            return
+        }
+        let previous = lease
+        lease = newLease
+        lock.unlock()
+        previous?.release()
+    }
+
+    /// 同步释放当前持有的播放期租约并标记已取消，防止后续迟到的写穿结果残留未释放租约。
+    func releaseAndCancel() {
+        lock.lock()
+        isCancelled = true
+        let current = lease
+        lease = nil
+        lock.unlock()
+        current?.release()
+    }
+}
+
 /// 课文音频流式边下边播会话句柄：
 /// - 强持有 `AVURLAsset` 及其 `AVAssetResourceLoaderDelegate`（系统 `resourceLoader` 仅弱引用 delegate）；
 /// - 由 `LessonAudioPlayer` 持有并在 `reset()` / `deinit` 时调用 `cancel()`，
-///   确保未完成的网络请求立即取消、未提交缓存的 `.part` 临时文件彻底清理，已提交缓存的文件绝不被删除。
+///   确保未完成的网络请求立即取消、未提交缓存的 `.part` 临时文件彻底清理、播放期 pin 租约同步归还，
+///   且已提交进 O1 `OfflineCacheStore` 的受控缓存文件绝不被删除。
 final class LessonStreamingAudioHandle: @unchecked Sendable {
     /// 供 `AVPlayerItem` 播放的自定义 scheme 资源（形如 `elmedia://lesson-media/<mediaId>.<ext>`，绝不含 token）。
     let asset: AVURLAsset
@@ -14,25 +65,26 @@ final class LessonStreamingAudioHandle: @unchecked Sendable {
 
     /// 当前流式任务使用的临时 staging 文件路径（`.part`）。
     var stagingURL: URL { loader.stagingURL }
-    /// 若整文件已完整下载并成功原子提交给当前账号缓存，返回最终缓存文件路径；否则为 nil。
+    /// 若整文件已完整下载并成功原子写穿到 O1 `OfflineCacheStore`，返回最终缓存文件路径；否则为 `nil`。
     var committedCacheURL: URL? { loader.committedCacheURL }
 
     init(
         media: LessonMedia,
         client: APIClient,
-        cacheStore: any LessonAudioCacheStoring,
+        commitToCache: LessonStreamingCacheCommitHandler? = nil,
         stagingDirectory: URL? = nil,
         rangeFallbackThreshold: Int64 = LessonStreamingMediaLoader.defaultRangeFallbackThreshold
     ) {
         let loader = LessonStreamingMediaLoader(
             media: media,
             client: client,
-            cacheStore: cacheStore,
+            commitToCache: commitToCache,
             stagingDirectory: stagingDirectory,
             rangeFallbackThreshold: rangeFallbackThreshold
         )
         self.loader = loader
-        let ext = DiskLessonAudioCacheStore.fileExtension(for: media.contentType)
+        // 统一复用 O1/O2 路径策略的 MIME -> 扩展名映射，避免多处维护不一致。
+        let ext = OfflineCachePathPolicy.audioFileExtension(forContentType: media.contentType)
         let customURL = Self.makeCustomAssetURL(mediaId: media.id, fileExtension: ext)
         let asset = AVURLAsset(url: customURL)
         // 必须在创建 AVPlayerItem 或调用 asset.load(...) 之前挂好代理，所有资源加载才会路由到自定义加载器。
@@ -45,9 +97,15 @@ final class LessonStreamingAudioHandle: @unchecked Sendable {
         loader.start()
     }
 
-    /// 取消未完成网络任务并清理未提交缓存的 `.part` 文件；已原子移交缓存层的文件保持完好。
+    /// 取消未完成网络任务、同步归还播放期 pin 租约并清理未提交缓存的 `.part` 文件；已写入 O1 缓存的文件保持完好。
     func cancel() {
         loader.cancel()
+    }
+
+    /// 若当前音频的所有字节已全部接收完毕（例如短音频或本地高速网络），等待正在进行的 O1 本地写穿收尾；
+    /// 若音频仍处于大文件/慢速边下边播阶段，则零阻塞立即返回，绝不拖慢首包就绪。
+    func waitForCacheCommitIfFullyDownloaded() async {
+        await loader.waitForCacheCommitIfFullyDownloaded()
     }
 
     /// 生成不含任何凭据的内部自定义 scheme URL，仅用于把 `AVURLAsset` 绑定到 `AVAssetResourceLoaderDelegate`。
@@ -70,7 +128,8 @@ final class LessonStreamingAudioHandle: @unchecked Sendable {
 /// 2. 收到首段字节后立即填充 `contentInformationRequest` 并把字节吐给 `AVPlayer`，不等整文件下完即可就绪；
 /// 3. 若播放器请求远超当前下载进度的字节偏移（例如跳播后半段或非 faststart M4A 读文件尾 `moov`），
 ///    自动通过 `APIClient.fetchMediaRange` 发单段 `Range: bytes=start-end`（支持 206 及 200 降级）兜底；
-/// 4. 主流完整收完并校验长度后，原子提交到当前账号隔离缓存目录，零重复下载流量。
+/// 4. 主流完整收完并校验长度后，通过 O1/O2 写穿回调原子落盘到 `OfflineCacheStore` 并持有播放期 pin 租约，
+///    同时清理临时 `.part` 文件，实现单一缓存真相源与零重复下载流量。
 final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     static let customScheme = "elmedia"
     /// 超过已下载位置 128 KiB 的跳跃请求立即触发按需 206 Range 兜底，避免阻塞等待顺序流追上。
@@ -87,9 +146,10 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
 
     private let media: LessonMedia
     private let client: APIClient
-    private let cacheStore: any LessonAudioCacheStoring
+    private let commitToCache: LessonStreamingCacheCommitHandler?
     private let stagingDirectory: URL
     private let rangeFallbackThreshold: Int64
+    private let pinLeaseBox = StreamingPinLeaseBox()
 
     // 以下可变状态全部严格限定在 `queue` 上访问。
     private var activeFileURL: URL
@@ -100,14 +160,17 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
     private var downloadedLength: Int64 = 0
     private var isStreamStarted = false
     private var isStreamFinished = false
+    private var isCommittingCache = false
+    private var isCommitFinished = false
     private var isCancelled = false
     private var streamError: Error?
     private var streamTask: Task<Void, Never>?
+    private var commitTask: Task<Void, Never>?
     private var pendingRequests: [AVAssetResourceLoadingRequest] = []
     private var rangeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
-    private var completionWaiters: [CheckedContinuation<URL?, Never>] = []
+    private var completionWaiters: [(URL?) -> Void] = []
 
-    /// 线程安全读取已提交的缓存 URL（若尚未完成提交或使用 NoOp 缓存则返回 nil）。
+    /// 线程安全读取已提交到 O1 `OfflineCacheStore` 的缓存 URL（若尚未完成提交或未持久化则返回 `nil`）。
     var committedCacheURL: URL? {
         queue.sync { committedURL }
     }
@@ -115,13 +178,13 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
     init(
         media: LessonMedia,
         client: APIClient,
-        cacheStore: any LessonAudioCacheStoring,
+        commitToCache: LessonStreamingCacheCommitHandler? = nil,
         stagingDirectory: URL? = nil,
         rangeFallbackThreshold: Int64 = LessonStreamingMediaLoader.defaultRangeFallbackThreshold
     ) {
         self.media = media
         self.client = client
-        self.cacheStore = cacheStore
+        self.commitToCache = commitToCache
         self.rangeFallbackThreshold = max(0, rangeFallbackThreshold)
         self.queue = DispatchQueue(label: "com.englishlearning.lesson-streaming-loader.\(UUID().uuidString)")
         let stagingDir = stagingDirectory
@@ -135,7 +198,7 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         if let size = media.sizeBytes, size > 0 {
             self.knownContentLength = size
         }
-        self.knownContentType = DiskLessonAudioCacheStore.normalizedMIME(media.contentType)
+        self.knownContentType = OfflineCachePathPolicy.normalizedMIME(media.contentType)
         super.init()
     }
 
@@ -146,21 +209,51 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         }
     }
 
-    /// 取消主流与全部在途 Range 请求，结束挂起的加载请求，并清理未提交缓存的 `.part` 临时文件。
+    /// 同步归还播放期 pin 租约，并异步取消主流、全部在途 Range 请求与清理未提交缓存的 `.part` 临时文件。
     func cancel() {
+        // 先同步释放播放期 pin 租约，确保调用方（如页面 deactivate / reset）返回时租约计数立即归零。
+        pinLeaseBox.releaseAndCancel()
         queue.async {
             self.cancelLocked()
         }
     }
 
-    /// 等待主顺序流结束（成功提交缓存、失败或取消）；主要用于单元测试确定性断言落盘结果，不依赖脆弱 sleep。
+    /// 等待主顺序流与本地 O1 写穿收尾（成功提交缓存、失败或取消）；
+    /// 主要用于单元测试确定性断言落盘结果，不依赖脆弱 sleep。
     func waitForStreamFinish() async -> URL? {
         await withCheckedContinuation { continuation in
             queue.async {
-                if self.isStreamFinished || self.isCancelled || self.streamError != nil {
+                if self.isCommitFinished || self.isCancelled || self.streamError != nil {
                     continuation.resume(returning: self.committedURL)
                 } else {
-                    self.completionWaiters.append(continuation)
+                    self.completionWaiters.append { url in
+                        continuation.resume(returning: url)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 若当前流的全部字节已完整落入本地 `.part`（或已进入 EOF / 写穿阶段），等待本地写穿收尾；
+    /// 若网络流仍在下载剩余字节，立即返回以保证真正的边下边播体验不被阻塞。
+    func waitForCacheCommitIfFullyDownloaded() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                if self.isCommitFinished || self.isCancelled || self.streamError != nil {
+                    continuation.resume()
+                    return
+                }
+                let hasAllBytesLocally = self.isStreamFinished
+                    || self.isCommittingCache
+                    || (self.knownContentLength.map { $0 > 0 && self.downloadedLength >= $0 } ?? false)
+                guard hasAllBytesLocally else {
+                    // 整文件尚未下完，属于真正流式边下边播，零阻塞放行。
+                    continuation.resume()
+                    return
+                }
+                // 全部字节已收齐，等待本地 O1 写穿与 pin 租约登记完成。
+                self.completionWaiters.append { _ in
+                    continuation.resume()
                 }
             }
         }
@@ -281,7 +374,11 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         try? writeHandle?.close()
         writeHandle = nil
         streamTask = nil
-        guard !isCancelled else { return }
+        guard !isCancelled else {
+            isCommitFinished = true
+            notifyCompletionWaitersLocked()
+            return
+        }
 
         guard downloadedLength > 0 else {
             handleStreamFailedLocked(APIError.invalidResponse)
@@ -297,17 +394,53 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         }
 
         isStreamFinished = true
-        // 完整下载后原子提交到当前账号隔离缓存目录；若当前是 NoOp 缓存或磁盘空间不足，
-        // 则保留 staging 文件供本次播放继续使用，并在播放器 reset/deinit 时自动删除。
-        if let cachedURL = try? cacheStore.commitCompletedFile(
-            from: stagingURL,
-            mediaId: media.id,
-            expectedSize: knownContentLength,
-            contentType: knownContentType
-        ) {
-            activeFileURL = cachedURL
-            committedURL = cachedURL
+        // 先立刻唤醒并满足所有等待 EOF / 尾部字节的 AVAssetResourceLoadingRequest，不卡住播放器等磁盘写穿。
+        drainPendingRequestsLocked()
+
+        guard let commitHandler = commitToCache else {
+            isCommitFinished = true
+            notifyCompletionWaitersLocked()
+            return
         }
+
+        // 在后台任务中把完整的 `.part` 文件原子写穿到 O1 `OfflineCacheStore`（受双代次令牌守卫）。
+        // 写穿期间 `activeFileURL` 仍指向完好的 `.part` 文件，播放器读取完全无感知。
+        isCommittingCache = true
+        let staging = stagingURL
+        let expectedSize = knownContentLength
+        let contentType = knownContentType
+        commitTask = Task.detached(priority: .utility) { [weak self] in
+            let result = await commitHandler(staging, expectedSize, contentType)
+            self?.queue.async {
+                self?.handleCacheCommitCompletedLocked(result: result)
+            }
+        }
+    }
+
+    private func handleCacheCommitCompletedLocked(result: LessonStreamingCacheCommitResult?) {
+        commitTask = nil
+        isCommittingCache = false
+        isCommitFinished = true
+
+        if isCancelled {
+            // 提交期间播放器已经 reset/退出：归还可能申请到的 pin 租约，并清理本地 `.part` 临时文件，
+            // 绝不删除已经写入 O1 `OfflineCacheStore` 的受控缓存文件。
+            result?.pinLease?.release()
+            try? FileManager.default.removeItem(at: stagingURL)
+            notifyCompletionWaitersLocked()
+            return
+        }
+
+        if let result {
+            // 先切换读取源到 O1 只读缓存路径并登记播放期 pin 租约，再清理原 `.part` 临时文件。
+            // 所有 `feedBytesFromActiveFileLocked` 都在同一串行 `queue` 上执行，因此不存在读写删竞态。
+            pinLeaseBox.store(result.pinLease)
+            activeFileURL = result.fileURL
+            committedURL = result.fileURL
+            try? FileManager.default.removeItem(at: stagingURL)
+        }
+        // 若 result == nil（未绑定离线空间、被 clearGeneration 拦截或磁盘空间不足），
+        // 保留 `.part` 文件供本次播放继续读完，并在播放器 reset/deinit 时自动删除。
 
         drainPendingRequestsLocked()
         notifyCompletionWaitersLocked()
@@ -318,12 +451,14 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         writeHandle = nil
         streamTask = nil
         guard !isCancelled else {
+            isCommitFinished = true
             notifyCompletionWaitersLocked()
             return
         }
         streamError = error
+        isCommitFinished = true
         // 未提交缓存的临时 staging 文件在失败时立即删除，避免残留孤儿 `.part` 文件。
-        if committedURL == nil {
+        if committedURL == nil && !isCommittingCache {
             try? FileManager.default.removeItem(at: stagingURL)
         }
         for (_, task) in rangeTasks { task.cancel() }
@@ -352,8 +487,9 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
             request.finishLoading(with: CancellationError())
         }
 
-        // 所有权守卫：只有尚未移交给缓存层的 `.part` 临时文件才允许删除，绝不删除已提交的缓存文件。
-        if committedURL == nil {
+        // 所有权守卫：只有尚未移交给 O1 缓存层、且当前未处于拷贝写穿中的 `.part` 临时文件才立即删除；
+        // 若正在写穿，由 `handleCacheCommitCompletedLocked` 拷贝结束后安全清理 `.part`，绝不删除已提交的 O1 缓存文件。
+        if committedURL == nil && !isCommittingCache {
             try? FileManager.default.removeItem(at: stagingURL)
         }
         notifyCompletionWaitersLocked()
@@ -362,8 +498,9 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
     private func notifyCompletionWaitersLocked() {
         let waiters = completionWaiters
         completionWaiters.removeAll()
+        let url = committedURL
         for waiter in waiters {
-            waiter.resume(returning: committedURL)
+            waiter(url)
         }
     }
 
@@ -474,7 +611,7 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         pendingRequests = remaining
     }
 
-    /// 从当前活跃文件（未提交时为 `.part` staging，提交后为缓存文件）以只读句柄按块读取字节并喂给播放器。
+    /// 从当前活跃文件（未提交时为 `.part` staging，提交后为 O1 缓存文件）以只读句柄按块读取字节并喂给播放器。
     private func feedBytesFromActiveFileLocked(
         to dataRequest: AVAssetResourceLoadingDataRequest,
         from startOffset: Int64,
@@ -615,7 +752,7 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
 
     /// 将 HTTP MIME 类型映射为 Apple `AVAssetResourceLoadingContentInformationRequest` 要求的 UTI 标识符。
     static func utiIdentifier(for mimeType: String?) -> String {
-        let normalized = DiskLessonAudioCacheStore.normalizedMIME(mimeType)
+        let normalized = OfflineCachePathPolicy.normalizedMIME(mimeType)
         if let mime = normalized, let utType = UTType(mimeType: mime) {
             return utType.identifier
         }

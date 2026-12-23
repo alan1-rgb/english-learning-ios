@@ -6,7 +6,8 @@ import XCTest
 @testable import EnglishLearning
 
 /// 确定性验证课文音频流式边下边播、206 Range 兜底与 200 降级、鉴权与 401/会话切换取消、
-/// 完成后原子落盘与二次打开（含听写）零网络命中，以及三种音源所有权清理规则。
+/// 完成后原子写穿到 O1/O2 `OfflineCacheStore`（带播放期 pin 保护与 `clearGeneration` 防回写），
+/// 以及二次打开（含听写）零网络命中和全部 `LessonAudioSource` 所有权清理规则。
 @MainActor
 final class LessonAudioStreamingTests: XCTestCase {
     private var tempRoot: URL!
@@ -49,7 +50,7 @@ final class LessonAudioStreamingTests: XCTestCase {
         let media = LessonMedia(id: "99", lessonId: "10", originalName: "lesson.wav", contentType: "audio/wav", sizeBytes: 4096)
         let stagingDir = tempRoot.appendingPathComponent("staging-401", isDirectory: true)
         let handle = LessonStreamingAudioHandle(
-            media: media, client: client401, cacheStore: NoOpLessonAudioCacheStore(), stagingDirectory: stagingDir
+            media: media, client: client401, commitToCache: nil, stagingDirectory: stagingDir
         )
         XCTAssertEqual(handle.asset.url.scheme, LessonStreamingMediaLoader.customScheme)
         XCTAssertNil(handle.asset.url.query, "AVURLAsset 自定义 URL 不得包含 token")
@@ -88,7 +89,7 @@ final class LessonAudioStreamingTests: XCTestCase {
     }
 
     /// 模拟慢速流：主连接仅发首块（128 KiB）后挂起不结束，验证在整文件未下完前播放器即可进入 isReady == true，
-    /// 且 0ms 初始就绪跳过冗余零容差 seek；中途 reset 彻底清理 .part staging 且绝不污染缓存目录。
+    /// 且 0ms 初始就绪跳过冗余零容差 seek；中途 reset 彻底清理 .part staging 且绝不污染 O1 `OfflineCacheStore`。
     func testStreamingBecomesReadyBeforeWholeFileCompletesAndCleansStagingOnReset() async throws {
         let wavData = try makeSilentWAVData(seconds: 4)
         let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
@@ -123,21 +124,27 @@ final class LessonAudioStreamingTests: XCTestCase {
         }
         defer { withExtendedLifetime(harness) {} }
 
-        let cacheStore = DiskLessonAudioCacheStore(
-            namespace: LessonAccountNamespace(originDigest: "orig", accountDigest: "acc"),
-            baseDirectory: tempRoot.appendingPathComponent("cache-partial", isDirectory: true)
+        let offlineStore = try makeBoundOfflineStore(username: "alice", token: "streaming-test-token")
+        let service = LessonsService(
+            client: makeClient(harness: harness, token: "streaming-test-token"),
+            offlineCache: offlineStore
         )
         let stagingDir = tempRoot.appendingPathComponent("staging-partial", isDirectory: true)
         let media = LessonMedia(
             id: "99", lessonId: "10", originalName: "lesson.wav",
             contentType: mimeType, sizeBytes: Int64(wavData.count)
         )
-        let handle = LessonStreamingAudioHandle(
-            media: media,
-            client: makeClient(harness: harness, token: "streaming-test-token"),
-            cacheStore: cacheStore,
+        let source = try await service.prepareLessonAudioSource(
+            for: media,
+            lessonId: "10",
+            lessonTitle: "Partial Stream",
+            contentVersion: 1,
             stagingDirectory: stagingDir
         )
+        guard case .streaming(let handle) = source else {
+            return XCTFail("未命中缓存时应返回 .streaming 边下边播句柄")
+        }
+
         let player = LessonAudioPlayer()
         defer { player.reset() }
 
@@ -146,25 +153,31 @@ final class LessonAudioStreamingTests: XCTestCase {
         defer { readyObs.cancel() }
 
         try await player.prepare(source: .streaming(handle), positionMs: 0)
+        // 整文件尚未下完，waitForCacheCommitIfFullyDownloaded() 必须零阻塞立即返回。
+        await handle.waitForCacheCommitIfFullyDownloaded()
         await fulfillment(of: [ready], timeout: 5)
 
         XCTAssertTrue(player.isReady)
         XCTAssertEqual(Double(player.durationMs), 4_000, accuracy: 50)
         XCTAssertEqual(player.initialZeroSeekSkippedCount, 1, "0ms 初始就绪应跳过零容差 seek")
-        XCTAssertNil(handle.committedCacheURL, "整文件尚未下完，绝不能提前写入缓存目录")
-        XCTAssertNil(cacheStore.cachedFileURL(mediaId: "99", expectedSize: Int64(wavData.count), contentType: mimeType))
+        XCTAssertNil(handle.committedCacheURL, "整文件尚未下完，绝不能提前写入 O1 缓存目录")
+        XCTAssertEqual(player.currentFileOwnership, .ownedTemporary)
+        let partialCached = await offlineStore.audioFileURL(lessonId: "10", generation: offlineStore.generation)
+        XCTAssertNil(partialCached)
 
         lock.lock()
         let count = mainStreamRequests
         lock.unlock()
         XCTAssertEqual(count, 1)
 
-        // 中途 reset：取消挂起连接、清理 .part 文件且不提交缓存。
+        // 中途 reset：取消挂起连接、清理 .part 文件且不提交 O1 缓存。
         player.reset()
         await fulfillment(of: [mainStreamCancelled], timeout: 2)
         await handle.loader.flushQueue()
         XCTAssertFalse(FileManager.default.fileExists(atPath: handle.stagingURL.path), "中途 reset 必须彻底清理 .part 临时文件")
-        XCTAssertNil(cacheStore.cachedFileURL(mediaId: "99", expectedSize: Int64(wavData.count), contentType: mimeType))
+        let cachedAfterReset = await offlineStore.audioFileURL(lessonId: "10", generation: offlineStore.generation)
+        XCTAssertNil(cachedAfterReset)
+        XCTAssertEqual(offlineStore.stats.entryCount, 0)
     }
 
     /// 验证按需 206 Range 兜底：
@@ -239,7 +252,7 @@ final class LessonAudioStreamingTests: XCTestCase {
             let handle = LessonStreamingAudioHandle(
                 media: media,
                 client: client,
-                cacheStore: NoOpLessonAudioCacheStore(),
+                commitToCache: nil,
                 stagingDirectory: tempRoot.appendingPathComponent("staging-range-\(downgradeMode)", isDirectory: true),
                 rangeFallbackThreshold: 4 * 1_024
             )
@@ -263,8 +276,9 @@ final class LessonAudioStreamingTests: XCTestCase {
         }
     }
 
-    /// 验证完整流式传输后原子落盘到当前账号缓存，随后课文重开与切入听写均零 `/content` 网络请求且缓存不被 reset 误删。
-    func testCompletedStreamCommitsCacheAndSecondOpenPlusDictationUseZeroContentRequests() async throws {
+    /// 验证完整流式传输后原子写穿到 O1 `OfflineCacheStore`（单一真相源 + 播放期 pin 保护），
+    /// 随后课文重开与切入听写均零 `/content` 网络请求，且缓存绝不被 reset 误删、离页后 pin 归零。
+    func testCompletedStreamCommitsToOfflineCacheAndSecondOpenPlusDictationUseZeroContentRequests() async throws {
         let wavData = try makeSilentWAVData(seconds: 2)
         let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
         let lessonJSON = """
@@ -289,7 +303,7 @@ final class LessonAudioStreamingTests: XCTestCase {
                 lock.lock()
                 contentRequestCount += 1
                 lock.unlock()
-                // 分 4 块顺序到达，模拟真实流式传输完成后落盘。
+                // 分 4 块顺序到达，模拟真实流式传输完成后原子写穿 O1。
                 let chunkSize = max(1, wavData.count / 4)
                 var chunks: [Data] = []
                 var offset = 0
@@ -311,16 +325,14 @@ final class LessonAudioStreamingTests: XCTestCase {
         }
         defer { withExtendedLifetime(harness) {} }
 
-        let cacheStore = DiskLessonAudioCacheStore(
-            namespace: LessonAccountNamespace(originDigest: "orig", accountDigest: "acc"),
-            baseDirectory: tempRoot.appendingPathComponent("cache-reuse", isDirectory: true)
-        )
+        let offlineStore = try makeBoundOfflineStore(username: "alice", token: "cache-token")
+        let mediaKey = OfflineCacheStore.lessonMediaKey(lessonId: "10")
         let service = LessonsService(
             client: makeClient(harness: harness, token: "cache-token"),
-            audioCache: cacheStore
+            offlineCache: offlineStore
         )
 
-        // 1. 首次进入课文：流式加载并等待完整提交到缓存。
+        // 1. 首次进入课文：流式加载并原子写穿进 O1 `OfflineCacheStore`，同时持有播放期 pin 租约。
         let firstModel = LessonModel(lessonId: "10", service: service)
         let firstReady = expectation(description: "首次进入课文音频就绪")
         let obs1 = firstModel.audio.$isReady.filter { $0 }.prefix(1).sink { _ in firstReady.fulfill() }
@@ -328,23 +340,24 @@ final class LessonAudioStreamingTests: XCTestCase {
         await fulfillment(of: [firstReady], timeout: 5)
         obs1.cancel()
 
-        // 等待后台顺序流完成落盘提交（确定性轮询极短时间或检查缓存命中）。
-        let cachedURL = try await waitForCachedFile(
-            store: cacheStore, mediaId: "99", expectedSize: Int64(wavData.count), contentType: mimeType
-        )
+        let cachedURLValue = await offlineStore.audioFileURL(lessonId: "10", generation: offlineStore.generation)
+        let cachedURL = try XCTUnwrap(cachedURLValue, "流式完整接收后必须落盘到 O1 OfflineCacheStore")
         XCTAssertEqual(try Data(contentsOf: cachedURL), wavData)
+        XCTAssertEqual(firstModel.audio.currentFileOwnership, .borrowedCached)
+        XCTAssertEqual(offlineStore.activePinCount(forKey: mediaKey), 1)
         lock.lock()
         let afterFirstOpen = contentRequestCount
         lock.unlock()
         XCTAssertEqual(afterFirstOpen, 1)
 
-        // 2. 退出课文触发 audio.reset()：缓存文件必须保留，绝不能被误删。
+        // 2. 退出课文触发 audio.reset()：缓存文件必须保留，播放期 pin 租约同步归零。
         let lessonDetail = try XCTUnwrap(firstModel.lesson)
         firstModel.deactivate()
         await service.progressSaver(lessonId: "10").flush()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: cachedURL.path), "课文页 deactivate() 绝不能删除账号缓存文件")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cachedURL.path), "课文页 deactivate() 绝不能删除 O1 离线音频缓存")
+        XCTAssertEqual(offlineStore.activePinCount(forKey: mediaKey), 0)
 
-        // 3. 切入听写页：命中同一份缓存，/content 请求数严格为 0（累计仍为 1）。
+        // 3. 切入听写页：命中同一份 O1 缓存，/content 请求数严格为 0（累计仍为 1）。
         let dictation = DictationPlaybackModel(lesson: lessonDetail, service: service)
         let dictationReady = expectation(description: "听写命中缓存就绪")
         let obs2 = dictation.audio.$isReady.filter { $0 }.prefix(1).sink { _ in dictationReady.fulfill() }
@@ -353,21 +366,25 @@ final class LessonAudioStreamingTests: XCTestCase {
         obs2.cancel()
         XCTAssertTrue(dictation.hasLoaded)
         XCTAssertTrue(dictation.audio.isReady)
+        XCTAssertEqual(dictation.audio.currentFileOwnership, .borrowedCached)
+        XCTAssertEqual(offlineStore.activePinCount(forKey: mediaKey), 1)
         lock.lock()
         let afterDictation = contentRequestCount
         lock.unlock()
         XCTAssertEqual(afterDictation, 1, "从课文切入听写命中缓存后，/content 请求数必须为 0")
 
         dictation.deactivate()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: cachedURL.path), "听写页 deactivate() 同样不能删除账号缓存文件")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cachedURL.path), "听写页 deactivate() 同样不能删除 O1 离线音频缓存")
+        XCTAssertEqual(offlineStore.activePinCount(forKey: mediaKey), 0)
 
-        // 4. 二次重新打开课文：再次命中缓存，/content 请求累计依然为 1。
+        // 4. 二次重新打开课文：再次命中 O1 缓存，/content 请求累计依然为 1。
         let secondModel = LessonModel(lessonId: "10", service: service)
         let secondReady = expectation(description: "二次进入课文命中缓存就绪")
         let obs3 = secondModel.audio.$isReady.filter { $0 }.prefix(1).sink { _ in secondReady.fulfill() }
         await secondModel.activate()
         await fulfillment(of: [secondReady], timeout: 5)
         obs3.cancel()
+        XCTAssertEqual(secondModel.audio.currentFileOwnership, .borrowedCached)
         lock.lock()
         let afterSecondOpen = contentRequestCount
         lock.unlock()
@@ -377,7 +394,108 @@ final class LessonAudioStreamingTests: XCTestCase {
         await service.progressSaver(lessonId: "10").flush()
     }
 
-    /// 验证 `.cachedFile` 在 `reset()` / 释放播放器后保持完好，而 `.temporaryFile` 仍被删除（向后兼容）。
+    /// 回归测试：流式传输在途期间用户执行「清空当前账号离线缓存」，
+    /// 流式下载结束后必须被 `clearGeneration` 拦截绝不写回 O1 缓存，且 `reset()` 清理 `.part` 临时文件。
+    func testStreamingInFlightClearCurrentAccountBlocksOfflineCacheWriteBack() async throws {
+        let wavData = try makeSilentWAVData(seconds: 1)
+        let mimeType = try XCTUnwrap(UTType.wav.preferredMIMEType)
+        let streamStarted = expectation(description: "流式音频 GET 请求已到达并挂起")
+
+        final class ReleaseBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var deliver: (@Sendable () -> Void)?
+            private var released = false
+
+            func register(_ callback: @escaping @Sendable () -> Void) {
+                lock.lock()
+                if released {
+                    lock.unlock()
+                    callback()
+                    return
+                }
+                deliver = callback
+                lock.unlock()
+            }
+
+            func release() {
+                lock.lock()
+                released = true
+                let callback = deliver
+                deliver = nil
+                lock.unlock()
+                callback?()
+            }
+        }
+        let releaseStream = ReleaseBox()
+
+        let harness = try NetworkTestHarness { request in
+            XCTAssertEqual(request.url?.path, "/api/v1/media/99/content")
+            streamStarted.fulfill()
+            return MockHTTPResponse(
+                statusCode: 200,
+                headers: ["Content-Type": mimeType, "Content-Length": "\(wavData.count)"],
+                chunks: [wavData],
+                onStartDefer: { deliver in
+                    releaseStream.register(deliver)
+                }
+            )
+        }
+        defer {
+            releaseStream.release()
+            withExtendedLifetime(harness) {}
+        }
+
+        let offlineStore = try makeBoundOfflineStore(username: "alice", token: "clear-token")
+        let service = LessonsService(
+            client: makeClient(harness: harness, token: "clear-token"),
+            offlineCache: offlineStore
+        )
+        let media = LessonMedia(
+            id: "99", lessonId: "10", originalName: "lesson.wav",
+            contentType: mimeType, sizeBytes: Int64(wavData.count)
+        )
+        let stagingDir = tempRoot.appendingPathComponent("staging-clear", isDirectory: true)
+        let source = try await service.prepareLessonAudioSource(
+            for: media,
+            lessonId: "10",
+            lessonTitle: "Clear Guard",
+            contentVersion: 1,
+            stagingDirectory: stagingDir
+        )
+        guard case .streaming(let handle) = source else {
+            return XCTFail("未命中缓存时应返回 .streaming 句柄")
+        }
+
+        let player = LessonAudioPlayer()
+        defer { player.reset() }
+        let prepareTask = Task {
+            try await player.prepare(source: .streaming(handle), positionMs: 0)
+        }
+
+        await fulfillment(of: [streamStarted], timeout: 2)
+        // 在音频流尚未返回时清空当前账号缓存（递增 clearGeneration）。
+        let cleared = await offlineStore.clearCurrentAccount()
+        XCTAssertTrue(cleared)
+
+        // 放行流式响应，等待播放准备和后台写穿尝试全部收尾。
+        releaseStream.release()
+        try await prepareTask.value
+        let committedURL = await handle.loader.waitForStreamFinish()
+
+        XCTAssertNil(committedURL, "清空前发起的在途流式下载绝不能写回已清空的 O1 缓存")
+        XCTAssertEqual(player.currentFileOwnership, .ownedTemporary)
+        await offlineStore.refresh()
+        XCTAssertEqual(offlineStore.stats.entryCount, 0)
+        XCTAssertEqual(offlineStore.stats.totalBytes, 0)
+
+        // 播放器 reset 必须删除未被缓存层接管的 `.part` 临时文件。
+        player.reset()
+        await handle.loader.flushQueue()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: handle.stagingURL.path))
+    }
+
+    /// 验证 `.cachedFile` 与 `.preparedFile(.borrowedCached)` 在 `reset()` / 释放播放器后保持完好，
+    /// 而 `.temporaryFile` 仍被删除（向后兼容）。
     func testAudioSourceOwnershipPreservesCachedFileAndDeletesTemporaryFile() async throws {
         let wavData = try makeSilentWAVData(seconds: 1)
 
@@ -387,6 +505,7 @@ final class LessonAudioStreamingTests: XCTestCase {
         do {
             let player = LessonAudioPlayer()
             try await player.prepare(source: .cachedFile(cachedURL), positionMs: 0)
+            XCTAssertEqual(player.currentFileOwnership, .borrowedCached)
             player.reset()
         }
         // 等待后台删除队列排空一轮，确保即便错误派发了删除也能被观测到。
@@ -398,6 +517,7 @@ final class LessonAudioStreamingTests: XCTestCase {
         try wavData.write(to: tempURL)
         let tempPlayer = LessonAudioPlayer()
         try await tempPlayer.prepare(fileURL: tempURL, positionMs: 0)
+        XCTAssertEqual(tempPlayer.currentFileOwnership, .ownedTemporary)
         tempPlayer.reset()
         try await waitForFileRemoval(at: tempURL)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path), "temporaryFile 仍应由播放器清理，保持向后兼容")
@@ -437,7 +557,7 @@ final class LessonAudioStreamingTests: XCTestCase {
             let handle = LessonStreamingAudioHandle(
                 media: media,
                 client: client,
-                cacheStore: NoOpLessonAudioCacheStore(),
+                commitToCache: nil,
                 stagingDirectory: tempRoot.appendingPathComponent("staging-unknown-\(round)", isDirectory: true)
             )
             let player = LessonAudioPlayer()
@@ -453,6 +573,21 @@ final class LessonAudioStreamingTests: XCTestCase {
     }
 
     // MARK: - 测试辅助方法
+
+    private func makeBoundOfflineStore(username: String, token: String) throws -> OfflineCacheStore {
+        let suite = "LessonAudioStreamingTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let root = tempRoot.appendingPathComponent("offline-\(UUID().uuidString)", isDirectory: true)
+        let store = OfflineCacheStore(
+            defaults: defaults,
+            origin: "https://streaming-test.example.invalid",
+            rootDirectory: root
+        )
+        store.activate(username: username, token: token)
+        return store
+    }
 
     private func makeClient(
         harness: NetworkTestHarness,
@@ -503,23 +638,6 @@ final class LessonAudioStreamingTests: XCTestCase {
             ],
             chunks: [slice]
         )
-    }
-
-    private func waitForCachedFile(
-        store: DiskLessonAudioCacheStore,
-        mediaId: String,
-        expectedSize: Int64,
-        contentType: String
-    ) async throws -> URL {
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            if let url = store.cachedFileURL(mediaId: mediaId, expectedSize: expectedSize, contentType: contentType) {
-                return url
-            }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-        XCTFail("等待音频流原子落入当前账号缓存超时")
-        throw APIError.invalidResponse
     }
 
     private func waitForFileRemoval(at url: URL) async throws {

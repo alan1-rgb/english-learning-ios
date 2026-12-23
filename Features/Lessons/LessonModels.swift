@@ -77,7 +77,8 @@ struct LessonSummary: Decodable, Identifiable {
     }
 }
 
-struct LessonSentence: Decodable {
+/// 单条课文句子与时间轴模型；支持 `Codable` 以便 O2 离线正文写穿与本地无损还原。
+struct LessonSentence: Codable, Equatable {
     let text: String
     let translation: String
     let startMs: Int?
@@ -99,7 +100,8 @@ struct LessonProgress: Codable, Equatable {
     let completed: Bool
 }
 
-struct LessonDetail: Decodable, Identifiable {
+/// 课文正文详情快照；遵循 `Codable` 供 O2 经由 `OfflineCacheStore.saveLesson` / `loadLesson` 持久化。
+struct LessonDetail: Codable, Identifiable {
     let id: String
     let courseId: String
     let title: String
@@ -118,14 +120,15 @@ struct LessonDetail: Decodable, Identifiable {
     }
 }
 
-struct LessonMedia: Decodable {
+/// 课文原音频元数据；兼容服务端的可选 `sizeBytes`（字节数）与 `sha256`（摘要）字段，用于缓存完整性核验。
+struct LessonMedia: Codable, Equatable {
     let id: String
     let lessonId: String
     let originalName: String
     let contentType: String
-    /// 服务端返回的媒体文件总字节数；旧版 mock 或未返回该字段时为 nil，保持向后兼容。
+    /// 服务端声明的音频总字节数；旧接口或测试夹具省略时为 `nil`，不影响解码。
     let sizeBytes: Int64?
-    /// 服务端返回的媒体文件 SHA-256 摘要（预留完整性校验）；未返回时为 nil。
+    /// 服务端返回的音频文件 SHA-256 摘要（预留完整性校验）；未返回时为 `nil`。
     let sha256: String?
 
     init(

@@ -12,4 +12,12 @@
 
 `InMemoryTokenStore` 仅用于测试和预览。Keychain 测试使用随机 service 隔离，`tearDown` 删除测试条目，覆盖跨实例读取、更新、删除幂等、可访问级别、账户隔离和损坏数据。
 
-本机为 Linux，缺少 Security/iOS SDK、Swift、Xcode 与 XcodeGen。上述 Keychain XCTest 尚未执行，须由 macOS + Xcode 的后续验证确认；静态检查无法证明 Keychain 在模拟器或真机上的行为。
+## 离线缓存基础（O1：`OfflineCacheStore` + `OfflineCacheManifest`）
+
+- 磁盘根目录固定为 `Application Support/OfflineCache/v1/<originDigest>/<accountDigest>/`，并在创建时设置 `URLResourceValues.isExcludedFromBackup = true`（不放入易被系统随机局部驱逐的 `Library/Caches`，也不进入 iCloud 备份）。
+- 账号隔离严格沿用 `LessonHistoryStore`：`SHA256(origin)` 与 `SHA256(trimmedUsername)` 构成物理分账号目录，路径中绝不出现明文用户名、API origin 或 token；`restore(token:)` 支持从 `lesson-history-identity` 与 `reading-identity` 无缝迁移用户名摘要。
+- 双重代次保护：`generation` 阻断旧会话/旧账号的迟到写入，`clearGeneration` 阻断清空当前账号前的在途写入在清空完成后写回磁盘或内存。
+- 原子写与安全防护：载荷文件与 `manifest.json` 均使用 `.atomic` 原子写入；强制校验 64 位小写 hex 摘要与 `blobs/` 相对路径防路径穿越；目录扫描跳过符号链接，真实统计包含 `manifest.json` 与孤儿文件字节，损坏或版本不兼容的 `manifest.json` 安全降级并允许一键清空修复。
+- O1 纪律：生产业务路径 0 处调用缓存写入接口，同时在 `OfflineCacheStore` 预留兼容 O2 契约的稳定原语（`saveLesson`、`loadLesson`、`storeAudio`、`audioFileURL`、`pin`、`unpin`、`clearCurrentAccount`，其中课文音频 `lessonMedia` 归 O2 写入）。`APISession.shared` 继续保持 `urlCache = nil` 禁用系统 HTTP 缓存。
+
+本机为 Linux，缺少 Security/iOS SDK、Swift、Xcode 与 XcodeGen。上述 Keychain 与离线缓存 XCTest 需通过 GitHub Actions `.github/workflows/ios-tests.yml` 或 macOS + Xcode 执行确认。

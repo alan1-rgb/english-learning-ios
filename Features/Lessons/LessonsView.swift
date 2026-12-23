@@ -42,6 +42,8 @@ struct LessonsView: View {
     private let resetSignal: Int
     /// 可选回调：向根导航状态机上报当前搜索态是否激活，用于判断回到根页时是否需要触发重置信号。
     private let onSearchStateChange: ((Bool) -> Void)?
+    /// 可选离线缓存仓库：供课程栈内推入 `AppDestinationView` 时透传，不触发任何业务写入。
+    private let offlineCache: OfflineCacheStore?
 
     init(
         service: LessonsService,
@@ -53,7 +55,8 @@ struct LessonsView: View {
         today: TodayModel? = nil,
         navigationPath: Binding<NavigationPath>? = nil,
         resetSignal: Int = 0,
-        onSearchStateChange: ((Bool) -> Void)? = nil
+        onSearchStateChange: ((Bool) -> Void)? = nil,
+        offlineCache: OfflineCacheStore? = nil
     ) {
         self.service = service
         self.history = history
@@ -65,6 +68,7 @@ struct LessonsView: View {
         self.externalNavigationPath = navigationPath
         self.resetSignal = resetSignal
         self.onSearchStateChange = onSearchStateChange
+        self.offlineCache = offlineCache
         _model = StateObject(wrappedValue: CursorListModel(
             failureMessage: "课程加载失败，请重试。", fetch: service.courses
         ))
@@ -227,7 +231,8 @@ struct LessonsView: View {
                         showAllCourses: showAllCourses ?? {},
                         showChatHistory: showChatHistory ?? {},
                         showStudy: showStudy,
-                        today: today
+                        today: today,
+                        offlineCache: offlineCache
                     )
                     .toolbar(.visible, for: .navigationBar)
                 }

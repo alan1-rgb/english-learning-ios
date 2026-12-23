@@ -76,17 +76,13 @@ private struct SignedInRootContainer: View {
     #endif
 
     var body: some View {
-        // 将账号历史与账号隔离音频缓存注入根页面，所有课文/听写入口都共享当前账号的本机记录与缓存。
+        // 将账号历史注入根页面，所有课文入口都使用同一份本机记录。
         #if DEBUG
         Group {
             if let debugSeed {
                 DebugRouteHostView(runtime: debugSeed)
             } else {
-                RootTabView(
-                    service: studyService,
-                    history: session.lessonHistory,
-                    audioCache: session.makeLessonAudioCacheStore()
-                )
+                RootTabView(service: studyService, history: session.lessonHistory, offlineCache: session.offlineCache)
             }
         }
         // 身份代次变化时强制重建，旧账号的卡片与待确认答案不会显示给新账号。
@@ -95,11 +91,7 @@ private struct SignedInRootContainer: View {
         // 按原型要求让「大字号」作用于全站视图；通过 LessonReadingTextSize 只抬高下限，不压低系统辅助大字号。
         .modifier(LessonReadingTextSize(largeText: preferences.largeText))
         #else
-        RootTabView(
-            service: studyService,
-            history: session.lessonHistory,
-            audioCache: session.makeLessonAudioCacheStore()
-        )
+        RootTabView(service: studyService, history: session.lessonHistory, offlineCache: session.offlineCache)
             // 身份代次变化时强制重建，旧账号的卡片与待确认答案不会显示给新账号。
             .id(session.sessionIdentifier)
             .environmentObject(session)

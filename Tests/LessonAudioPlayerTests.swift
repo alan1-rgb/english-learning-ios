@@ -331,15 +331,46 @@ final class LessonAudioPlayerTests: XCTestCase {
 
         let lessonStarted = expectation(description: "正文 GET 请求已发出")
         let mediaArrivedWhileLessonBlocked = expectation(description: "正文尚未返回前，媒体 GET 已并行到达")
-        let releaseLessonGate = DispatchSemaphore(value: 0)
+        // 使用线程安全盒持有非阻塞放行闭包，绝不在 MockURLProtocol.startLoading() 内同步 wait 阻塞 CFNetwork 串行队列。
+        final class DeferredReleaseBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var deliver: (@Sendable () -> Void)?
+            private var released = false
+
+            func register(_ callback: @escaping @Sendable () -> Void) {
+                lock.lock()
+                if released {
+                    lock.unlock()
+                    callback()
+                    return
+                }
+                deliver = callback
+                lock.unlock()
+            }
+
+            func release() {
+                lock.lock()
+                released = true
+                let callback = deliver
+                deliver = nil
+                lock.unlock()
+                callback?()
+            }
+        }
+        let lessonRelease = DeferredReleaseBox()
 
         let harness = try NetworkTestHarness { request in
             switch request.url?.path {
             case "/api/v1/lessons/10":
                 lessonStarted.fulfill()
-                // 挂起正文响应，只有媒体请求也已并发到达后才放行，用结构性同步证明两者并行。
-                XCTAssertEqual(releaseLessonGate.wait(timeout: .now() + 5), .success)
-                return MockHTTPResponse(chunks: [Data(lessonJSON.utf8)])
+                // 非阻塞挂起正文响应：释放 CFNetwork URLProtocol 队列，让并行媒体 GET 立刻进入处理；
+                // 等媒体请求到达后再由主线程放行交付正文 JSON，结构性证明两者真正并行。
+                return MockHTTPResponse(
+                    chunks: [Data(lessonJSON.utf8)],
+                    onStartDefer: { deliver in
+                        lessonRelease.register(deliver)
+                    }
+                )
             case "/api/v1/lessons/10/media":
                 mediaArrivedWhileLessonBlocked.fulfill()
                 return MockHTTPResponse(chunks: [Data(mediaJSON.utf8)])
@@ -356,7 +387,7 @@ final class LessonAudioPlayerTests: XCTestCase {
             }
         }
         defer {
-            releaseLessonGate.signal()
+            lessonRelease.release()
             withExtendedLifetime(harness) {}
         }
 
@@ -366,9 +397,9 @@ final class LessonAudioPlayerTests: XCTestCase {
         defer { model.deactivate() }
 
         let activateTask = Task { await model.activate(autoNext: false) }
-        // 正文阻塞期间，媒体请求必须已经发出并触发 mediaArrivedWhileLessonBlocked。
+        // 正文响应尚未放行前，媒体请求必须已经并行到达并触发 mediaArrivedWhileLessonBlocked。
         await fulfillment(of: [lessonStarted, mediaArrivedWhileLessonBlocked], timeout: 3)
-        releaseLessonGate.signal()
+        lessonRelease.release()
         await activateTask.value
 
         let restored = expectation(description: "播放器就绪并恢复到 1500ms")

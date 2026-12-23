@@ -39,23 +39,62 @@ final class DictationPlaybackModel: ObservableObject {
         audio.reset()
         defer { if generation == request { isLoading = false } }
         do {
-            let media = try await service.media(lessonId: lesson.id)
+            // 统一复用 O1/O2 缓存优先 + 流式边下边播 + 断网回落解析入口：
+            // 从课文切入听写命中本地 O1 缓存时零 `/content` 流量秒开并持 `.borrowedCached` + pin；
+            // 未命中时流式首包即播并在收完后写穿 O1，断网仅网络错误回落，绝不误退回 TTS。
+            let resolution = try await service.resolveLessonAudioSource(
+                lessonId: lesson.id,
+                lessonTitle: lesson.title,
+                contentVersion: lesson.version
+            )
             try Task.checkCancellation()
-            guard generation == request else { return }
-            self.media = media
-            if let media = media {
-                guard media.lessonId == lesson.id else { throw APIError.invalidResponse }
-                // 复用课文音频解析入口：若课文页已缓存本首音频则直接命中本地只读文件，零网络下载秒开；
-                // 未命中时走流式边下边播，下载完成后原子提交当前账号缓存。
-                let source = try service.prepareAudioSource(media: media)
-                // 准备期间可能已经离页；未交给播放器管理的流式句柄需要立即取消并清理临时文件。
-                guard generation == request, !Task.isCancelled else {
-                    if case .streaming(let handle) = source { handle.cancel() }
-                    return
+            guard generation == request else {
+                if case .ready(_, let source, _) = resolution {
+                    source.releaseByOwnership()
                 }
-                try await audio.prepare(source: source, positionMs: 0)
-            } else {
+                return
+            }
+            switch resolution {
+            case .none:
+                self.media = nil
                 await reading.refreshCapability()
+            case .ready(let media, let source, let isOfflineFallback):
+                self.media = media
+                do {
+                    try await audio.prepare(source: source, positionMs: 0)
+                    if case .streaming(let handle) = source {
+                        await handle.waitForCacheCommitIfFullyDownloaded()
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // 坏音频缓存自愈闭环：`.borrowedCached` 解码失败时清理损坏条目，联网状态下流式重下一次覆盖修复。
+                    guard source.isBorrowedCachedFile else {
+                        throw error
+                    }
+                    audio.reset()
+                    await service.invalidateCachedLessonAudio(lessonId: lesson.id, mediaId: media.id)
+                    guard !isOfflineFallback else {
+                        throw error
+                    }
+                    try Task.checkCancellation()
+                    guard generation == request else { return }
+                    let healedSource = try await service.prepareLessonAudioSource(
+                        for: media,
+                        lessonId: lesson.id,
+                        lessonTitle: lesson.title,
+                        contentVersion: lesson.version,
+                        bypassCache: true
+                    )
+                    guard generation == request, !Task.isCancelled else {
+                        healedSource.releaseByOwnership()
+                        return
+                    }
+                    try await audio.prepare(source: healedSource, positionMs: 0)
+                    if case .streaming(let handle) = healedSource {
+                        await handle.waitForCacheCommitIfFullyDownloaded()
+                    }
+                }
             }
             try Task.checkCancellation()
             guard generation == request else { return }
