@@ -27,17 +27,21 @@ final class AuthSession: ObservableObject {
     let lessonHistory: LessonHistoryStore
     // 账号级离线缓存仓库：与课文历史沿用相同的 origin + username SHA-256 隔离与生命周期同步。
     let offlineCache: OfflineCacheStore
+    // O3 账号级待同步闪卡评分队列：严格绑定并复用同一个 offlineCache 的账号目录与代次。
+    let offlineReviewQueue: OfflineReviewQueueStore
 
     /// 测试可注入独立代次对象；生产客户端与会话默认共享同一个上下文。
     init(tokenStore: any SessionTokenStore, service: AuthService, sessionContext: SessionContext = .shared,
          readingPreferences: TTSReadingPreferences? = nil, lessonHistory: LessonHistoryStore? = nil,
-         offlineCache: OfflineCacheStore? = nil) {
+         offlineCache: OfflineCacheStore? = nil, offlineReviewQueue: OfflineReviewQueueStore? = nil) {
         self.tokenStore = tokenStore
         self.service = service
         self.sessionContext = sessionContext
         self.readingPreferences = readingPreferences ?? TTSReadingPreferences()
         self.lessonHistory = lessonHistory ?? LessonHistoryStore()
-        self.offlineCache = offlineCache ?? OfflineCacheStore()
+        let resolvedOfflineCache = offlineCache ?? OfflineCacheStore()
+        self.offlineCache = resolvedOfflineCache
+        self.offlineReviewQueue = offlineReviewQueue ?? OfflineReviewQueueStore(offlineCache: resolvedOfflineCache)
     }
 
     var sessionIdentifier: UUID { sessionContext.identifier }
@@ -52,6 +56,7 @@ final class AuthSession: ObservableObject {
                 readingPreferences.reset()
                 lessonHistory.reset()
                 offlineCache.reset()
+                offlineReviewQueue.reset()
                 phase = .signedOut
                 return
             }
@@ -60,6 +65,7 @@ final class AuthSession: ObservableObject {
             readingPreferences.restore(token: token)
             lessonHistory.restore(token: token)
             offlineCache.restore(token: token)
+            offlineReviewQueue.syncAccountBinding()
             phase = .signedIn
         } catch {
             errorMessage = "无法读取安全存储，请解锁设备后重试。"
@@ -94,6 +100,7 @@ final class AuthSession: ObservableObject {
             readingPreferences.activate(username: username, token: token)
             lessonHistory.activate(username: username, token: token)
             offlineCache.activate(username: username, token: token)
+            offlineReviewQueue.syncAccountBinding()
             phase = .signedIn
         } catch is CancellationError {
             // 页面任务被取消不属于登录失败，不向用户显示网络错误。
@@ -150,6 +157,7 @@ final class AuthSession: ObservableObject {
         readingPreferences.reset()
         lessonHistory.reset()
         offlineCache.reset()
+        offlineReviewQueue.reset()
         do {
             try await tokenStore.setToken(nil)
             errorMessage = message

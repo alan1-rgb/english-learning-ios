@@ -173,4 +173,45 @@ final class OfflineContentPresentationTests: XCTestCase {
         XCTAssertFalse(working.canRefresh)
         XCTAssertFalse(working.canClear)
     }
+
+    func testPendingReviewsPresentationAndClearProtectionBoundary() {
+        // 仅存在受保护的 pending-reviews.json（无只读缓存、无清单、无孤儿）时：
+        // totalBytes > 0 且 orphanFileCount == 0，但 canClear 必须为 false，避免出现无法清空的按钮死循环。
+        let pendingOnlyStats = OfflineStorageStats(
+            totalBytes: 384,
+            payloadBytes: 0,
+            manifestBytes: 0,
+            entryCount: 0,
+            pinnedCount: 0,
+            countsByKind: [:],
+            bytesByKind: [:],
+            orphanFileCount: 0,
+            missingPayloadCount: 0,
+            lastUpdatedAt: nil,
+            lastClearedAt: nil,
+            pendingReviewsBytes: 384
+        )
+        let presentation = OfflineContentPresentation(
+            isBound: true,
+            isWorking: false,
+            manifest: .empty,
+            stats: pendingOnlyStats,
+            isManifestCorrupted: false,
+            errorMessage: nil,
+            pendingReviewCount: 3,
+            failedReviewCount: 1,
+            isOnline: true,
+            needsManualRetry: true,
+            lastSyncError: "服务器暂时不可用（HTTP 503），稍后将自动重试。"
+        )
+
+        XCTAssertEqual(presentation.totalSizeText, "384 B")
+        XCTAssertEqual(presentation.pendingReviewCountText, "3 条")
+        XCTAssertEqual(presentation.pendingReviewSubtitleText, "待同步 3 条评分")
+        XCTAssertEqual(presentation.syncButtonTitle, "重试同步")
+        XCTAssertTrue(presentation.canSyncReviews)
+        XCTAssertFalse(presentation.canClear, "仅剩受保护的待同步评分文件时不应允许再次触发清空缓存")
+        XCTAssertTrue(presentation.clearProtectionNotice?.contains("不会删除") == true)
+        XCTAssertTrue(OfflineContentPresentation.clearConfirmationMessage.contains("不会删除待同步"))
+    }
 }

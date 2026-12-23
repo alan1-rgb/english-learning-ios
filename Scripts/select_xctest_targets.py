@@ -224,6 +224,7 @@ FEATURE_MODULE_MAP: Dict[str, ModuleTestMapping] = {
             "OfflineContentPresentationTests.swift",
         ),
         linked_files=(
+            "OfflineFlashcardStudyTests.swift",
             "RootTabNavigationContainerTests.swift",
         ),
     ),
@@ -269,6 +270,7 @@ FEATURE_MODULE_MAP: Dict[str, ModuleTestMapping] = {
     ),
     "Study": ModuleTestMapping(
         direct_files=(
+            "OfflineFlashcardStudyTests.swift",
             "SpellingModelTests.swift",
             "StudyGestureTests.swift",
             "StudyModelTests.swift",
@@ -330,6 +332,7 @@ CORE_APP_TEST_FILES: frozenset[str] = frozenset({
     "LessonHistoryTests.swift",
     "MainThreadWatchdogTests.swift",
     "OfflineCacheStoreTests.swift",
+    "OfflineReviewQueueStoreTests.swift",
     "RootTabLayoutTests.swift",
     "RootTabNavigationContainerTests.swift",
     "SSEClientTests.swift",

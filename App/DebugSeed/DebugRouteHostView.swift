@@ -22,6 +22,7 @@ struct DebugRouteHostView: View {
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
                 offlineCache: runtime.offlineCache,
+                offlineReviewQueue: runtime.offlineReviewQueue,
                 initialTab: .home
             )
 
@@ -30,6 +31,7 @@ struct DebugRouteHostView: View {
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
                 offlineCache: runtime.offlineCache,
+                offlineReviewQueue: runtime.offlineReviewQueue,
                 initialTab: .home,
                 initialHomePages: [.practice]
             )
@@ -39,6 +41,7 @@ struct DebugRouteHostView: View {
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
                 offlineCache: runtime.offlineCache,
+                offlineReviewQueue: runtime.offlineReviewQueue,
                 initialTab: .chat
             )
 
@@ -47,6 +50,7 @@ struct DebugRouteHostView: View {
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
                 offlineCache: runtime.offlineCache,
+                offlineReviewQueue: runtime.offlineReviewQueue,
                 initialTab: .study,
                 initialStudyMode: .flashcard,
                 autoFlipFirstStudyCard: false
@@ -57,6 +61,7 @@ struct DebugRouteHostView: View {
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
                 offlineCache: runtime.offlineCache,
+                offlineReviewQueue: runtime.offlineReviewQueue,
                 initialTab: .study,
                 initialStudyMode: .flashcard,
                 autoFlipFirstStudyCard: true
@@ -67,6 +72,7 @@ struct DebugRouteHostView: View {
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
                 offlineCache: runtime.offlineCache,
+                offlineReviewQueue: runtime.offlineReviewQueue,
                 initialTab: .study,
                 initialStudyMode: .spelling,
                 autoFlipFirstStudyCard: false
@@ -77,6 +83,7 @@ struct DebugRouteHostView: View {
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
                 offlineCache: runtime.offlineCache,
+                offlineReviewQueue: runtime.offlineReviewQueue,
                 initialTab: .lessons
             )
 
@@ -85,6 +92,7 @@ struct DebugRouteHostView: View {
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
                 offlineCache: runtime.offlineCache,
+                offlineReviewQueue: runtime.offlineReviewQueue,
                 initialTab: .me
             )
 
@@ -182,7 +190,8 @@ private struct DebugDetailRouteShell: View {
             showAllCourses: {},
             showChatHistory: {},
             showStudy: {},
-            offlineCache: runtime.offlineCache
+            offlineCache: runtime.offlineCache,
+            offlineReviewQueue: runtime.offlineReviewQueue
         )
     }
 

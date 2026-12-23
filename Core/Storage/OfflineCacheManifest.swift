@@ -221,12 +221,14 @@ struct OfflineCacheManifest: Codable, Equatable, Sendable {
 /// 当前账号离线目录的真实磁盘容量与健康度统计。
 /// 所有字节数均来源于文件系统真实扫描结果，绝不虚报，也不漏算未登记的孤儿文件。
 struct OfflineStorageStats: Equatable, Sendable {
-    /// 当前账号目录内全部真实常规文件的总字节数（包含 `blobs/` 与 `manifest.json`）。
+    /// 当前账号目录内全部真实常规文件的总字节数（包含 `blobs/`、`manifest.json` 与受保护的 `pending-reviews.json`）。
     let totalBytes: Int64
     /// `blobs/` 目录下全部真实常规文件的字节总和。
     let payloadBytes: Int64
     /// `manifest.json` 文件本身的真实字节数。
     let manifestBytes: Int64
+    /// `pending-reviews.json` 待同步评分队列文件的真实字节数（受控元数据，不计为孤儿，不参与 LRU）。
+    let pendingReviewsBytes: Int64
     /// 清单中路径合法且对应磁盘文件真实存在的有效条目数。
     let entryCount: Int
     /// 有效条目中已固定（pinned）的条目数。
@@ -235,7 +237,7 @@ struct OfflineStorageStats: Equatable, Sendable {
     let countsByKind: [OfflineCacheResourceKind: Int]
     /// 按资源分类汇总的真实磁盘字节数（以磁盘文件大小为准）。
     let bytesByKind: [OfflineCacheResourceKind: Int64]
-    /// 磁盘上存在但未被当前清单合法条目引用的孤儿文件数量（不含 `manifest.json`）。
+    /// 磁盘上存在但未被当前清单合法条目引用、且非已知受控元数据的孤儿文件数量（不含 `manifest.json` 与 `pending-reviews.json`）。
     let orphanFileCount: Int
     /// 清单中登记但路径非法或磁盘文件已缺失的条目数量。
     let missingPayloadCount: Int
@@ -244,9 +246,44 @@ struct OfflineStorageStats: Equatable, Sendable {
     /// 最近一次清空当前账号缓存的时间。
     let lastClearedAt: Date?
 
+    /// 显式构造器：为新增的 `pendingReviewsBytes` 提供默认值 0，保持所有既有调用点与测试完全向后兼容。
+    init(
+        totalBytes: Int64,
+        payloadBytes: Int64,
+        manifestBytes: Int64,
+        entryCount: Int,
+        pinnedCount: Int,
+        countsByKind: [OfflineCacheResourceKind: Int],
+        bytesByKind: [OfflineCacheResourceKind: Int64],
+        orphanFileCount: Int,
+        missingPayloadCount: Int,
+        lastUpdatedAt: Date?,
+        lastClearedAt: Date?,
+        pendingReviewsBytes: Int64 = 0
+    ) {
+        self.totalBytes = totalBytes
+        self.payloadBytes = payloadBytes
+        self.manifestBytes = manifestBytes
+        self.pendingReviewsBytes = pendingReviewsBytes
+        self.entryCount = entryCount
+        self.pinnedCount = pinnedCount
+        self.countsByKind = countsByKind
+        self.bytesByKind = bytesByKind
+        self.orphanFileCount = orphanFileCount
+        self.missingPayloadCount = missingPayloadCount
+        self.lastUpdatedAt = lastUpdatedAt
+        self.lastClearedAt = lastClearedAt
+    }
+
     /// 只有真实字节为 0、有效条目为 0 且无孤儿文件时，才认为当前账号磁盘空间为空。
     var isEmpty: Bool {
         totalBytes == 0 && entryCount == 0 && orphanFileCount == 0
+    }
+
+    /// 是否存在可被「清空当前账号缓存」删除的只读缓存、清单或孤儿文件。
+    /// 待同步评分队列 `pending-reviews.json` 受清空保护，不计入可清理缓存，避免只剩待同步数据时按钮一直显示可清空却清不掉。
+    var hasClearableCache: Bool {
+        payloadBytes > 0 || manifestBytes > 0 || entryCount > 0 || orphanFileCount > 0 || missingPayloadCount > 0
     }
 
     static let empty = OfflineStorageStats(
@@ -260,7 +297,8 @@ struct OfflineStorageStats: Equatable, Sendable {
         orphanFileCount: 0,
         missingPayloadCount: 0,
         lastUpdatedAt: nil,
-        lastClearedAt: nil
+        lastClearedAt: nil,
+        pendingReviewsBytes: 0
     )
 }
 
@@ -285,6 +323,13 @@ enum OfflineCachePathPolicy {
     static let layoutVersion = "v1"
     /// 清单文件名。
     static let manifestFileName = "manifest.json"
+    /// O3 待同步闪卡评分队列文件名（与 `manifest.json` 同级，受控元数据，不计为孤儿，永不参与 LRU）。
+    static let pendingReviewsFileName = "pending-reviews.json"
+    /// 账号目录下所有受控已知元数据文件名集合：磁盘扫描时计入 `totalBytes`，但排除在 `orphanFileCount` 之外。
+    static let knownAccountMetadataFileNames: Set<String> = [
+        manifestFileName,
+        pendingReviewsFileName
+    ]
     /// 载荷文件子目录名。
     static let blobsDirectoryName = "blobs"
 
@@ -373,6 +418,42 @@ enum OfflineCachePathPolicy {
             let resolvedCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL
             let resolvedBlobsPrefix = blobsDir.resolvingSymlinksInPath().standardizedFileURL.path + "/"
             guard resolvedCandidate.path.hasPrefix(resolvedBlobsPrefix) else {
+                return nil
+            }
+        }
+
+        return candidate
+    }
+
+    /// 将账号目录根级元数据文件名（如 `pending-reviews.json`）解析为安全文件 URL。
+    /// 仅允许单级文件名，执行词法边界、逐段软链和真实路径边界校验，防止目录穿越或软链逃逸。
+    static func resolveSafeMetadataFileURL(fileName: String, in accountDirectory: URL) -> URL? {
+        guard !fileName.isEmpty,
+              fileName != ".",
+              fileName != "..",
+              !fileName.hasPrefix("~"),
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains("\0") else {
+            return nil
+        }
+
+        // 先校验账号目录本身不是符号链接，再解析系统前缀软链（例如 /var -> /private/var）。
+        if isSymbolicLink(at: accountDirectory) {
+            return nil
+        }
+        let canonicalAccount = accountDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let accountPrefix = canonicalAccount.path.hasSuffix("/") ? canonicalAccount.path : canonicalAccount.path + "/"
+        let candidate = canonicalAccount.appendingPathComponent(fileName, isDirectory: false).standardizedFileURL
+
+        guard candidate.path.hasPrefix(accountPrefix),
+              !isSymbolicLink(at: candidate) else {
+            return nil
+        }
+
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            let resolvedCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL
+            guard resolvedCandidate.path.hasPrefix(accountPrefix) else {
                 return nil
             }
         }

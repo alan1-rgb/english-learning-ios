@@ -15,6 +15,10 @@ struct MeView: View {
     let today: TodayModel?
     /// 账号级离线缓存仓库：供二级「离线内容」真实页面直连读取与清空当前账号缓存。
     let offlineCache: OfflineCacheStore?
+    /// O3 账号级待同步评分队列：用于在「离线内容」入口行动态显示待同步副标题，并透传给二级管理页。
+    let offlineReviewQueue: OfflineReviewQueueStore?
+    /// O3 账号级补传协调器：透传给二级「离线内容」页用于手动同步/重试与在线状态展示。
+    let offlineReviewSync: OfflineReviewSyncCoordinator?
 
     @StateObject private var overviewModel: MeOverviewModel
     /// 当调用方未注入外部 `navigationPath` 时回退使用的本机路径状态，保持既有调用点零改动兼容。
@@ -39,7 +43,9 @@ struct MeView: View {
         navigationPath: Binding<NavigationPath>? = nil,
         resetSignal: Int = 0,
         onNoticePresentedChange: ((Bool) -> Void)? = nil,
-        offlineCache: OfflineCacheStore? = nil
+        offlineCache: OfflineCacheStore? = nil,
+        offlineReviewQueue: OfflineReviewQueueStore? = nil,
+        offlineReviewSync: OfflineReviewSyncCoordinator? = nil
     ) {
         self.client = client
         self.lessonsService = lessonsService
@@ -49,6 +55,8 @@ struct MeView: View {
         self.showStudy = showStudy
         self.today = today
         self.offlineCache = offlineCache
+        self.offlineReviewQueue = offlineReviewQueue
+        self.offlineReviewSync = offlineReviewSync
         self.externalNavigationPath = navigationPath
         self.resetSignal = resetSignal
         self.onNoticePresentedChange = onNoticePresentedChange
@@ -106,7 +114,9 @@ struct MeView: View {
                     showChatHistory: showChatHistory,
                     showStudy: showStudy,
                     today: today,
-                    offlineCache: offlineCache
+                    offlineCache: offlineCache,
+                    offlineReviewQueue: offlineReviewQueue,
+                    offlineReviewSync: offlineReviewSync
                 )
             }
             // 学习历史进入课文改为值类型 LessonsRoute，在「我的」导航栈统一注册以保持路径驱动一致性。
@@ -256,6 +266,16 @@ struct MeView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("me.\(entry.id)")
+        } else if entry.route == .offlineStatus, let offlineReviewQueue {
+            NavigationLink(value: entry.route) {
+                MeOfflineStatusRow(
+                    title: entry.title,
+                    symbol: entry.symbol,
+                    reviewQueue: offlineReviewQueue
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("me.\(entry.id)")
         } else {
             NavigationLink(value: entry.route) {
                 SpeakerGroupRow(title: entry.title, symbol: entry.symbol)
@@ -263,6 +283,23 @@ struct MeView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("me.\(entry.id)")
         }
+    }
+}
+
+/// 单独观察待同步评分队列的「离线内容」入口行：
+/// 仅当 `pendingCount > 0` 时动态显示 `待同步 N 条评分` 副标题，为 0 时保持无副标题原貌。
+@MainActor
+private struct MeOfflineStatusRow: View {
+    let title: String
+    let symbol: String
+    @ObservedObject var reviewQueue: OfflineReviewQueueStore
+
+    var body: some View {
+        SpeakerGroupRow(
+            title: title,
+            subtitle: reviewQueue.pendingCount > 0 ? "待同步 \(reviewQueue.pendingCount) 条评分" : nil,
+            symbol: symbol
+        )
     }
 }
 

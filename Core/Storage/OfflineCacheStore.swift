@@ -612,15 +612,44 @@ private actor OfflineCacheDiskWorker {
         return (true, scanResult)
     }
 
-    /// 彻底清空当前账号目录，使磁盘占用精确归零（0 B），并同步清理旧版/PR #76 同账号音频目录。
+    /// 清空当前账号的可再生只读缓存，并同步清理旧版/PR #76 同账号音频目录。
+    /// - Parameters:
+    ///   - accountDirectory: 当前账号根目录。
+    ///   - legacyAudioDirectory: 可选旧版音频缓存目录。
+    ///   - preservePendingReviews: 是否保护待同步评分队列文件 `pending-reviews.json`（默认 `true`）。
+    ///     当存在非空 `pending-reviews.json` 且 `preservePendingReviews == true` 时，仅删除 `blobs/`、`manifest.json`
+    ///     及孤儿文件，绝不误删用户尚未同步的离线评分；否则整目录移除使磁盘精确归零（0 B）。
+    ///   - clearedAt: 本次清空时间戳。
     /// 绝不触碰父目录中的其他账号目录或其他 API origin 目录。
-    func clearAccountDirectory(_ accountDirectory: URL, legacyAudioDirectory: URL? = nil) throws {
+    func clearAccountDirectory(
+        _ accountDirectory: URL,
+        legacyAudioDirectory: URL? = nil,
+        preservePendingReviews: Bool = true,
+        clearedAt: Date = Date()
+    ) throws -> OfflineDiskScanResult {
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: accountDirectory.path) {
-            do {
-                try fileManager.removeItem(at: accountDirectory)
-            } catch {
-                throw OfflineCacheError.ioFailure("清空当前账号缓存失败：\(error.localizedDescription)")
+            let shouldPreserveQueue = preservePendingReviews && hasNonEmptyPendingReviewsFile(in: accountDirectory)
+            if shouldPreserveQueue {
+                // 只保留账号根级的受控待同步队列文件 pending-reviews.json，彻底清除所有其他只读缓存、清单与孤儿文件。
+                do {
+                    let children = try fileManager.contentsOfDirectory(
+                        at: accountDirectory,
+                        includingPropertiesForKeys: nil,
+                        options: []
+                    )
+                    for child in children where child.lastPathComponent != OfflineCachePathPolicy.pendingReviewsFileName {
+                        try fileManager.removeItem(at: child)
+                    }
+                } catch {
+                    throw OfflineCacheError.ioFailure("清空当前账号缓存失败：\(error.localizedDescription)")
+                }
+            } else {
+                do {
+                    try fileManager.removeItem(at: accountDirectory)
+                } catch {
+                    throw OfflineCacheError.ioFailure("清空当前账号缓存失败：\(error.localizedDescription)")
+                }
             }
         }
         if let legacyAudioDirectory, fileManager.fileExists(atPath: legacyAudioDirectory.path) {
@@ -630,6 +659,27 @@ private actor OfflineCacheDiskWorker {
                 throw OfflineCacheError.ioFailure("清空旧音频缓存目录失败：\(error.localizedDescription)")
             }
         }
+        return try performScan(accountDirectory: accountDirectory, fallbackLastClearedAt: clearedAt)
+    }
+
+    /// 检查当前账号目录下是否存在非空且安全的 `pending-reviews.json` 常规文件（排除软链与空文件）。
+    private func hasNonEmptyPendingReviewsFile(in accountDirectory: URL) -> Bool {
+        guard let pendingURL = OfflineCachePathPolicy.resolveSafeMetadataFileURL(
+            fileName: OfflineCachePathPolicy.pendingReviewsFileName,
+            in: accountDirectory
+        ) else {
+            return false
+        }
+        let fileManager = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: pendingURL.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue,
+              !OfflineCachePathPolicy.isSymbolicLink(at: pendingURL),
+              let attributes = try? fileManager.attributesOfItem(atPath: pendingURL.path),
+              let size = attributes[.size] as? NSNumber else {
+            return false
+        }
+        return size.int64Value > 0
     }
 
     // MARK: - 私有磁盘辅助方法
@@ -715,6 +765,7 @@ private actor OfflineCacheDiskWorker {
         var totalBytes: Int64 = 0
         var payloadBytes: Int64 = 0
         var manifestBytes: Int64 = 0
+        var pendingReviewsBytes: Int64 = 0
         var diskFiles: [String: Int64] = [:]
 
         let resourceKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
@@ -748,6 +799,9 @@ private actor OfflineCacheDiskWorker {
 
                 if relativePath == OfflineCachePathPolicy.manifestFileName {
                     manifestBytes = size
+                } else if relativePath == OfflineCachePathPolicy.pendingReviewsFileName {
+                    // O3 待同步评分队列文件计入总磁盘占用，但作为受控已知元数据不计入孤儿文件。
+                    pendingReviewsBytes = size
                 } else if relativePath.hasPrefix(OfflineCachePathPolicy.blobsDirectoryName + "/") {
                     payloadBytes += size
                 }
@@ -812,9 +866,10 @@ private actor OfflineCacheDiskWorker {
             }
         }
 
-        // 统计孤儿文件：磁盘上除 manifest.json 和合法引用之外的常规文件。
+        // 统计孤儿文件：磁盘上除受控已知元数据（manifest.json、pending-reviews.json）和合法引用之外的常规文件。
         let orphanFileCount = diskFiles.keys.reduce(0) { count, relativePath in
-            if relativePath == OfflineCachePathPolicy.manifestFileName || referencedPaths.contains(relativePath) {
+            if OfflineCachePathPolicy.knownAccountMetadataFileNames.contains(relativePath)
+                || referencedPaths.contains(relativePath) {
                 return count
             }
             return count + 1
@@ -838,7 +893,8 @@ private actor OfflineCacheDiskWorker {
             orphanFileCount: orphanFileCount,
             missingPayloadCount: missingPayloadCount,
             lastUpdatedAt: decodedManifest?.updatedAt,
-            lastClearedAt: resolvedLastClearedAt
+            lastClearedAt: resolvedLastClearedAt,
+            pendingReviewsBytes: pendingReviewsBytes
         )
 
         return OfflineDiskScanResult(
@@ -1044,6 +1100,22 @@ final class OfflineCacheStore: ObservableObject {
         select(accountDigest: nil)
     }
 
+    /// 返回当前已绑定账号对应的 API origin 摘要（64 位小写 SHA-256），未绑定时返回 `nil`。
+    var currentOriginDigest: String? {
+        guard isBound, OfflineCachePathPolicy.isValidDigest(namespace) else { return nil }
+        return namespace
+    }
+
+    /// 返回当前已绑定账号对应的用户名摘要（64 位小写 SHA-256），未绑定时返回 `nil`。
+    var currentAccountDigest: String? {
+        guard isBound,
+              let digest = activeAccountDigest,
+              OfflineCachePathPolicy.isValidDigest(digest) else {
+            return nil
+        }
+        return digest
+    }
+
     /// 返回当前已绑定账号的物理目录 URL（仅包含哈希摘要，不含明文 origin 或用户名）。
     func currentAccountDirectoryURL() -> URL? {
         guard let digest = activeAccountDigest,
@@ -1055,6 +1127,18 @@ final class OfflineCacheStore: ObservableObject {
             .appendingPathComponent(OfflineCachePathPolicy.layoutVersion, isDirectory: true)
             .appendingPathComponent(namespace, isDirectory: true)
             .appendingPathComponent(digest, isDirectory: true)
+    }
+
+    /// 返回当前已绑定账号的待同步评分队列文件安全路径（`<accountDir>/pending-reviews.json`）。
+    /// 严格复用与 `manifest.json` 同级的账号目录和路径安全校验，绝不另建平行目录。
+    func currentPendingReviewsFileURL() -> URL? {
+        guard let accountDirectory = currentAccountDirectoryURL() else {
+            return nil
+        }
+        return OfflineCachePathPolicy.resolveSafeMetadataFileURL(
+            fileName: OfflineCachePathPolicy.pendingReviewsFileName,
+            in: accountDirectory
+        )
     }
 
     /// 返回当前已绑定账号对应的旧版/PR #76 音频缓存目录 URL（`<legacyRoot>/<originDigest>/<accountDigest>/`）。
@@ -1150,11 +1234,15 @@ final class OfflineCacheStore: ObservableObject {
         }
     }
 
-    /// 清空当前已绑定账号的全部本机离线缓存文件与清单。
+    /// 清空当前已绑定账号的本机可再生只读离线缓存文件与清单。
+    /// - Parameter preservePendingReviews: 是否保护未同步的闪卡评分队列文件 `pending-reviews.json`（默认 `true`）。
+    ///   - 默认 `true`：若存在待同步评分，仅清除 `blobs/`、`manifest.json`、孤儿文件及旧音频目录，绝不误删待同步数据；
+    ///     若不存在待同步评分，整目录删除使磁盘精确归零（0 B）；
+    ///   - 传入 `false`：强制整目录清空（仅在明确放弃待同步数据或测试清理时使用）。
     /// - Returns: 是否成功完成清空（未绑定或磁盘删除失败返回 `false`）。
-    /// - Note: 只删除当前账号目录，绝不影响同设备其他账号或其他 API origin 的离线缓存。
+    /// - Note: 只操作当前账号目录，绝不影响同设备其他账号或其他 API origin 的离线缓存。
     @discardableResult
-    func clearCurrentAccount() async -> Bool {
+    func clearCurrentAccount(preservePendingReviews: Bool = true) async -> Bool {
         guard isBound, let directory = currentAccountDirectoryURL() else {
             return false
         }
@@ -1177,33 +1265,19 @@ final class OfflineCacheStore: ObservableObject {
         }
 
         let legacyDirectory = currentLegacyAudioDirectoryURL()
+        let clearedAt = Date()
         do {
-            try await worker.clearAccountDirectory(directory, legacyAudioDirectory: legacyDirectory)
+            let scanResult = try await worker.clearAccountDirectory(
+                directory,
+                legacyAudioDirectory: legacyDirectory,
+                preservePendingReviews: preservePendingReviews,
+                clearedAt: clearedAt
+            )
             guard generation == capturedGeneration, clearGeneration == targetClearGeneration else {
                 return false
             }
-            let clearedAt = Date()
             lastClearedAtInSession = clearedAt
-            manifest = OfflineCacheManifest(
-                schemaVersion: OfflineCacheManifest.currentSchemaVersion,
-                updatedAt: nil,
-                lastClearedAt: clearedAt,
-                entries: [:]
-            )
-            stats = OfflineStorageStats(
-                totalBytes: 0,
-                payloadBytes: 0,
-                manifestBytes: 0,
-                entryCount: 0,
-                pinnedCount: 0,
-                countsByKind: [:],
-                bytesByKind: [:],
-                orphanFileCount: 0,
-                missingPayloadCount: 0,
-                lastUpdatedAt: nil,
-                lastClearedAt: clearedAt
-            )
-            isManifestCorrupted = false
+            applyScanResult(scanResult)
             return true
         } catch {
             guard generation == capturedGeneration else { return false }

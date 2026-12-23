@@ -12,8 +12,13 @@ struct RootTabView: View {
     @StateObject private var today: TodayModel
     @StateObject private var study: StudyModel
     @ObservedObject private var history: LessonHistoryStore
-    /// 账号级离线缓存仓库：从 AuthSession 透传到「我的 → 离线内容」及共享路由容器。
+    /// 账号级离线缓存仓库：从 AuthSession 透传到学习模型、课文服务与「我的 → 离线内容」。
     private let offlineCache: OfflineCacheStore
+    /// O3 账号级待同步闪卡评分队列：与 `offlineCache` 共享账号隔离目录。
+    private let offlineReviewQueue: OfflineReviewQueueStore
+    /// O3 当前登录会话专属的幂等补传协调器：监听网络恢复与前台切换，登出或切号时随根容器销毁停止。
+    @StateObject private var offlineReviewSync: OfflineReviewSyncCoordinator
+    @Environment(\.scenePhase) private var scenePhase
     // 课程和学习共用同一个 APIClient；LessonsService 将延迟保存绑定到本次登录。
     @State private var lessonsService: LessonsService
     // 聊天服务同样属于本次登录；旧页面不能在换账号后借用新凭据读取历史。
@@ -31,22 +36,42 @@ struct RootTabView: View {
         service: StudyService,
         history: LessonHistoryStore? = nil,
         offlineCache: OfflineCacheStore? = nil,
+        offlineReviewQueue: OfflineReviewQueueStore? = nil,
+        networkMonitor: (any NetworkReachabilityProviding)? = nil,
         homeNavigation: HomeNavigationState? = nil,
         rootNavigation: RootTabNavigationState? = nil
     ) {
         // 生产环境由 AuthSession 注入；空历史与空离线仓库仅供未登录预览使用。
         let history = history ?? LessonHistoryStore()
         let resolvedOfflineCache = offlineCache ?? OfflineCacheStore()
+        let resolvedReviewQueue = offlineReviewQueue ?? OfflineReviewQueueStore(offlineCache: resolvedOfflineCache)
+        let todayModel = TodayModel(service: service)
+        let syncCoordinator = OfflineReviewSyncCoordinator(
+            service: service,
+            queueStore: resolvedReviewQueue,
+            snapshotStore: StudyOfflineSnapshotStore(cacheStore: resolvedOfflineCache),
+            networkMonitor: networkMonitor ?? SystemNetworkMonitor(),
+            onSyncConverged: { [weak todayModel] _ in
+                Task { await todayModel?.refresh() }
+            }
+        )
         self.history = history
         self.offlineCache = resolvedOfflineCache
+        self.offlineReviewQueue = resolvedReviewQueue
+        _offlineReviewSync = StateObject(wrappedValue: syncCoordinator)
         _rootNavigation = StateObject(
             wrappedValue: rootNavigation ?? RootTabNavigationState(
                 initialTab: .home,
                 homeNavigation: homeNavigation
             )
         )
-        _today = StateObject(wrappedValue: TodayModel(service: service))
-        _study = StateObject(wrappedValue: StudyModel(service: service))
+        _today = StateObject(wrappedValue: todayModel)
+        _study = StateObject(wrappedValue: StudyModel(
+            service: service,
+            offlineCache: resolvedOfflineCache,
+            reviewQueue: resolvedReviewQueue,
+            syncCoordinator: syncCoordinator
+        ))
         // 将当前账号的 OfflineCacheStore 注入 LessonsService，打通 O2 课文正文与音频写穿及断网读听。
         _lessonsService = State(initialValue: LessonsService(
             client: service.client,
@@ -67,6 +92,8 @@ struct RootTabView: View {
         service: StudyService,
         history: LessonHistoryStore? = nil,
         offlineCache: OfflineCacheStore? = nil,
+        offlineReviewQueue: OfflineReviewQueueStore? = nil,
+        networkMonitor: (any NetworkReachabilityProviding)? = nil,
         initialTab: AppTab,
         initialHomePages: [HomePage] = [],
         initialStudyMode: StudyModel.Mode = .flashcard,
@@ -77,8 +104,21 @@ struct RootTabView: View {
     ) {
         let history = history ?? LessonHistoryStore()
         let resolvedOfflineCache = offlineCache ?? OfflineCacheStore()
+        let resolvedReviewQueue = offlineReviewQueue ?? OfflineReviewQueueStore(offlineCache: resolvedOfflineCache)
+        let todayModel = TodayModel(service: service)
+        let syncCoordinator = OfflineReviewSyncCoordinator(
+            service: service,
+            queueStore: resolvedReviewQueue,
+            snapshotStore: StudyOfflineSnapshotStore(cacheStore: resolvedOfflineCache),
+            networkMonitor: networkMonitor ?? ManualNetworkMonitor(isOnline: true),
+            onSyncConverged: { [weak todayModel] _ in
+                Task { await todayModel?.refresh() }
+            }
+        )
         self.history = history
         self.offlineCache = resolvedOfflineCache
+        self.offlineReviewQueue = resolvedReviewQueue
+        _offlineReviewSync = StateObject(wrappedValue: syncCoordinator)
         _rootNavigation = StateObject(
             wrappedValue: rootNavigation ?? RootTabNavigationState(
                 initialTab: initialTab,
@@ -88,8 +128,13 @@ struct RootTabView: View {
                 )
             )
         )
-        _today = StateObject(wrappedValue: TodayModel(service: service))
-        let studyModel = StudyModel(service: service)
+        _today = StateObject(wrappedValue: todayModel)
+        let studyModel = StudyModel(
+            service: service,
+            offlineCache: resolvedOfflineCache,
+            reviewQueue: resolvedReviewQueue,
+            syncCoordinator: syncCoordinator
+        )
         studyModel.configureDebugSeed(mode: initialStudyMode, autoFlipFirstCard: autoFlipFirstStudyCard)
         _study = StateObject(wrappedValue: studyModel)
         _lessonsService = State(initialValue: LessonsService(
@@ -128,6 +173,19 @@ struct RootTabView: View {
                 .background(Tokens.Colors.background)
         }
         .onPreferenceChange(ChatRecordingOverlaySourceKey.self) { recordingPresentation = $0 }
+        .task {
+            // 会话建立/冷启动恢复后检查当前账号是否存在待同步离线评分，若在线则自动按 FIFO 补传。
+            await offlineReviewSync.handleSessionActivated()
+        }
+        .onChange(of: scenePhase) { phase in
+            // App 回到前台时仅在确有待同步评分且在线时触发补传，零后台轮询定时器。
+            if phase == .active {
+                offlineReviewSync.handleAppDidBecomeActive()
+            }
+        }
+        .onDisappear {
+            offlineReviewSync.stop()
+        }
         .overlay {
             if let presentation = recordingPresentation {
                 ChatRecordingOverlay(model: presentation.model)
@@ -163,7 +221,9 @@ struct RootTabView: View {
             showAllCourses: showAllCourses,
             showChatHistory: { selectTab(.chat) },
             showStudy: { selectTab(.study) },
-            offlineCache: offlineCache
+            offlineCache: offlineCache,
+            offlineReviewQueue: offlineReviewQueue,
+            offlineReviewSync: offlineReviewSync
         )
     }
 
@@ -230,7 +290,9 @@ struct RootTabView: View {
                 navigationPath: $rootNavigation.mePath,
                 resetSignal: rootNavigation.meResetVersion,
                 onNoticePresentedChange: { rootNavigation.setMeNoticePresented($0) },
-                offlineCache: offlineCache
+                offlineCache: offlineCache,
+                offlineReviewQueue: offlineReviewQueue,
+                offlineReviewSync: offlineReviewSync
             )
         }
     }
