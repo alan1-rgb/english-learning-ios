@@ -44,7 +44,8 @@ jobs:
     # 使用 Intel 托管机器避开 macOS arm64 容量不足造成的长时间排队；
     # 下方仍按已安装 SDK 动态创建 Simulator，执行对应范围的 XCTest，不涉及 IPA。
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    # 全量 1240+ 用例在 Intel 托管机上编译加串行执行约需 20~26 分钟，留足余量避免收尾阶段误超时。
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,6 +106,10 @@ jobs:
           python3 -I Scripts/select_xctest_targets.py "${SELECT_ARGS[@]}"
 
       - name: 生成 XCTest 工程
+        env:
+          # 禁用 Homebrew 自动更新与清理，避免安装 xcodegen 时额外耗费 7~8 分钟导致任务逼近超时线。
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
           brew install xcodegen
           xcodebuild -version

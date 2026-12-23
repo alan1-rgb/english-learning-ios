@@ -128,6 +128,7 @@ FEATURE_MODULE_MAP: Dict[str, ModuleTestMapping] = {
         linked_files=(
             "PracticeDictationSessionTests.swift",
             "LessonReaderRoutingTests.swift",
+            "OfflineLessonReadListenTests.swift",
         ),
     ),
     "Dictionary": ModuleTestMapping(
@@ -193,9 +194,10 @@ FEATURE_MODULE_MAP: Dict[str, ModuleTestMapping] = {
         ),
     ),
     "Lessons": ModuleTestMapping(
-        # 匹配 Tests/ 下全部含 XCTestCase 的 Lesson*.swift（包含 LessonsTests.swift）
+        # 匹配 Tests/ 下全部含 XCTestCase 的 Lesson*.swift（包含 LessonsTests.swift 与 LessonAudioStreamingTests.swift）
         direct_prefixes=("Lesson",),
         direct_files=(
+            "OfflineLessonReadListenTests.swift",
             "TranscriptComparisonTests.swift",
         ),
         linked_files=(
@@ -219,6 +221,7 @@ FEATURE_MODULE_MAP: Dict[str, ModuleTestMapping] = {
         direct_files=(
             "MeOverviewModelTests.swift",
             "LearningHistoryPresentationTests.swift",
+            "OfflineContentPresentationTests.swift",
         ),
         linked_files=(
             "RootTabNavigationContainerTests.swift",
@@ -326,6 +329,7 @@ CORE_APP_TEST_FILES: frozenset[str] = frozenset({
     "KeychainTokenStoreTests.swift",
     "LessonHistoryTests.swift",
     "MainThreadWatchdogTests.swift",
+    "OfflineCacheStoreTests.swift",
     "RootTabLayoutTests.swift",
     "RootTabNavigationContainerTests.swift",
     "SSEClientTests.swift",

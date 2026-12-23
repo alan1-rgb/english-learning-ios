@@ -120,27 +120,31 @@ struct LessonDetail: Codable, Identifiable {
     }
 }
 
-/// 课文原音频元数据；兼容服务端及 PR #76 的可选 `sizeBytes` 字段（用于缓存完整性核验）。
+/// 课文原音频元数据；兼容服务端的可选 `sizeBytes`（字节数）与 `sha256`（摘要）字段，用于缓存完整性核验。
 struct LessonMedia: Codable, Equatable {
     let id: String
     let lessonId: String
     let originalName: String
     let contentType: String
-    /// 服务端声明的音频字节数；旧接口或测试夹具省略时为 `nil`，不影响解码。
+    /// 服务端声明的音频总字节数；旧接口或测试夹具省略时为 `nil`，不影响解码。
     let sizeBytes: Int64?
+    /// 服务端返回的音频文件 SHA-256 摘要（预留完整性校验）；未返回时为 `nil`。
+    let sha256: String?
 
     init(
         id: String,
         lessonId: String,
         originalName: String,
         contentType: String,
-        sizeBytes: Int64? = nil
+        sizeBytes: Int64? = nil,
+        sha256: String? = nil
     ) {
         self.id = id
         self.lessonId = lessonId
         self.originalName = originalName
         self.contentType = contentType
         self.sizeBytes = sizeBytes
+        self.sha256 = sha256
     }
 }
 

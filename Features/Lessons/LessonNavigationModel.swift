@@ -36,6 +36,13 @@ final class LessonNavigationModel: ObservableObject {
 
     func load() async {
         guard !isLoading, !hasLoaded else { return }
+        // 若课程列表页刚刚完整加载过本课程全部目录，直接命中内存快照，避免进详情页重复请求。
+        if let cached = service.cachedCourseDirectory(courseId: courseId) {
+            lessons = cached
+            errorMessage = nil
+            hasLoaded = true
+            return
+        }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -55,6 +62,7 @@ final class LessonNavigationModel: ObservableObject {
             // 与目录列表一致：相邻分页可能重叠，保留第一次出现的位置，不重排后续课文。
             var seenIDs = Set<String>()
             lessons = loaded.filter { seenIDs.insert($0.id).inserted }
+            service.cacheCompleteCourseDirectory(courseId: courseId, lessons: lessons)
             hasLoaded = true
         } catch is CancellationError {
             // 离页取消不显示错误；下次进入仍可重新加载目录。

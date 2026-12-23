@@ -167,14 +167,14 @@ final class LessonSpeakingReferenceModel: ObservableObject {
 
             guard case .available(let resolvedMedia) = mediaState else { return }
 
-            let preparedFile: LessonAudioPreparedFile
+            let source: LessonAudioSource
             let isOfflineFallback: Bool
             if let offlinePreparedFile {
-                preparedFile = offlinePreparedFile
+                source = .preparedFile(offlinePreparedFile)
                 isOfflineFallback = true
             } else {
-                // 在线优先命中本机离线缓存（零下载流量），未命中则下载并写穿 O1。
-                let file = try await service.prepareLessonAudio(
+                // 在线优先命中 O1 缓存（零下载流量、`.borrowedCached` + pin），未命中则流式边下边播并在收完后写穿 O1。
+                let preparedSource = try await service.prepareLessonAudioSource(
                     for: resolvedMedia,
                     lessonId: lesson.id,
                     lessonTitle: lesson.title,
@@ -184,22 +184,25 @@ final class LessonSpeakingReferenceModel: ObservableObject {
                 do {
                     try validateResources(resources)
                 } catch {
-                    file.releaseByOwnership()
+                    preparedSource.releaseByOwnership()
                     throw error
                 }
-                preparedFile = file
+                source = preparedSource
                 isOfflineFallback = false
             }
 
             // 关键约束：缓存准备永远不携带自动播放意图。stop 即使发生在 prepare 的 await
             // 期间，后续就绪回调也只能停在 0；真正的单句开播必须经过 play 的代次校验。
             do {
-                try await audio.prepare(file: preparedFile, positionMs: 0, playWhenReady: false)
+                try await audio.prepare(source: source, positionMs: 0, playWhenReady: false)
+                if case .streaming(let handle) = source {
+                    await handle.waitForCacheCommitIfFullyDownloaded()
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // 坏音频缓存自愈闭环：`.borrowedCached` 解码失败时自动清理损坏条目并在联网时重下一次。
-                guard preparedFile.ownership == .borrowedCached else {
+                // 坏音频缓存自愈闭环：`.borrowedCached` 解码失败时自动清理损坏条目并在联网时流式重下一次。
+                guard source.isBorrowedCachedFile else {
                     throw error
                 }
                 audio.reset()
@@ -210,7 +213,7 @@ final class LessonSpeakingReferenceModel: ObservableObject {
                     throw error
                 }
                 try validateResources(resources)
-                let healedFile = try await service.prepareLessonAudio(
+                let healedSource = try await service.prepareLessonAudioSource(
                     for: resolvedMedia,
                     lessonId: lesson.id,
                     lessonTitle: lesson.title,
@@ -220,10 +223,13 @@ final class LessonSpeakingReferenceModel: ObservableObject {
                 do {
                     try validateResources(resources)
                 } catch {
-                    healedFile.releaseByOwnership()
+                    healedSource.releaseByOwnership()
                     throw error
                 }
-                try await audio.prepare(file: healedFile, positionMs: 0, playWhenReady: false)
+                try await audio.prepare(source: healedSource, positionMs: 0, playWhenReady: false)
+                if case .streaming(let handle) = healedSource {
+                    await handle.waitForCacheCommitIfFullyDownloaded()
+                }
             }
             try validateResources(resources)
         } catch {
@@ -242,7 +248,7 @@ final class LessonSpeakingReferenceModel: ObservableObject {
     }
 
     deinit {
-        // 播放器自己的析构负责停声并删除接管的文件；这里取消仍未完成的网络任务。
+        // 播放器自己的析构负责停声并按所有权清理接管的音源；这里取消仍未完成的网络任务。
         loadTask?.cancel()
     }
 }

@@ -316,9 +316,19 @@ private struct LessonReaderContent: View {
             }
             Task { await model.activate(autoNext: preferences.autoNext) }
         }
-        .task { await model.reading.refreshCapability() }
-        .task { await model.speaking.refreshCapability() }
-        .task { await model.examples.refreshCapability() }
+        // TTS 能力按需触发：仅在确认本课无原音频（media == nil）后才查询 /api/v1/tts/status，
+        // 有原音频的课文直接跳过，减少入页无效网络请求。
+        .task(id: model.shouldRefreshTTSCapability) {
+            await model.refreshTTSCapabilityIfNeeded()
+        }
+        // 低优先级能力接口错峰刷新：等课文正文与媒体探测启动/完成后再异步刷新，
+        // 并由 LessonsService 的会话缓存复用 5 分钟内的可用结果，不与音频首包争抢连接池。
+        .task(id: model.isReadyForSecondaryCapabilities) {
+            guard model.isReadyForSecondaryCapabilities else { return }
+            async let speakingCheck: Void = model.speaking.refreshCapability()
+            async let examplesCheck: Void = model.examples.refreshCapability()
+            _ = await (speakingCheck, examplesCheck)
+        }
         .onDisappear {
             closePanel()
             model.deactivate()

@@ -9,6 +9,11 @@ struct MockHTTPResponse {
     var error: Error?
     var keepsConnectionOpen = false
     var onStop: (() -> Void)?
+    /// 可选异步放行钩子：当测试需要挂起某条请求、同时又要求同一 `URLSession` 的其他并发请求
+    /// 立刻进入 `MockURLProtocol.startLoading()` 时使用。
+    /// 传入此闭包后，`startLoading()` 不会阻塞 CFNetwork 内部串行 `URLProtocol` 队列，
+    /// 而是把交付动作封装成 `deliver()` 交给测试方在合适时机触发。
+    var onStartDefer: ((@escaping @Sendable () -> Void) -> Void)? = nil
 }
 
 /// 通过 URLSessionConfiguration 注入，所有请求都在进程内完成，不访问真实网络。
@@ -19,6 +24,8 @@ final class MockURLProtocol: URLProtocol {
     private static var handlers: [String: Handler] = [:]
     private let stateLock = NSLock()
     private var stopCallback: (() -> Void)?
+    private var isStopped = false
+    private var hasDelivered = false
 
     static func register(host: String, handler: @escaping Handler) {
         registryLock.lock()
@@ -56,28 +63,54 @@ final class MockURLProtocol: URLProtocol {
             stateLock.lock()
             stopCallback = stub.onStop
             stateLock.unlock()
-            guard let response = HTTPURLResponse(
-                url: url, statusCode: stub.statusCode, httpVersion: "HTTP/1.1", headerFields: stub.headers
-            ) else {
-                throw URLError(.badServerResponse)
+
+            if let onStartDefer = stub.onStartDefer {
+                // 非阻塞延迟交付：立刻结束 startLoading() 释放 CFNetwork 串行队列，
+                // 等测试方调用回调时在后台队列完成响应交付（取消后自动忽略，保证线程安全）。
+                onStartDefer { [weak self] in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        guard let self else { return }
+                        self.stateLock.lock()
+                        guard !self.isStopped, !self.hasDelivered else {
+                            self.stateLock.unlock()
+                            return
+                        }
+                        self.hasDelivered = true
+                        self.stateLock.unlock()
+                        self.deliver(stub: stub, url: url)
+                    }
+                }
+                return
             }
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            for chunk in stub.chunks {
-                // 分别回调 didLoad，模拟网络把同一行拆成多次到达的数据。
-                client?.urlProtocol(self, didLoad: chunk)
-            }
-            if let error = stub.error {
-                client?.urlProtocol(self, didFailWithError: error)
-            } else if !stub.keepsConnectionOpen {
-                client?.urlProtocolDidFinishLoading(self)
-            }
+
+            deliver(stub: stub, url: url)
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
         }
     }
 
+    private func deliver(stub: MockHTTPResponse, url: URL) {
+        guard let response = HTTPURLResponse(
+            url: url, statusCode: stub.statusCode, httpVersion: "HTTP/1.1", headerFields: stub.headers
+        ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        for chunk in stub.chunks {
+            // 分别回调 didLoad，模拟网络把同一行拆成多次到达的数据。
+            client?.urlProtocol(self, didLoad: chunk)
+        }
+        if let error = stub.error {
+            client?.urlProtocol(self, didFailWithError: error)
+        } else if !stub.keepsConnectionOpen {
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
     override func stopLoading() {
         stateLock.lock()
+        isStopped = true
         let callback = stopCallback
         stopCallback = nil
         stateLock.unlock()

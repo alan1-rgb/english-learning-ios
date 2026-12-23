@@ -48,11 +48,24 @@ protocol LessonSpeakingServing {
 @MainActor
 struct LessonSpeakingService: LessonSpeakingServing {
     private let client: APIClient
+    /// 可选会话内能力缓存（仅由 `LessonsService` 注入，单测直接构造时为 nil 不缓存）。
+    private let sessionCache: LessonsSessionCache?
 
-    init(client: APIClient) { self.client = client.scopedToCurrentSession() }
+    init(client: APIClient, sessionCache: LessonsSessionCache? = nil) {
+        self.client = client.scopedToCurrentSession()
+        self.sessionCache = sessionCache
+    }
 
     func capabilities() async throws -> SpeakingCapabilities {
-        try await client.send(path: "api/v1/speaking/capabilities")
+        if let cached = sessionCache?.cachedSpeakingCapabilities() {
+            return cached
+        }
+        let value: SpeakingCapabilities = try await client.send(path: "api/v1/speaking/capabilities")
+        // 仅缓存确认可用的能力结果；不可用或请求失败不缓存，确保用户点击「重试跟读服务」可立刻重新查询。
+        if value.transcriptionAvailable {
+            sessionCache?.storeSpeakingCapabilities(value)
+        }
+        return value
     }
 
     func recordings(lessonId: String) async throws -> [LessonRecording] {

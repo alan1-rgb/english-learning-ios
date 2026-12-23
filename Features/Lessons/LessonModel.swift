@@ -6,6 +6,8 @@ import Combine
 final class LessonModel: ObservableObject {
     @Published private(set) var lesson: LessonDetail?
     @Published private(set) var media: LessonMedia?
+    /// 是否已收到 `/lessons/{id}/media` 的明确结果（有媒体、断网回落命中或确认无媒体）；查询失败时为 false，防误触发 TTS。
+    @Published private(set) var hasResolvedMedia = false
     /// 标记当前正文是否来自断网回落的本机离线缓存（供阅读页顶部展示轻量离线提示）。
     @Published private(set) var isOfflineSnapshot = false
     @Published private(set) var isLoading = false
@@ -26,6 +28,18 @@ final class LessonModel: ObservableObject {
     // 服务端允许句子时间重叠，单靠时间反查会总是命中较早一句；显式记住循环句的身份。
     private var audioLoopSentenceIndex: Int?
     @Published private(set) var isActive = false
+    /// 记录本次激活时的自动下一句偏好，供正文与音频并行返回后同步句末边界。
+    private var currentAutoNext = true
+
+    /// 是否已确认本课无原音频、需要按需查询 TTS 能力（有原音频或媒体查询失败时为 false）。
+    var shouldRefreshTTSCapability: Bool {
+        isActive && lesson != nil && hasResolvedMedia && media == nil && audioErrorMessage == nil
+    }
+
+    /// 正文与媒体探测是否已启动/就绪，可安全错峰发起低优先级的跟读与 AI 例句能力查询。
+    var isReadyForSecondaryCapabilities: Bool {
+        isActive && lesson != nil && (audio.isReady || hasResolvedMedia || audioErrorMessage != nil)
+    }
 
     let audio = LessonAudioPlayer()
     let reading: TTSReadingModel
@@ -141,6 +155,7 @@ final class LessonModel: ObservableObject {
         guard !isActive else { return }
         service.activateReader(self)
         isActive = true
+        currentAutoNext = autoNext
         // 跟读草稿跨页面共享，但音频回调必须属于当前活动页面，不能由构造顺序决定。
         speaking.onWillUseAudio = { [weak self] in
             self?.playWhenAudioReady = false
@@ -152,25 +167,70 @@ final class LessonModel: ObservableObject {
         // 网络失败时不允许旧页面继续回写旧进度，也不以旧快照覆盖本机历史。
         lesson = nil
         media = nil
+        hasResolvedMedia = false
         isOfflineSnapshot = false
+        audioErrorMessage = nil
+        audioSentenceEndMs = nil
+        currentSentenceIndex = 0
+        highlightedSentenceIndex = nil
+        positionMs = 0
+
+        // 核心链并行：GET /lessons/{id}/media 仅依赖 lessonId，无需等待 saver.flush() 或正文 GET 返回，
+        // 立即启动音频媒体查询及流式/缓存准备，与正文详情加载并行推进，立省一个完整 RTT。
+        startAudioLoading()
         await load()
-        if let lesson = lesson, isActive {
-            // 恢复时同时参考服务端保存的句子索引，区分“上一句已读完”和“下一句刚开始”。
-            // 关闭自动下一句且位置仍在该句闭区间内时，重新安装句末边界后再准备播放器。
-            audioSentenceEndMs = nil
-            // 同页返回保留循环偏好，但范围必须来自本次重新读取的正文，不能沿用旧版本时间轴。
-            setLoopSentence(at: currentSentenceIndex)
-            if audio.loopMode == .sentence || !autoNext, lesson.sentences.indices.contains(currentSentenceIndex) {
-                let sentence = lesson.sentences[currentSentenceIndex]
-                if sentence.hasTiming, let start = sentence.startMs, let end = sentence.endMs,
-                   (start...end).contains(positionMs) {
-                    audioSentenceEndMs = end
-                }
-            }
-            startAudioLoading()
-            // 等待的是异步网络任务，不会阻塞主线程；调用方可以确定本轮媒体查询已结束。
+        guard isActive else { return }
+        if let lesson = lesson {
+            // 正文返回后把服务端恢复的进度、单句循环范围与句末边界同步给播放器。
+            syncRestoredPlaybackBoundaries(for: lesson, autoNext: autoNext)
+            // 等待本轮异步音频准备任务收尾，保持既有 activate() 契约。
             if let audioTask = audioTask { await audioTask.value }
+        } else {
+            // 正文加载失败（例如 401/403/404 或断网且无正文缓存）：取消并行音频任务并等待收尾，
+            // 既避免暴露孤立播放控件，也不残留后台请求任务。
+            let pendingAudio = audioTask
+            cancelAudioLoadingAndReset()
+            await pendingAudio?.value
         }
+    }
+
+    /// 按需刷新 TTS 朗读能力：仅在确认无原音频时查询 `/api/v1/tts/status`，有原音频课文直接跳过。
+    func refreshTTSCapabilityIfNeeded() async {
+        guard shouldRefreshTTSCapability else { return }
+        await reading.refreshCapability()
+    }
+
+    /// 将正文加载后恢复出的播放位置、单句循环范围与句末边界同步给播放器：
+    /// - 音频尚未就绪：仅刷新目标位置与句末，等 readyToPlay 一次性落位；
+    /// - 音频已先就绪且目标位置 > 0：立刻补做一次精确 seek。
+    private func syncRestoredPlaybackBoundaries(for lesson: LessonDetail, autoNext: Bool) {
+        // 若本轮音频加载已经失败并复位，不重新把句子范围写回失败播放器；等用户显式重试时重建。
+        guard audioErrorMessage == nil else { return }
+        // 恢复时同时参考服务端保存的句子索引，区分“上一句已读完”和“下一句刚开始”。
+        // 关闭自动下一句且位置仍在该句闭区间内时，重新安装句末边界。
+        audioSentenceEndMs = nil
+        // 同页返回保留循环偏好，但范围必须来自本次重新读取的正文，不能沿用旧版本时间轴。
+        setLoopSentence(at: currentSentenceIndex)
+        if audio.loopMode == .sentence || !autoNext, lesson.sentences.indices.contains(currentSentenceIndex) {
+            let sentence = lesson.sentences[currentSentenceIndex]
+            if sentence.hasTiming, let start = sentence.startMs, let end = sentence.endMs,
+               (start...end).contains(positionMs) {
+                audioSentenceEndMs = end
+            }
+        }
+        audio.applyRestoredPlaybackTarget(positionMs: positionMs, endMs: audioSentenceEndMs)
+    }
+
+    private func cancelAudioLoadingAndReset() {
+        playWhenAudioReady = false
+        audioGeneration = UUID()
+        audioTask?.cancel()
+        audioTask = nil
+        isLoadingAudio = false
+        hasResolvedMedia = false
+        media = nil
+        audioErrorMessage = nil
+        audio.reset()
     }
 
     func load() async {
@@ -218,6 +278,8 @@ final class LessonModel: ObservableObject {
             completed = progress.completed
             completionErrorMessage = nil
             highlightedSentenceIndex = lesson.sentences.isEmpty ? nil : currentSentenceIndex
+            // 第一时间把恢复进度与句末边界同步给正在并行加载（或已先就绪）的音频播放器。
+            syncRestoredPlaybackBoundaries(for: lesson, autoNext: currentAutoNext)
         } catch is CancellationError {
             // 离开页面不弹错误；保留为空，下次进入重新获取。
         } catch {
@@ -414,6 +476,7 @@ final class LessonModel: ObservableObject {
         audioTask?.cancel()
         audioTask = nil
         isLoadingAudio = false
+        hasResolvedMedia = false
         audio.reset()
         scheduleProgress()
         Task { [saver] in await saver.flush() }
@@ -439,6 +502,7 @@ final class LessonModel: ObservableObject {
         audioGeneration = UUID()
         let generation = audioGeneration
         isLoadingAudio = true
+        hasResolvedMedia = false
         audioErrorMessage = nil
         audioTask = Task { [weak self] in
             guard let self = self else { return }
@@ -449,42 +513,54 @@ final class LessonModel: ObservableObject {
                 }
             }
             do {
-                // 统一走 O2 媒体解析（命中缓存零下载、未命中下载后写穿 O1、仅网络错误回落本地音频）。
-                let resolution = try await self.service.resolveLessonMedia(
+                // 统一走 O1/O2 缓存优先 + 流式边下边播 + 断网回落解析入口：
+                // 命中本机缓存零 `/content` 流量并持 `.borrowedCached` + pin；未命中则流式首包即播并在收完后写穿 O1。
+                let resolution = try await self.service.resolveLessonAudioSource(
                     lessonId: self.lessonId,
                     lessonTitle: self.lesson?.title,
-                    contentVersion: self.lesson?.version
+                    contentVersion: self.lesson?.version,
+                    metadataProvider: { [weak self] in
+                        (self?.lesson?.title, self?.lesson?.version)
+                    }
                 )
                 try Task.checkCancellation()
                 guard self.audioGeneration == generation, self.isActive else {
-                    if case .ready(_, let file, _) = resolution {
-                        // 页面已退出或开启了新一轮加载：按所有权安全归还（绝不删缓存文件，立即释放 pin）。
-                        file.releaseByOwnership()
+                    if case .ready(_, let source, _) = resolution {
+                        // 页面已退出或开启了新一轮加载：按所有权安全归还（绝不删缓存文件，立即释放 pin 或取消流）。
+                        source.releaseByOwnership()
                     }
                     return
                 }
                 switch resolution {
                 case .none:
                     self.media = nil
+                    // 仅在服务端明确返回 204 / null 时标记已解析为无音频，允许按需查询 TTS 能力。
+                    self.hasResolvedMedia = true
                     return
-                case .ready(let media, let preparedFile, let isOfflineFallback):
+                case .ready(let media, let source, let isOfflineFallback):
                     self.media = media
+                    self.hasResolvedMedia = true
                     // 上一次失败会 reset 清空循环范围。每次安装媒体都从最新选中句重建，
                     // 既支持失败重试，也能接住下载期间的切句，避免显示单句模式却没有可循环区间。
                     self.setLoopSentence(at: self.currentSentenceIndex)
                     do {
                         try await self.audio.prepare(
-                            file: preparedFile,
+                            source: source,
                             positionMs: self.positionMs,
                             playWhenReady: self.playWhenAudioReady,
                             endMs: self.audioSentenceEndMs
                         )
+                        if case .streaming(let handle) = source {
+                            // 若全部字节已落盘（例如短音频或本地高速网络），等本地 O1 写穿收尾以立刻确立所有权与 pin；
+                            // 大文件慢速边下边播时零阻塞立刻返回。
+                            await handle.waitForCacheCommitIfFullyDownloaded()
+                        }
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
                         // 坏音频缓存自愈闭环：若本机 `.borrowedCached` 音频无法被 AVFoundation 解码，
-                        // 先释放播放器并删除损坏缓存条目；联网状态下自动跳过缓存重下一次覆盖修复。
-                        guard preparedFile.ownership == .borrowedCached else {
+                        // 先释放播放器并删除损坏缓存条目；联网状态下自动跳过缓存流式重下一次覆盖修复。
+                        guard source.isBorrowedCachedFile else {
                             throw error
                         }
                         self.audio.reset()
@@ -494,24 +570,30 @@ final class LessonModel: ObservableObject {
                         }
                         try Task.checkCancellation()
                         guard self.audioGeneration == generation, self.isActive else { return }
-                        let healedFile = try await self.service.prepareLessonAudio(
+                        let healedSource = try await self.service.prepareLessonAudioSource(
                             for: media,
                             lessonId: self.lessonId,
                             lessonTitle: self.lesson?.title,
                             contentVersion: self.lesson?.version,
-                            bypassCache: true
+                            bypassCache: true,
+                            metadataProvider: { [weak self] in
+                                (self?.lesson?.title, self?.lesson?.version)
+                            }
                         )
                         guard !Task.isCancelled, self.audioGeneration == generation, self.isActive else {
-                            healedFile.releaseByOwnership()
+                            healedSource.releaseByOwnership()
                             return
                         }
                         self.setLoopSentence(at: self.currentSentenceIndex)
                         try await self.audio.prepare(
-                            file: healedFile,
+                            source: healedSource,
                             positionMs: self.positionMs,
                             playWhenReady: self.playWhenAudioReady,
                             endMs: self.audioSentenceEndMs
                         )
+                        if case .streaming(let handle) = healedSource {
+                            await handle.waitForCacheCommitIfFullyDownloaded()
+                        }
                     }
                     try Task.checkCancellation()
                 }
@@ -519,6 +601,8 @@ final class LessonModel: ObservableObject {
                 if self.audioGeneration == generation { self.audio.reset() }
             } catch {
                 guard self.audioGeneration == generation, self.isActive else { return }
+                // 查询或加载失败绝不能当作“无原音频”而偷偷回退到 TTS。
+                self.hasResolvedMedia = false
                 self.audio.reset()
                 self.audioErrorMessage = "音频加载失败，请重试。"
             }

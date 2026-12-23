@@ -1,6 +1,31 @@
 import Foundation
 import UniformTypeIdentifiers
 
+/// 媒体流式请求的响应头元数据：收到 HTTP 响应头后立即交给流式加载器填充内容信息，不等正文下完。
+struct MediaStreamHeaders: Sendable {
+    /// 服务端返回的 HTTP 状态码（通常为 200 或 206）。
+    let statusCode: Int
+    /// 标准化后的主 MIME 类型（例如 `audio/mpeg`、`audio/wav`），已去除 `; charset=...` 参数。
+    let contentType: String?
+    /// 服务端声明的响应体总字节数；未提供 Content-Length 时为 nil。
+    let contentLength: Int64?
+    /// 服务端是否声明支持字节范围请求（Accept-Ranges: bytes 或状态码 206）。
+    let acceptsByteRanges: Bool
+    /// 原始 Content-Range 头（仅 206 响应通常包含，例如 `bytes 1024-2047/8192`）。
+    let contentRange: String?
+}
+
+/// 单段 HTTP Range 媒体响应：供流式加载器在偏移远超已下载前缀时做按需 206 兜底，
+/// 也兼容服务端主动降级返回 200 整文件的协议行为。
+struct MediaRangeResponse: Sendable {
+    let statusCode: Int
+    let contentType: String?
+    let contentRange: String?
+    /// 资源总字节数（优先从 Content-Range 斜杠后解析，200 降级时回退 Content-Length 或正文长度）。
+    let totalLength: Int64?
+    let data: Data
+}
+
 /// 只负责一次 HTTP 请求及 JSON 转换，不负责登录跳转、token 刷新或自动重试。
 /// session 可注入 URLProtocol mock；生产默认地址始终来自 Config.apiBaseURL。
 struct APIClient {
@@ -185,6 +210,109 @@ struct APIClient {
         }
     }
 
+    /// 课文音频渐进流式读取：通过公开 URLSessionDataTask + 任务级 delegate 边收边回调，
+    /// 复用统一 Bearer 鉴权、会话代次隔离、401 通知与 MockURLProtocol，不绕过 APISession。
+    /// 相比 `session.bytes(for:)` 逐字节异步循环，整块透传大幅减少 CPU 开销，且首块无论大小都能立即触发回调。
+    func streamMedia(
+        path: String,
+        accept: String = "audio/*, application/octet-stream",
+        maxBytes: Int64 = 100 * 1_024 * 1_024,
+        onHeaders: @escaping @Sendable (MediaStreamHeaders) throws -> Void,
+        onChunk: @escaping @Sendable (Data) throws -> Void
+    ) async throws {
+        try await performMediaStream(
+            path: path,
+            accept: accept,
+            rangeHeader: nil,
+            maxBytes: maxBytes,
+            onHeaders: onHeaders,
+            onChunk: onChunk
+        )
+    }
+
+    /// 课文音频按需单段 Range 读取：发送单段 `Range: bytes=start-end`（不带 If-Range，避免服务端降级 200）。
+    /// 允许后端返回 206 Partial Content，也兼容服务端降级返回 200 整文件；同样受 Bearer、会话代次与 401 约束。
+    func fetchMediaRange(
+        path: String,
+        start: Int64,
+        end: Int64,
+        accept: String = "audio/*, application/octet-stream",
+        maxBytes: Int64 = 100 * 1_024 * 1_024
+    ) async throws -> MediaRangeResponse {
+        // 拒绝非法范围，防止拼出负偏移或倒置区间发送到服务器。
+        guard start >= 0, end >= start else {
+            throw APIError.invalidRequest("媒体字节范围无效。")
+        }
+        let state = LockedMediaRangeCollector()
+        try await performMediaStream(
+            path: path,
+            accept: accept,
+            rangeHeader: "bytes=\(start)-\(end)",
+            maxBytes: maxBytes,
+            onHeaders: { headers in
+                state.setHeaders(headers)
+            },
+            onChunk: { chunk in
+                state.append(chunk)
+            }
+        )
+        return try state.buildResponse()
+    }
+
+    /// 流式下载与单段 Range 读取共用同一套任务创建、取消、鉴权与状态校验流程，防止两条路径出现行为漂移。
+    private func performMediaStream(
+        path: String,
+        accept: String,
+        rangeHeader: String?,
+        maxBytes: Int64,
+        onHeaders: @escaping @Sendable (MediaStreamHeaders) throws -> Void,
+        onChunk: @escaping @Sendable (Data) throws -> Void
+    ) async throws {
+        try checkSession()
+        let sessionIdentifier = sessionContext.identifier
+        var request = try await requestBuilder.makeRequest(
+            path: path, method: .get, queryItems: [], accept: accept
+        )
+        if let rangeHeader = rangeHeader {
+            request.setValue(rangeHeader, forHTTPHeaderField: "Range")
+        }
+        // 大音频弱网下载给足传输时间，避免过早超时打断流式播放。
+        request.timeoutInterval = 60
+        // 在创建底层 URLSessionDataTask 前再次检查代次与取消状态，防止向已失效会话提交任务。
+        try checkSession()
+        try Task.checkCancellation()
+
+        let taskBox = LockedMediaTaskBox()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let delegate = MediaStreamTaskDelegate(
+                    request: request,
+                    sessionIdentifier: sessionIdentifier,
+                    expectedSessionIdentifier: expectedSessionIdentifier,
+                    sessionContext: sessionContext,
+                    notificationCenter: notificationCenter,
+                    maxBytes: maxBytes,
+                    onHeaders: onHeaders,
+                    onChunk: onChunk,
+                    continuation: continuation
+                )
+                let task = session.dataTask(with: request)
+                task.delegate = delegate
+                // 如果 Swift Task 在进入 continuation 之前就已经被取消，直接结束并取消底层任务。
+                if !taskBox.install(task: task, delegate: delegate) {
+                    delegate.markCancelledByCaller()
+                    task.cancel()
+                    delegate.finishIfNeeded(with: .failure(CancellationError()))
+                    return
+                }
+                task.resume()
+            }
+        } onCancel: {
+            // 外层 Task 被取消时立即中止底层连接，确保 MockURLProtocol.stopLoading 与真实网络套接字立刻释放。
+            taskBox.cancel()
+        }
+    }
+
     /// TTS 专用的增量传输：响应头先校验，正文按小块交给解码器，不等整段音频下载完。
     /// 回调带背压：消费完一块才继续读取，且同一请求始终绑定原登录会话。
     func streamSpeech(
@@ -316,6 +444,280 @@ struct APIClient {
             return data
         } catch {
             throw APIResponseValidator.transportError(error)
+        }
+    }
+}
+
+/// 线程安全地协调 Swift Task 取消与底层 URLSessionDataTask 的生命周期，防止取消竞态。
+private final class LockedMediaTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var delegate: MediaStreamTaskDelegate?
+    private var isCancelled = false
+
+    /// 绑定底层任务；若外层在绑定前就已取消则返回 false，调用方应立刻结束。
+    func install(task: URLSessionDataTask, delegate: MediaStreamTaskDelegate) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isCancelled else { return false }
+        self.task = task
+        self.delegate = delegate
+        return true
+    }
+
+    /// 标记取消并在锁外中止底层任务，避免在持锁期间触发同步代理回调导致死锁。
+    func cancel() {
+        lock.lock()
+        isCancelled = true
+        let currentTask = task
+        let currentDelegate = delegate
+        task = nil
+        delegate = nil
+        lock.unlock()
+        currentDelegate?.markCancelledByCaller()
+        currentTask?.cancel()
+    }
+}
+
+/// 在单段 Range 请求期间安全收集响应头和字节块，完成后解析出资源总长度。
+private final class LockedMediaRangeCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var headers: MediaStreamHeaders?
+    private var data = Data()
+
+    func setHeaders(_ value: MediaStreamHeaders) {
+        lock.lock()
+        headers = value
+        lock.unlock()
+    }
+
+    func append(_ chunk: Data) {
+        lock.lock()
+        data.append(chunk)
+        lock.unlock()
+    }
+
+    func buildResponse() throws -> MediaRangeResponse {
+        lock.lock()
+        let capturedHeaders = headers
+        let capturedData = data
+        lock.unlock()
+        guard let headers = capturedHeaders else {
+            throw APIError.invalidResponse
+        }
+        // 优先从 Content-Range（例如 "bytes 0-1023/8192"）提取总长度；
+        // 若服务端降级返回 200 整文件，则回退 Content-Length 或实际收到的完整长度。
+        let totalLength = Self.parseTotalLength(from: headers.contentRange)
+            ?? headers.contentLength
+            ?? (headers.statusCode == 200 ? Int64(capturedData.count) : nil)
+        return MediaRangeResponse(
+            statusCode: headers.statusCode,
+            contentType: headers.contentType,
+            contentRange: headers.contentRange,
+            totalLength: totalLength,
+            data: capturedData
+        )
+    }
+
+    /// 解析 `bytes start-end/total` 中斜杠后的总字节数；遇到 `*` 或非法数字返回 nil。
+    private static func parseTotalLength(from contentRange: String?) -> Int64? {
+        guard let contentRange = contentRange,
+              let slashIndex = contentRange.lastIndex(of: "/") else { return nil }
+        let suffix = contentRange[contentRange.index(after: slashIndex)...]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard suffix != "*", let total = Int64(suffix), total > 0 else { return nil }
+        return total
+    }
+}
+
+/// 单个媒体流式任务的 URLSessionDataDelegate：
+/// 收到响应头后立即完成 401 报告、HTTP 状态校验与会话代次核对，随后按到达块实时回调给调用方。
+private final class MediaStreamTaskDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let request: URLRequest
+    private let sessionIdentifier: UUID
+    private let expectedSessionIdentifier: UUID?
+    private let sessionContext: SessionContext
+    private let notificationCenter: NotificationCenter
+    private let maxBytes: Int64
+    private let onHeaders: @Sendable (MediaStreamHeaders) throws -> Void
+    private let onChunk: @Sendable (Data) throws -> Void
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var recordedError: Error?
+    private var wasCancelledByCaller = false
+    private var receivedHeaders = false
+    private var receivedBytes: Int64 = 0
+
+    init(
+        request: URLRequest,
+        sessionIdentifier: UUID,
+        expectedSessionIdentifier: UUID?,
+        sessionContext: SessionContext,
+        notificationCenter: NotificationCenter,
+        maxBytes: Int64,
+        onHeaders: @escaping @Sendable (MediaStreamHeaders) throws -> Void,
+        onChunk: @escaping @Sendable (Data) throws -> Void,
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        self.request = request
+        self.sessionIdentifier = sessionIdentifier
+        self.expectedSessionIdentifier = expectedSessionIdentifier
+        self.sessionContext = sessionContext
+        self.notificationCenter = notificationCenter
+        self.maxBytes = maxBytes
+        self.onHeaders = onHeaders
+        self.onChunk = onChunk
+        self.continuation = continuation
+        super.init()
+    }
+
+    func markCancelledByCaller() {
+        lock.lock()
+        wasCancelledByCaller = true
+        lock.unlock()
+    }
+
+    /// 保证 continuation 严格只恢复一次，避免竞态触发 Swift 运行时崩溃。
+    func finishIfNeeded(with result: Result<Void, Error>) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(with: result)
+    }
+
+    private func isSessionValid() -> Bool {
+        if let expected = expectedSessionIdentifier, expected != sessionContext.identifier {
+            return false
+        }
+        return true
+    }
+
+    private func recordFailureIfFirst(_ error: Error) {
+        lock.lock()
+        if recordedError == nil {
+            recordedError = error
+        }
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        // 收到响应头就上报 401，确保流式长连接或 401 错误也能第一时间触发登录失效处理。
+        AuthenticationEvents.reportIfUnauthorized(
+            response, request: request, sessionIdentifier: sessionIdentifier, center: notificationCenter
+        )
+        guard isSessionValid() else {
+            recordFailureIfFirst(CancellationError())
+            completionHandler(.cancel)
+            return
+        }
+        do {
+            try APIResponseValidator.validate(response, data: Data())
+        } catch {
+            recordFailureIfFirst(error)
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            recordFailureIfFirst(APIError.invalidResponse)
+            completionHandler(.cancel)
+            return
+        }
+
+        let rawContentType = http.value(forHTTPHeaderField: "Content-Type") ?? response.mimeType
+        let normalizedType = rawContentType?
+            .split(separator: ";")
+            .first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .flatMap { $0.isEmpty ? nil : $0 }
+
+        let headerLength = http.value(forHTTPHeaderField: "Content-Length")
+            .flatMap { Int64($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .flatMap { $0 > 0 ? $0 : nil }
+        let expectedLength: Int64? = headerLength ?? (response.expectedContentLength > 0 ? response.expectedContentLength : nil)
+        let acceptRanges = http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased().contains("bytes") == true
+        let contentRange = http.value(forHTTPHeaderField: "Content-Range")
+        let headers = MediaStreamHeaders(
+            statusCode: http.statusCode,
+            contentType: normalizedType,
+            contentLength: expectedLength,
+            acceptsByteRanges: acceptRanges || http.statusCode == 206,
+            contentRange: contentRange
+        )
+
+        lock.lock()
+        receivedHeaders = true
+        lock.unlock()
+
+        do {
+            try onHeaders(headers)
+            completionHandler(.allow)
+        } catch {
+            recordFailureIfFirst(error)
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !data.isEmpty else { return }
+        guard isSessionValid() else {
+            recordFailureIfFirst(CancellationError())
+            dataTask.cancel()
+            return
+        }
+
+        lock.lock()
+        if wasCancelledByCaller || recordedError != nil {
+            lock.unlock()
+            return
+        }
+        let incoming = Int64(data.count)
+        guard incoming <= maxBytes - receivedBytes else {
+            recordedError = APIError.invalidResponse
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        receivedBytes += incoming
+        lock.unlock()
+
+        do {
+            try onChunk(data)
+        } catch {
+            recordFailureIfFirst(error)
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let cancelledByCaller = wasCancelledByCaller
+        let explicitError = recordedError
+        let hasHeaders = receivedHeaders
+        lock.unlock()
+
+        if cancelledByCaller {
+            finishIfNeeded(with: .failure(CancellationError()))
+        } else if let explicitError = explicitError {
+            finishIfNeeded(with: .failure(explicitError))
+        } else if !isSessionValid() {
+            finishIfNeeded(with: .failure(CancellationError()))
+        } else if let error = error {
+            if let urlError = error as? URLError, urlError.code == .cancelled {
+                finishIfNeeded(with: .failure(CancellationError()))
+            } else {
+                finishIfNeeded(with: .failure(APIResponseValidator.transportError(error)))
+            }
+        } else if !hasHeaders {
+            finishIfNeeded(with: .failure(APIError.invalidResponse))
+        } else {
+            finishIfNeeded(with: .success(()))
         }
     }
 }
