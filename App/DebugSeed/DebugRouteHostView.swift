@@ -125,7 +125,11 @@ private struct DebugDetailRouteShell: View {
 
         let scoped = runtime.client.scopedToCurrentSession()
         self.scopedClient = scoped
-        self.lessonsService = LessonsService(client: scoped, history: runtime.lessonHistory)
+        self.lessonsService = LessonsService(
+            client: scoped,
+            history: runtime.lessonHistory,
+            offlineCache: runtime.offlineCache
+        )
         self.chatService = ChatService(client: scoped)
         self.dictionaryService = DictionaryService(client: scoped)
         let wbService = WordbookService(client: scoped)

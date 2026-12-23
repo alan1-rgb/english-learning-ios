@@ -139,28 +139,92 @@ final class LessonSpeakingReferenceModel: ObservableObject {
 
     private func prepareSource(resources: UUID) async throws {
         do {
+            var offlinePreparedFile: LessonAudioPreparedFile?
+            var capturedWriteToken: OfflineCacheWriteToken?
+
             if case .unknown = mediaState {
-                let media = try await service.media(lessonId: lesson.id)
-                try validateResources(resources)
-                if let media = media {
-                    guard media.lessonId == lesson.id else { throw APIError.invalidResponse }
-                    mediaState = .available(media)
-                } else {
+                // 先确认媒体元数据并立即写入 mediaState：即使后续下载阶段失败，重试仍能复用 mediaId，不重查 `/media`。
+                let metadata = try await service.resolveLessonMediaMetadata(lessonId: lesson.id)
+                do {
+                    try validateResources(resources)
+                } catch {
+                    if case .offline(_, let file) = metadata {
+                        file.releaseByOwnership()
+                    }
+                    throw error
+                }
+                switch metadata {
+                case .none:
                     mediaState = .missing
+                case .online(let media, let token):
+                    mediaState = .available(media)
+                    capturedWriteToken = token
+                case .offline(let media, let file):
+                    mediaState = .available(media)
+                    offlinePreparedFile = file
                 }
             }
-            guard case .available(let media) = mediaState else { return }
-            let file = try await service.downloadMedia(id: media.id)
-            // 下载完成到播放器接管之间，文件暂时由本方法负责；取消时也不能留下临时文件。
-            do {
-                try validateResources(resources)
-            } catch {
-                try? FileManager.default.removeItem(at: file)
-                throw error
+
+            guard case .available(let resolvedMedia) = mediaState else { return }
+
+            let preparedFile: LessonAudioPreparedFile
+            let isOfflineFallback: Bool
+            if let offlinePreparedFile {
+                preparedFile = offlinePreparedFile
+                isOfflineFallback = true
+            } else {
+                // 在线优先命中本机离线缓存（零下载流量），未命中则下载并写穿 O1。
+                let file = try await service.prepareLessonAudio(
+                    for: resolvedMedia,
+                    lessonId: lesson.id,
+                    lessonTitle: lesson.title,
+                    contentVersion: lesson.version,
+                    capturedToken: capturedWriteToken
+                )
+                do {
+                    try validateResources(resources)
+                } catch {
+                    file.releaseByOwnership()
+                    throw error
+                }
+                preparedFile = file
+                isOfflineFallback = false
             }
+
             // 关键约束：缓存准备永远不携带自动播放意图。stop 即使发生在 prepare 的 await
             // 期间，后续就绪回调也只能停在 0；真正的单句开播必须经过 play 的代次校验。
-            try await audio.prepare(fileURL: file, positionMs: 0, playWhenReady: false)
+            do {
+                try await audio.prepare(file: preparedFile, positionMs: 0, playWhenReady: false)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // 坏音频缓存自愈闭环：`.borrowedCached` 解码失败时自动清理损坏条目并在联网时重下一次。
+                guard preparedFile.ownership == .borrowedCached else {
+                    throw error
+                }
+                audio.reset()
+                await service.invalidateCachedLessonAudio(lessonId: lesson.id, mediaId: resolvedMedia.id)
+                guard !isOfflineFallback else {
+                    // 离线回落音频本身已损坏并清理：重置 mediaState，确保用户联网重试时重新查询真实服务端媒体。
+                    mediaState = .unknown
+                    throw error
+                }
+                try validateResources(resources)
+                let healedFile = try await service.prepareLessonAudio(
+                    for: resolvedMedia,
+                    lessonId: lesson.id,
+                    lessonTitle: lesson.title,
+                    contentVersion: lesson.version,
+                    bypassCache: true
+                )
+                do {
+                    try validateResources(resources)
+                } catch {
+                    healedFile.releaseByOwnership()
+                    throw error
+                }
+                try await audio.prepare(file: healedFile, positionMs: 0, playWhenReady: false)
+            }
             try validateResources(resources)
         } catch {
             if resourceGeneration == resources {

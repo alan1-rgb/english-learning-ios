@@ -39,21 +39,55 @@ final class DictationPlaybackModel: ObservableObject {
         audio.reset()
         defer { if generation == request { isLoading = false } }
         do {
-            let media = try await service.media(lessonId: lesson.id)
+            // 统一复用 O2 课文音频解析：命中本地缓存时零下载流量秒开并持 `.borrowedCached` 所有权；
+            // 未命中时下载写穿 O1，断网时仅在网络错误下回落本地缓存，绝不误退回 TTS。
+            let resolution = try await service.resolveLessonMedia(
+                lessonId: lesson.id,
+                lessonTitle: lesson.title,
+                contentVersion: lesson.version
+            )
             try Task.checkCancellation()
-            guard generation == request else { return }
-            self.media = media
-            if let media = media {
-                guard media.lessonId == lesson.id else { throw APIError.invalidResponse }
-                let fileURL = try await service.downloadMedia(id: media.id)
-                // 下载结束时可能已经离页；未交给播放器管理的临时文件也需要清理。
-                guard generation == request, !Task.isCancelled else {
-                    try? FileManager.default.removeItem(at: fileURL)
-                    return
+            guard generation == request else {
+                if case .ready(_, let file, _) = resolution {
+                    file.releaseByOwnership()
                 }
-                try await audio.prepare(fileURL: fileURL, positionMs: 0)
-            } else {
+                return
+            }
+            switch resolution {
+            case .none:
+                self.media = nil
                 await reading.refreshCapability()
+            case .ready(let media, let preparedFile, let isOfflineFallback):
+                self.media = media
+                do {
+                    try await audio.prepare(file: preparedFile, positionMs: 0)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // 坏音频缓存自愈闭环：`.borrowedCached` 解码失败时清理损坏条目，联网状态下重试下载一次。
+                    guard preparedFile.ownership == .borrowedCached else {
+                        throw error
+                    }
+                    audio.reset()
+                    await service.invalidateCachedLessonAudio(lessonId: lesson.id, mediaId: media.id)
+                    guard !isOfflineFallback else {
+                        throw error
+                    }
+                    try Task.checkCancellation()
+                    guard generation == request else { return }
+                    let healedFile = try await service.prepareLessonAudio(
+                        for: media,
+                        lessonId: lesson.id,
+                        lessonTitle: lesson.title,
+                        contentVersion: lesson.version,
+                        bypassCache: true
+                    )
+                    guard generation == request, !Task.isCancelled else {
+                        healedFile.releaseByOwnership()
+                        return
+                    }
+                    try await audio.prepare(file: healedFile, positionMs: 0)
+                }
             }
             try Task.checkCancellation()
             guard generation == request else { return }

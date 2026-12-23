@@ -2,8 +2,76 @@ import AVFoundation
 import Combine
 import Foundation
 
+/// 描述交给 `LessonAudioPlayer` 播放的本地音频文件所有权。
+/// 用类型明确区分“临时文件”与“离线缓存文件”，防止 `reset()` / `deinit` 误删离线缓存或泄漏临时文件。
+enum LessonAudioFileOwnership: Equatable, Sendable {
+    /// 播放器独占的临时文件（例如未绑定离线空间、清空后在途回退或聊天语音）：
+    /// 播放器在 `reset()` 或 `deinit` 时于后台队列自动删除磁盘文件。
+    case ownedTemporary
+    /// 由 `OfflineCacheStore` 管理的受控只读离线缓存文件：
+    /// 播放器仅只读借用，`reset()` 或 `deinit` 绝不删除磁盘文件，仅触发释放回调（归还播放期 pin 租约）。
+    case borrowedCached
+}
+
+/// 保证清理/释放回调最多执行一次的线程安全盒，避免取消、失败、`reset()` 与 `deinit` 交错重复释放。
+private final class LessonAudioReleaseBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var released = false
+    private let handler: (@Sendable () -> Void)?
+
+    init(handler: (@Sendable () -> Void)?) {
+        self.handler = handler
+    }
+
+    func releaseOnce() {
+        lock.lock()
+        guard !released else {
+            lock.unlock()
+            return
+        }
+        released = true
+        lock.unlock()
+        handler?()
+    }
+}
+
+/// 交给播放器准备的本地音频文件描述符（包含 URL、所有权及一次性释放钩子）。
+struct LessonAudioPreparedFile: Sendable {
+    let url: URL
+    let ownership: LessonAudioFileOwnership
+    private let releaseBox: LessonAudioReleaseBox
+
+    init(
+        url: URL,
+        ownership: LessonAudioFileOwnership,
+        onRelease: (@Sendable () -> Void)? = nil
+    ) {
+        self.url = url
+        self.ownership = ownership
+        self.releaseBox = LessonAudioReleaseBox(handler: onRelease)
+    }
+
+    /// 当文件尚未交给播放器（例如下载/解析完成后发现页面已离页或任务被取消）或播放器释放时调用：
+    /// - `.ownedTemporary`：后台删除临时文件并执行一次释放回调；
+    /// - `.borrowedCached`：绝不删除磁盘缓存文件，只执行一次释放回调（归还播放期 pin 租约）。
+    func releaseByOwnership() {
+        switch ownership {
+        case .ownedTemporary:
+            let fileURL = url
+            // 临时音频文件删除属于磁盘 I/O，移到后台低优先级队列执行，避免在页面转场帧阻塞主线程。
+            DispatchQueue.global(qos: .utility).async {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+        case .borrowedCached:
+            // 受控离线缓存归 `OfflineCacheStore` 所有，播放器只读，绝不删除磁盘文件。
+            break
+        }
+        releaseBox.releaseOnce()
+    }
+}
+
 /// AVPlayer 只负责播放与时间观察；课程接口和进度接口由 LessonModel 管理。
-/// 音频下载到临时文件后才启用控件，文件随播放器释放，不能当作离线缓存长期保留。
+/// 支持 `.ownedTemporary`（独占临时文件）与 `.borrowedCached`（离线缓存只读借用）两种文件所有权。
 @MainActor
 final class LessonAudioPlayer: ObservableObject {
     @Published private(set) var isReady = false
@@ -16,6 +84,8 @@ final class LessonAudioPlayer: ObservableObject {
     @Published private(set) var rate: Float = 1
     @Published private(set) var loopMode: LessonLoopMode = .off
     private(set) var sentenceLoopRange: LessonAudioRange?
+    /// 当前装载音频的文件所有权（仅供状态检查与确定性单元测试核验）。
+    var currentFileOwnership: LessonAudioFileOwnership? { preparedFile?.ownership }
     static let supportedRates: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
     var onPositionChange: ((Int) -> Void)?
     // 开播意图优先通知页面取消 TTS，保证两条声音通道不会同时发声。
@@ -26,7 +96,7 @@ final class LessonAudioPlayer: ObservableObject {
     private var statusObserver: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
-    private var fileURL: URL?
+    private var preparedFile: LessonAudioPreparedFile?
     private var seekGeneration = UUID()
     private var isSeeking = false
     private var playAfterSeek = false
@@ -59,7 +129,36 @@ final class LessonAudioPlayer: ObservableObject {
         }
     }
 
+    /// 向后兼容入口：默认按 `.ownedTemporary`（独占临时文件）接管文件，释放时自动删除。
+    /// 聊天语音（`ChatHistoryModel`）及既有单测沿用此入口，行为 100% 不变。
     func prepare(fileURL: URL, positionMs: Int, playWhenReady: Bool = false, endMs: Int? = nil) async throws {
+        try await prepare(
+            file: LessonAudioPreparedFile(url: fileURL, ownership: .ownedTemporary),
+            positionMs: positionMs,
+            playWhenReady: playWhenReady,
+            endMs: endMs
+        )
+    }
+
+    /// 显式声明所有权的便捷准备入口。
+    func prepare(
+        fileURL: URL,
+        ownership: LessonAudioFileOwnership,
+        positionMs: Int,
+        playWhenReady: Bool = false,
+        endMs: Int? = nil,
+        onRelease: (@Sendable () -> Void)? = nil
+    ) async throws {
+        try await prepare(
+            file: LessonAudioPreparedFile(url: fileURL, ownership: ownership, onRelease: onRelease),
+            positionMs: positionMs,
+            playWhenReady: playWhenReady,
+            endMs: endMs
+        )
+    }
+
+    /// 统一准备入口：按 `file.ownership` 接管临时文件或只读借用离线缓存文件。
+    func prepare(file: LessonAudioPreparedFile, positionMs: Int, playWhenReady: Bool = false, endMs: Int? = nil) async throws {
         // prepare 内部会 reset 清理旧媒体，但下载期间刚选择的循环句必须交给新文件。
         let pendingRange = sentenceLoopRange
         reset()
@@ -69,8 +168,8 @@ final class LessonAudioPlayer: ObservableObject {
         let generation = preparationGeneration
         requestedPositionMs = positionMs
         playAfterSeek = playWhenReady
-        self.fileURL = fileURL
-        let asset = AVURLAsset(url: fileURL)
+        self.preparedFile = file
+        let asset = AVURLAsset(url: file.url)
         let duration = try await asset.load(.duration)
         let playable = try await asset.load(.isPlayable)
         try Task.checkCancellation()
@@ -237,13 +336,10 @@ final class LessonAudioPlayer: ObservableObject {
         endObserver = nil
         failureObserver = nil
         player.replaceCurrentItem(with: nil)
-        // 临时音频文件删除属于磁盘 I/O，移到后台低优先级队列执行，避免在页面转场帧阻塞主线程。
-        if let fileURL = fileURL {
-            DispatchQueue.global(qos: .utility).async {
-                try? FileManager.default.removeItem(at: fileURL)
-            }
-        }
-        fileURL = nil
+        // 按文件所有权分类清理：只删 `.ownedTemporary` 临时文件，绝不删 `.borrowedCached` 离线缓存，并归还播放期 pin 租约。
+        let oldFile = preparedFile
+        preparedFile = nil
+        oldFile?.releaseByOwnership()
         isReady = false
         errorMessage = nil
         playbackEndMs = nil
@@ -306,10 +402,6 @@ final class LessonAudioPlayer: ObservableObject {
         statusObserver?.invalidate()
         if let observer = endObserver { NotificationCenter.default.removeObserver(observer) }
         if let observer = failureObserver { NotificationCenter.default.removeObserver(observer) }
-        if let fileURL = fileURL {
-            DispatchQueue.global(qos: .utility).async {
-                try? FileManager.default.removeItem(at: fileURL)
-            }
-        }
+        preparedFile?.releaseByOwnership()
     }
 }

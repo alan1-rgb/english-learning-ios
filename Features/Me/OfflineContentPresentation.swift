@@ -93,7 +93,7 @@ struct OfflineContentPresentation: Equatable {
 
         if isBound {
             self.emptyStateTitle = "暂无已缓存内容"
-            self.emptyStateMessage = "当前版本已完成本账号离线缓存基础，课文正文与音频等离线写入将在后续版本开放。本页只展示真实落盘的缓存内容，不包含最近浏览历史。"
+            self.emptyStateMessage = "打开过的课文正文与音频会自动缓存到本机，断网时可直接读听。本页只展示真实落盘的缓存内容，不包含最近浏览历史。"
         } else {
             self.emptyStateTitle = "尚未启用当前账号离线空间"
             self.emptyStateMessage = "尚未确认当前账号的离线缓存归属，请重新登录后启用本账号的独立离线空间。"
