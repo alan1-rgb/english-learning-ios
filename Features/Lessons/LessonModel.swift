@@ -6,6 +6,8 @@ import Combine
 final class LessonModel: ObservableObject {
     @Published private(set) var lesson: LessonDetail?
     @Published private(set) var media: LessonMedia?
+    /// 标记当前正文是否来自断网回落的本机离线缓存（供阅读页顶部展示轻量离线提示）。
+    @Published private(set) var isOfflineSnapshot = false
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingAudio = false
     @Published private(set) var errorMessage: String?
@@ -150,6 +152,7 @@ final class LessonModel: ObservableObject {
         // 网络失败时不允许旧页面继续回写旧进度，也不以旧快照覆盖本机历史。
         lesson = nil
         media = nil
+        isOfflineSnapshot = false
         await load()
         if let lesson = lesson, isActive {
             // 恢复时同时参考服务端保存的句子索引，区分“上一句已读完”和“下一句刚开始”。
@@ -194,13 +197,16 @@ final class LessonModel: ObservableObject {
             // 返回目录后立刻重进，先等上一次退出保存，再读取服务器的恢复位置。
             await saver.flush()
             try Task.checkCancellation()
-            let lesson = try await service.lesson(id: lessonId)
+            // 主动打开课文阅读页走 O2 写穿与仅网络错误回落路径（与首页只读预览严格隔离）。
+            let opened = try await service.openLesson(id: lessonId)
             try Task.checkCancellation()
             guard isActive, generation == activationGeneration else { return }
+            let lesson = opened.lesson
             // 刷新正文时丢弃旧版本的例句目标和请求，不让历史句子结果附到新正文上。
             examples.close()
             explanation.close()
             self.lesson = lesson
+            self.isOfflineSnapshot = opened.isOfflineFallback
             // 记录脱敏面包屑（绝不包含课文 ID 或标题），便于主线程挂死看门狗定位卡死现场。
             CrashLogStore.shared.recordBreadcrumb("lesson:open")
             // 正文成功打开后立即写历史；失败或离页的请求不会制造虚假的浏览记录。
@@ -443,29 +449,72 @@ final class LessonModel: ObservableObject {
                 }
             }
             do {
-                let media = try await self.service.media(lessonId: self.lessonId)
-                try Task.checkCancellation()
-                guard self.audioGeneration == generation, self.isActive else { return }
-                guard let media = media else {
-                    self.media = nil
-                    return
-                }
-                guard media.lessonId == self.lessonId else { throw APIError.invalidResponse }
-                self.media = media
-                let fileURL = try await self.service.downloadMedia(id: media.id)
-                // 下载任务与页面生命周期可能交错；不交给播放器的文件也必须删除。
-                guard !Task.isCancelled, self.audioGeneration == generation, self.isActive else {
-                    try? FileManager.default.removeItem(at: fileURL)
-                    return
-                }
-                // 上一次失败会 reset 清空循环范围。每次安装媒体都从最新选中句重建，
-                // 既支持失败重试，也能接住下载期间的切句，避免显示单句模式却没有可循环区间。
-                self.setLoopSentence(at: self.currentSentenceIndex)
-                try await self.audio.prepare(
-                    fileURL: fileURL, positionMs: self.positionMs, playWhenReady: self.playWhenAudioReady,
-                    endMs: self.audioSentenceEndMs
+                // 统一走 O2 媒体解析（命中缓存零下载、未命中下载后写穿 O1、仅网络错误回落本地音频）。
+                let resolution = try await self.service.resolveLessonMedia(
+                    lessonId: self.lessonId,
+                    lessonTitle: self.lesson?.title,
+                    contentVersion: self.lesson?.version
                 )
                 try Task.checkCancellation()
+                guard self.audioGeneration == generation, self.isActive else {
+                    if case .ready(_, let file, _) = resolution {
+                        // 页面已退出或开启了新一轮加载：按所有权安全归还（绝不删缓存文件，立即释放 pin）。
+                        file.releaseByOwnership()
+                    }
+                    return
+                }
+                switch resolution {
+                case .none:
+                    self.media = nil
+                    return
+                case .ready(let media, let preparedFile, let isOfflineFallback):
+                    self.media = media
+                    // 上一次失败会 reset 清空循环范围。每次安装媒体都从最新选中句重建，
+                    // 既支持失败重试，也能接住下载期间的切句，避免显示单句模式却没有可循环区间。
+                    self.setLoopSentence(at: self.currentSentenceIndex)
+                    do {
+                        try await self.audio.prepare(
+                            file: preparedFile,
+                            positionMs: self.positionMs,
+                            playWhenReady: self.playWhenAudioReady,
+                            endMs: self.audioSentenceEndMs
+                        )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // 坏音频缓存自愈闭环：若本机 `.borrowedCached` 音频无法被 AVFoundation 解码，
+                        // 先释放播放器并删除损坏缓存条目；联网状态下自动跳过缓存重下一次覆盖修复。
+                        guard preparedFile.ownership == .borrowedCached else {
+                            throw error
+                        }
+                        self.audio.reset()
+                        await self.service.invalidateCachedLessonAudio(lessonId: self.lessonId, mediaId: media.id)
+                        guard !isOfflineFallback else {
+                            throw error
+                        }
+                        try Task.checkCancellation()
+                        guard self.audioGeneration == generation, self.isActive else { return }
+                        let healedFile = try await self.service.prepareLessonAudio(
+                            for: media,
+                            lessonId: self.lessonId,
+                            lessonTitle: self.lesson?.title,
+                            contentVersion: self.lesson?.version,
+                            bypassCache: true
+                        )
+                        guard !Task.isCancelled, self.audioGeneration == generation, self.isActive else {
+                            healedFile.releaseByOwnership()
+                            return
+                        }
+                        self.setLoopSentence(at: self.currentSentenceIndex)
+                        try await self.audio.prepare(
+                            file: healedFile,
+                            positionMs: self.positionMs,
+                            playWhenReady: self.playWhenAudioReady,
+                            endMs: self.audioSentenceEndMs
+                        )
+                    }
+                    try Task.checkCancellation()
+                }
             } catch is CancellationError {
                 if self.audioGeneration == generation { self.audio.reset() }
             } catch {

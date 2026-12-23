@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// 离线缓存支持的业务资源分类。
 /// O1 阶段只建立存储基座与分类模型，不从生产业务路径写入任何内容；
@@ -73,6 +74,11 @@ struct OfflineCacheEntry: Codable, Equatable, Identifiable, Sendable {
     let title: String?
     /// 是否由用户手动固定（pin），供后续 O2 淘汰策略优先保留固定内容。
     let pinned: Bool
+    /// 可选的服务端媒体 ID（仅 `.lessonMedia` 条目填写），用于在线核对服务端是否更换了新音频，
+    /// 以及断网回落时还原只读 `LessonMedia` 元数据；旧清单缺少该键时安全解为 `nil`。
+    let mediaId: String?
+    /// 可选的音频 MIME 类型（如 `audio/mpeg`、`audio/wav`），供断网回落时还原音频类型。
+    let mimeType: String?
     /// 最近一次写入或更新该条目的时间。
     let updatedAt: Date
     /// 最近一次命中读取该条目的时间。
@@ -89,7 +95,9 @@ struct OfflineCacheEntry: Codable, Equatable, Identifiable, Sendable {
         title: String? = nil,
         pinned: Bool = false,
         updatedAt: Date,
-        lastAccessedAt: Date
+        lastAccessedAt: Date,
+        mediaId: String? = nil,
+        mimeType: String? = nil
     ) {
         self.key = key
         self.kind = kind
@@ -98,6 +106,8 @@ struct OfflineCacheEntry: Codable, Equatable, Identifiable, Sendable {
         self.contentVersion = contentVersion
         self.title = title
         self.pinned = pinned
+        self.mediaId = mediaId
+        self.mimeType = mimeType
         self.updatedAt = updatedAt
         self.lastAccessedAt = lastAccessedAt
     }
@@ -110,11 +120,13 @@ struct OfflineCacheEntry: Codable, Equatable, Identifiable, Sendable {
         case contentVersion
         case title
         case pinned
+        case mediaId
+        case mimeType
         case updatedAt
         case lastAccessedAt
     }
 
-    /// 自定义解码以兼容缺省 `pinned` 字段的旧格式或测试 JSON，缺省时默认为 `false`。
+    /// 自定义解码以兼容缺省 `pinned` / `mediaId` / `mimeType` 字段的旧格式或测试 JSON。
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         key = try container.decode(String.self, forKey: .key)
@@ -124,6 +136,8 @@ struct OfflineCacheEntry: Codable, Equatable, Identifiable, Sendable {
         contentVersion = try container.decodeIfPresent(Int.self, forKey: .contentVersion)
         title = try container.decodeIfPresent(String.self, forKey: .title)
         pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        mediaId = try container.decodeIfPresent(String.self, forKey: .mediaId)
+        mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         lastAccessedAt = try container.decode(Date.self, forKey: .lastAccessedAt)
     }
@@ -165,18 +179,41 @@ struct OfflineCacheManifest: Codable, Equatable, Sendable {
         }
     }
 
-    /// 统一 JSON 编码器：ISO-8601 时间 + 排序键名，保证落盘内容可读且确定。
+    /// 统一 JSON 编码器：带小数秒的 ISO-8601 时间 + 排序键名，
+    /// 保证同秒内多次访问/写入的 `lastAccessedAt` 顺序不丢失，落盘内容可读且确定。
     static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            try container.encode(formatter.string(from: date))
+        }
         encoder.outputFormatting = [.sortedKeys]
         return encoder
     }
 
-    /// 统一 JSON 解码器：与 `makeEncoder()` 成对使用。
+    /// 统一 JSON 解码器：与 `makeEncoder()` 成对使用，同时向后兼容 O1 整秒级 ISO-8601 时间字符串。
     static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let string = try container.decode(String.self)
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = fractional.date(from: string) {
+                return date
+            }
+            let wholeSecond = ISO8601DateFormatter()
+            wholeSecond.formatOptions = [.withInternetDateTime]
+            if let date = wholeSecond.date(from: string) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "无法解析 ISO-8601 日期：\(string)"
+            )
+        }
         return decoder
     }
 }
@@ -357,5 +394,70 @@ enum OfflineCachePathPolicy {
         let baseDirectory = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
         return baseDirectory.appendingPathComponent("OfflineCache", isDirectory: true)
+    }
+
+    /// 解析旧版/PR #76 音频缓存根目录：`Library/Caches/LessonAudio/`。
+    /// O2 阶段严禁再向该目录写入新文件，仅由 `OfflineAudioCacheAdapter` 按需迁移读出并在清空当前账号时一并归零。
+    static func defaultLegacyAudioCachesRootDirectory(fileManager: FileManager = .default) -> URL {
+        let baseDirectory = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        return baseDirectory.appendingPathComponent("LessonAudio", isDirectory: true)
+    }
+
+    /// 去除 MIME 类型参数（例如 `audio/mpeg; charset=binary` 中的参数）并统一转为小写。
+    static func normalizedMIME(_ contentType: String?) -> String? {
+        guard let raw = contentType else { return nil }
+        let main = raw.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard let main, !main.isEmpty else { return nil }
+        return main
+    }
+
+    /// 根据音频 MIME 类型或源文件扩展名推断安全的本地文件扩展名，确保 AVFoundation 能正确识别音频格式。
+    static func audioFileExtension(forContentType contentType: String?, fallbackURL: URL? = nil) -> String {
+        if let mime = normalizedMIME(contentType) {
+            if let preferred = UTType(mimeType: mime)?.preferredFilenameExtension {
+                return sanitizedFileExtension(preferred, defaultExtension: "mp3")
+            }
+            switch mime {
+            case "audio/mp3", "audio/mpeg":
+                return "mp3"
+            case "audio/m4a", "audio/x-m4a", "audio/mp4":
+                return "m4a"
+            case "audio/wav", "audio/x-wav", "audio/wave":
+                return "wav"
+            case "audio/aac":
+                return "aac"
+            case "audio/caf", "audio/x-caf":
+                return "caf"
+            default:
+                break
+            }
+        }
+        if let ext = fallbackURL?.pathExtension, !ext.isEmpty {
+            return sanitizedFileExtension(ext, defaultExtension: "mp3")
+        }
+        return "mp3"
+    }
+
+    /// 在断网回落且清单未记录 MIME 类型时，按缓存文件扩展名反推标准音频 MIME 类型。
+    static func inferredAudioMIMEType(forFileExtension fileExtension: String) -> String {
+        let normalized = sanitizedFileExtension(fileExtension, defaultExtension: "mp3")
+        if let preferred = UTType(filenameExtension: normalized)?.preferredMIMEType {
+            return preferred
+        }
+        switch normalized {
+        case "wav":
+            return "audio/wav"
+        case "m4a":
+            return "audio/mp4"
+        case "aac":
+            return "audio/aac"
+        case "caf":
+            return "audio/x-caf"
+        default:
+            return "audio/mpeg"
+        }
     }
 }

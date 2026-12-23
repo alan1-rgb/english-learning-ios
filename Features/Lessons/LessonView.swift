@@ -567,6 +567,25 @@ private struct LessonReaderContent: View {
 
     @ViewBuilder
     private func visibleLesson(_ lesson: LessonDetail) -> some View {
+        if model.isOfflineSnapshot {
+            // 断网回落至本机缓存正文时展示轻量提示，明确告知当前为离线缓存读听模式。
+            HStack(spacing: Tokens.Spacing.xs) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .accessibilityHidden(true)
+                Text("离线模式 · 正在阅读本机缓存，联网后可同步最新内容与进度")
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Tokens.Spacing.sm)
+            .padding(.vertical, Tokens.Spacing.xs)
+            .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+            .padding(.bottom, Tokens.Spacing.sm)
+            .accessibilityIdentifier("lesson.offlineNotice")
+        }
         LessonHeaderFlowLayout {
             if let position = navigation.lessons.firstIndex(where: { $0.id == lesson.id }) {
                 Text(courseTitle.isEmpty ? "第 \(position + 1) 课" : "第 \(position + 1) 课 · \(courseTitle)")

@@ -87,3 +87,40 @@ enum APIResponseValidator {
         return (error as? APIError) ?? APIError.network(error)
     }
 }
+
+/// 离线缓存回落判定策略（O2 课文离线读听共用）。
+///
+/// 核心原则：
+/// - 只有请求在“网络传输层”失败（例如手机断网、请求超时、DNS 解析失败、连接中断）时，
+///   才允许回落读取本机已缓存的离线课文或音频；
+/// - 任何服务器明确返回的 HTTP 状态码错误（尤其是 `401` 登录过期、`403` 无权访问、`404` 课文已删除，
+///   以及 `5xx` 服务端故障）、业务拒绝错误、数据解码错误或任务取消，都绝对禁止回落本地缓存，
+///   避免把已失效会话或已删除内容伪装成“离线可用”。
+enum OfflineFallbackPolicy {
+    static func shouldFallbackToOfflineCache(for error: Error) -> Bool {
+        // 任务主动取消（例如离开页面或切换账号）不属于断网，直接停止即可，不回落缓存。
+        if error is CancellationError {
+            return false
+        }
+        // 裸 URLError 场景：只有非 `.cancelled` 的传输层网络异常才允许回落。
+        if let urlError = error as? URLError {
+            return urlError.code != .cancelled
+        }
+        // 项目网络层包装后的结构化错误：严格仅放行 `.network` 分支，排除所有 HTTP/业务/协议错误。
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .network(let underlying):
+                if underlying is CancellationError {
+                    return false
+                }
+                if let urlError = underlying as? URLError {
+                    return urlError.code != .cancelled
+                }
+                return true
+            case .http, .business, .invalidRequest, .invalidResponse, .encoding, .decoding:
+                return false
+            }
+        }
+        return false
+    }
+}

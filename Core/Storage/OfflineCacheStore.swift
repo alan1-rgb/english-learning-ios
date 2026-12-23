@@ -1,6 +1,89 @@
 import Combine
 import Foundation
 
+/// 异步写穿操作在发起网络请求前捕获的“账号会话代次 + 清空代次”快照。
+/// 写回磁盘时传入该令牌：若请求在途期间发生了清空缓存、退出登录或切换账号，写入会被原子拒绝。
+struct OfflineCacheWriteToken: Equatable, Sendable {
+    let generation: UUID
+    let clearGeneration: UInt64
+}
+
+/// 线程安全的运行期活跃固定（播放中保护）引用计数表。
+///
+/// 为什么要与持久化 `manifest.pinned` 分开设计？
+/// - 持久化 `pinned` 代表用户主动固定的离线内容，重启后依然保留；
+/// - 播放中保护属于运行期瞬态状态：某个播放器正在播某首缓存音频时，必须阻止 LRU 自动淘汰误删正在读的文件；
+/// - 使用内存引用计数 + `OfflineCachePinLease` 自动释放，既支持多处播放器同时借用同一课音频，
+///   也避免 App 异常强杀后留下永不解除的“僵尸固定”标记。
+private final class OfflineCacheActivePinRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+
+    func increment(keys: [String]) {
+        lock.lock()
+        for key in keys {
+            counts[key, default: 0] += 1
+        }
+        lock.unlock()
+    }
+
+    func decrement(keys: [String]) {
+        lock.lock()
+        for key in keys {
+            guard let current = counts[key] else { continue }
+            if current <= 1 {
+                counts.removeValue(forKey: key)
+            } else {
+                counts[key] = current - 1
+            }
+        }
+        lock.unlock()
+    }
+
+    func isPinned(_ key: String) -> Bool {
+        lock.lock()
+        let active = (counts[key] ?? 0) > 0
+        lock.unlock()
+        return active
+    }
+
+    func count(forKey key: String) -> Int {
+        lock.lock()
+        let value = counts[key] ?? 0
+        lock.unlock()
+        return value
+    }
+}
+
+/// 播放期活跃 pin 租约（RAII 模式）：
+/// 播放器持有该租约期间，对应缓存条目不会被 LRU 容量淘汰删除；
+/// 调用 `release()` 或对象销毁（`deinit`）时自动归还引用计数，且保证幂等（最多释放一次）。
+final class OfflineCachePinLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isReleased = false
+    private let onRelease: @Sendable () -> Void
+
+    init(onRelease: @escaping @Sendable () -> Void) {
+        self.onRelease = onRelease
+    }
+
+    /// 主动释放本次播放期保护租约；重复调用安全无副作用。
+    func release() {
+        lock.lock()
+        guard !isReleased else {
+            lock.unlock()
+            return
+        }
+        isReleased = true
+        lock.unlock()
+        onRelease()
+    }
+
+    deinit {
+        release()
+    }
+}
+
 /// 线程安全的代次守卫盒：同时保存账号会话代次 `generation` 与清空代次 `clearGeneration`。
 /// 主线程（`@MainActor`）在切换账号、退出登录或开始清空当前账号时同步更新该盒，
 /// 后台磁盘执行器（`actor`）在写盘与提交 manifest 前实时核对，彻底阻止旧账号迟到写入或“清空后写回”。
@@ -37,6 +120,14 @@ private final class OfflineCacheGenerationGuard: @unchecked Sendable {
         lock.unlock()
         return isMatch
     }
+
+    /// 若当前账号代次匹配，原子返回当前的 `clearGeneration` 快照；用于读取时安全更新访问时间或自愈。
+    func snapshotClearGeneration(forGeneration expectedGeneration: UUID) -> UInt64? {
+        lock.lock()
+        let result: UInt64? = (currentGeneration == expectedGeneration) ? currentClearGeneration : nil
+        lock.unlock()
+        return result
+    }
 }
 
 /// 后台磁盘扫描的快照结果，跨 actor 传递回主线程更新界面。
@@ -47,21 +138,31 @@ private struct OfflineDiskScanResult: Sendable {
 }
 
 /// 专用串行后台磁盘执行器：
-/// 所有目录创建、原子写盘、文件扫描、真实字节统计与目录清空都在这里串行执行，
+/// 所有目录创建、原子写盘、LRU 容量裁剪、文件扫描、真实字节统计与目录清空都在这里串行执行，
 /// 既保证同一账号目录无并发读写竞态，也避免阻塞主线程触发 `MainThreadWatchdog`。
 private actor OfflineCacheDiskWorker {
     private let rootDirectory: URL
+    private let maxCapacityBytes: Int64
     private let generationGuard: OfflineCacheGenerationGuard
+    private let activePinRegistry: OfflineCacheActivePinRegistry
+    /// 可注入的当前时间提供器（生产默认 `Date.init`，单测可注入确定性步进时钟验证 LRU 顺序）。
+    private let now: @Sendable () -> Date
     /// 可选测试钩子：在写盘提交 manifest 之前触发，用于 100% 确定性地构造“清空期间迟到写回”竞态测试。
     private let beforeWriteCommitHook: (@Sendable () async -> Void)?
 
     init(
         rootDirectory: URL,
+        maxCapacityBytes: Int64,
         generationGuard: OfflineCacheGenerationGuard,
+        activePinRegistry: OfflineCacheActivePinRegistry,
+        now: @escaping @Sendable () -> Date = { Date() },
         beforeWriteCommitHook: (@Sendable () async -> Void)? = nil
     ) {
         self.rootDirectory = rootDirectory
+        self.maxCapacityBytes = maxCapacityBytes
         self.generationGuard = generationGuard
+        self.activePinRegistry = activePinRegistry
+        self.now = now
         self.beforeWriteCommitHook = beforeWriteCommitHook
     }
 
@@ -78,7 +179,54 @@ private actor OfflineCacheDiskWorker {
         return try performScan(accountDirectory: accountDirectory, fallbackLastClearedAt: fallbackLastClearedAt)
     }
 
-    /// 原子写入单条载荷并更新当前账号的 `manifest.json`。
+    /// 在后台线程读取临时文件字节并原子写入受控缓存目录（不删除调用方临时文件，保持所有权清晰）。
+    func storePayloadFromFile(
+        sourceURL: URL,
+        key: String,
+        kind: OfflineCacheResourceKind,
+        fileExtension: String,
+        contentVersion: Int?,
+        title: String?,
+        pinnedOverride: Bool?,
+        mediaId: String?,
+        mimeType: String?,
+        accountDirectory: URL,
+        expectedGeneration: UUID,
+        expectedClearGeneration: UInt64,
+        fallbackLastClearedAt: Date?
+    ) async throws -> (OfflineCacheEntry, OfflineDiskScanResult) {
+        guard generationGuard.matches(generation: expectedGeneration, clearGeneration: expectedClearGeneration) else {
+            throw OfflineCacheError.staleGeneration
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: sourceURL)
+        } catch {
+            throw OfflineCacheError.ioFailure("读取待缓存文件失败：\(error.localizedDescription)")
+        }
+        guard !data.isEmpty else {
+            throw OfflineCacheError.ioFailure("待缓存文件为空，拒绝写入离线缓存。")
+        }
+
+        return try await storePayload(
+            data,
+            key: key,
+            kind: kind,
+            fileExtension: fileExtension,
+            contentVersion: contentVersion,
+            title: title,
+            pinnedOverride: pinnedOverride,
+            mediaId: mediaId,
+            mimeType: mimeType,
+            accountDirectory: accountDirectory,
+            expectedGeneration: expectedGeneration,
+            expectedClearGeneration: expectedClearGeneration,
+            fallbackLastClearedAt: fallbackLastClearedAt
+        )
+    }
+
+    /// 原子写入单条载荷并更新当前账号的 `manifest.json`，超配额时按 LRU 淘汰未固定且未在播放中的最旧条目。
     /// 写入前后与提交 manifest 前均严格核对 `generation` 与 `clearGeneration`。
     func storePayload(
         _ data: Data,
@@ -88,6 +236,8 @@ private actor OfflineCacheDiskWorker {
         contentVersion: Int?,
         title: String?,
         pinnedOverride: Bool?,
+        mediaId: String? = nil,
+        mimeType: String? = nil,
         accountDirectory: URL,
         expectedGeneration: UUID,
         expectedClearGeneration: UInt64,
@@ -145,9 +295,11 @@ private actor OfflineCacheDiskWorker {
             throw OfflineCacheError.ioFailure("写入离线文件失败：\(error.localizedDescription)")
         }
 
-        let now = Date()
+        let timestamp = now()
         let previousEntry = existingManifest.entries[key]
         let resolvedPinned = pinnedOverride ?? previousEntry?.pinned ?? false
+        let resolvedMediaId = mediaId ?? previousEntry?.mediaId
+        let resolvedMimeType = mimeType ?? previousEntry?.mimeType
         let newEntry = OfflineCacheEntry(
             key: key,
             kind: kind,
@@ -156,16 +308,50 @@ private actor OfflineCacheDiskWorker {
             contentVersion: contentVersion,
             title: title,
             pinned: resolvedPinned,
-            updatedAt: now,
-            lastAccessedAt: now
+            updatedAt: timestamp,
+            lastAccessedAt: timestamp,
+            mediaId: resolvedMediaId,
+            mimeType: resolvedMimeType
         )
 
         var updatedEntries = existingManifest.entries
         updatedEntries[key] = newEntry
 
+        // 容量上限 LRU 自动淘汰：
+        // 若总载荷字节超过 maxCapacityBytes，按 lastAccessedAt 升序淘汰“非本次写入、未持久化 pin、未处于播放期 pin”的条目。
+        var evictedRelativePaths: [String] = []
+        if maxCapacityBytes > 0 {
+            var totalPayloadBytes = updatedEntries.values.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
+            if totalPayloadBytes > maxCapacityBytes {
+                let candidates = updatedEntries.values
+                    .filter { candidate in
+                        candidate.key != key &&
+                        !candidate.pinned &&
+                        !activePinRegistry.isPinned(candidate.key)
+                    }
+                    .sorted { lhs, rhs in
+                        if lhs.lastAccessedAt != rhs.lastAccessedAt {
+                            return lhs.lastAccessedAt < rhs.lastAccessedAt
+                        }
+                        if lhs.updatedAt != rhs.updatedAt {
+                            return lhs.updatedAt < rhs.updatedAt
+                        }
+                        return lhs.key < rhs.key
+                    }
+
+                for victim in candidates where totalPayloadBytes > maxCapacityBytes {
+                    updatedEntries.removeValue(forKey: victim.key)
+                    totalPayloadBytes -= max(0, victim.byteSize)
+                    if victim.relativePath != relativePath {
+                        evictedRelativePaths.append(victim.relativePath)
+                    }
+                }
+            }
+        }
+
         let updatedManifest = OfflineCacheManifest(
             schemaVersion: OfflineCacheManifest.currentSchemaVersion,
-            updatedAt: now,
+            updatedAt: timestamp,
             lastClearedAt: existingManifest.lastClearedAt ?? fallbackLastClearedAt,
             entries: updatedEntries
         )
@@ -178,7 +364,12 @@ private actor OfflineCacheDiskWorker {
 
         try writeManifestAtomically(updatedManifest, in: accountDirectory)
 
-        // 若同 key 覆盖写入更换了扩展名（路径变化），清理旧 blob 文件避免产生孤儿文件。
+        // manifest 成功提交后再删除被淘汰的旧载荷文件与同 key 换扩展名后的旧文件，避免崩溃后出现悬空清单。
+        for evictedPath in evictedRelativePaths {
+            if let evictedURL = OfflineCachePathPolicy.resolveSafeFileURL(relativePath: evictedPath, in: accountDirectory) {
+                try? fileManager.removeItem(at: evictedURL)
+            }
+        }
         if let oldPath = previousEntry?.relativePath,
            oldPath != relativePath,
            let oldURL = OfflineCachePathPolicy.resolveSafeFileURL(relativePath: oldPath, in: accountDirectory) {
@@ -189,29 +380,116 @@ private actor OfflineCacheDiskWorker {
         return (newEntry, scanResult)
     }
 
+    /// 读取单条缓存记录及其安全文件 URL，可选刷新 LRU 访问时间并在发现空文件/缺失文件时自动自愈清理。
+    func readEntry(
+        forKey key: String,
+        accountDirectory: URL,
+        expectedGeneration: UUID,
+        touchAccessTime: Bool,
+        selfHealCorrupted: Bool,
+        fallbackLastClearedAt: Date?
+    ) -> (entry: OfflineCacheEntry, fileURL: URL, updatedScan: OfflineDiskScanResult?)? {
+        guard let capturedClearGeneration = generationGuard.snapshotClearGeneration(forGeneration: expectedGeneration),
+              let manifest = readHealthyManifestIfPresent(in: accountDirectory),
+              let entry = manifest.entries[key] else {
+            return nil
+        }
+
+        let safeURL = OfflineCachePathPolicy.resolveSafeFileURL(
+            relativePath: entry.relativePath,
+            in: accountDirectory
+        )
+
+        var isDirectory: ObjCBool = false
+        let fileManager = FileManager.default
+        let isValidRegularFile: Bool
+        var actualByteSize: Int64 = 0
+
+        if let fileURL = safeURL,
+           fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDirectory),
+           !isDirectory.boolValue,
+           !OfflineCachePathPolicy.isSymbolicLink(at: fileURL),
+           let attributes = try? fileManager.attributesOfItem(atPath: fileURL.path),
+           let sizeNumber = attributes[.size] as? NSNumber {
+            actualByteSize = sizeNumber.int64Value
+            // 0 字节文件在 O2 自愈模式下视为损坏空文件，绝不返回给播放器或 JSON 解码器。
+            isValidRegularFile = selfHealCorrupted ? (actualByteSize > 0) : true
+        } else {
+            isValidRegularFile = false
+        }
+
+        guard let fileURL = safeURL, isValidRegularFile else {
+            // 仅当显式开启自愈时才清理坏记录，保持 O1 诊断统计（如软链/穿越测试）的原始语义不变。
+            if selfHealCorrupted {
+                if let fileURL = safeURL, !OfflineCachePathPolicy.isSymbolicLink(at: fileURL) {
+                    try? fileManager.removeItem(at: fileURL)
+                }
+                var updatedEntries = manifest.entries
+                updatedEntries.removeValue(forKey: key)
+                let healedManifest = OfflineCacheManifest(
+                    schemaVersion: OfflineCacheManifest.currentSchemaVersion,
+                    updatedAt: Date(),
+                    lastClearedAt: manifest.lastClearedAt ?? fallbackLastClearedAt,
+                    entries: updatedEntries
+                )
+                if generationGuard.matches(generation: expectedGeneration, clearGeneration: capturedClearGeneration) {
+                    try? writeManifestAtomically(healedManifest, in: accountDirectory)
+                }
+            }
+            return nil
+        }
+
+        let verifiedEntry = OfflineCacheEntry(
+            key: entry.key,
+            kind: entry.kind,
+            relativePath: entry.relativePath,
+            byteSize: actualByteSize,
+            contentVersion: entry.contentVersion,
+            title: entry.title,
+            pinned: entry.pinned,
+            updatedAt: entry.updatedAt,
+            lastAccessedAt: touchAccessTime ? now() : entry.lastAccessedAt,
+            mediaId: entry.mediaId,
+            mimeType: entry.mimeType
+        )
+
+        var updatedScan: OfflineDiskScanResult?
+        if touchAccessTime {
+            var updatedEntries = manifest.entries
+            updatedEntries[key] = verifiedEntry
+            let touchedManifest = OfflineCacheManifest(
+                schemaVersion: OfflineCacheManifest.currentSchemaVersion,
+                updatedAt: manifest.updatedAt,
+                lastClearedAt: manifest.lastClearedAt ?? fallbackLastClearedAt,
+                entries: updatedEntries
+            )
+            // 刷新访问时间同样受双代次门禁保护，绝不会在清空并发窗口回写 manifest。
+            if generationGuard.matches(generation: expectedGeneration, clearGeneration: capturedClearGeneration) {
+                try? writeManifestAtomically(touchedManifest, in: accountDirectory)
+                updatedScan = try? performScan(
+                    accountDirectory: accountDirectory,
+                    fallbackLastClearedAt: touchedManifest.lastClearedAt
+                )
+            }
+        }
+
+        return (verifiedEntry, fileURL, updatedScan)
+    }
+
     /// 按逻辑键读取本地只读载荷 URL，并进行路径穿越和常规文件存在性校验。
     func readPayloadURL(
         forKey key: String,
         accountDirectory: URL,
         expectedGeneration: UUID
     ) -> URL? {
-        guard generationGuard.matches(generation: expectedGeneration),
-              let manifest = readHealthyManifestIfPresent(in: accountDirectory),
-              let entry = manifest.entries[key],
-              let fileURL = OfflineCachePathPolicy.resolveSafeFileURL(
-                relativePath: entry.relativePath,
-                in: accountDirectory
-              ) else {
-            return nil
-        }
-
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue,
-              !OfflineCachePathPolicy.isSymbolicLink(at: fileURL) else {
-            return nil
-        }
-        return fileURL
+        readEntry(
+            forKey: key,
+            accountDirectory: accountDirectory,
+            expectedGeneration: expectedGeneration,
+            touchAccessTime: true,
+            selfHealCorrupted: false,
+            fallbackLastClearedAt: nil
+        )?.fileURL
     }
 
     /// 按逻辑键读取本地载荷字节数据。
@@ -307,7 +585,9 @@ private actor OfflineCacheDiskWorker {
                 title: existing.title,
                 pinned: pinned,
                 updatedAt: existing.updatedAt,
-                lastAccessedAt: now
+                lastAccessedAt: now,
+                mediaId: existing.mediaId,
+                mimeType: existing.mimeType
             )
         }
 
@@ -332,17 +612,23 @@ private actor OfflineCacheDiskWorker {
         return (true, scanResult)
     }
 
-    /// 彻底清空当前账号目录，使磁盘占用精确归零（0 B）。
+    /// 彻底清空当前账号目录，使磁盘占用精确归零（0 B），并同步清理旧版/PR #76 同账号音频目录。
     /// 绝不触碰父目录中的其他账号目录或其他 API origin 目录。
-    func clearAccountDirectory(_ accountDirectory: URL) throws {
+    func clearAccountDirectory(_ accountDirectory: URL, legacyAudioDirectory: URL? = nil) throws {
         let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: accountDirectory.path) else {
-            return
+        if fileManager.fileExists(atPath: accountDirectory.path) {
+            do {
+                try fileManager.removeItem(at: accountDirectory)
+            } catch {
+                throw OfflineCacheError.ioFailure("清空当前账号缓存失败：\(error.localizedDescription)")
+            }
         }
-        do {
-            try fileManager.removeItem(at: accountDirectory)
-        } catch {
-            throw OfflineCacheError.ioFailure("清空当前账号缓存失败：\(error.localizedDescription)")
+        if let legacyAudioDirectory, fileManager.fileExists(atPath: legacyAudioDirectory.path) {
+            do {
+                try fileManager.removeItem(at: legacyAudioDirectory)
+            } catch {
+                throw OfflineCacheError.ioFailure("清空旧音频缓存目录失败：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -512,7 +798,9 @@ private actor OfflineCacheDiskWorker {
                     title: entry.title,
                     pinned: entry.pinned,
                     updatedAt: entry.updatedAt,
-                    lastAccessedAt: entry.lastAccessedAt
+                    lastAccessedAt: entry.lastAccessedAt,
+                    mediaId: entry.mediaId,
+                    mimeType: entry.mimeType
                 )
                 validEntries[key] = verifiedEntry
                 referencedPaths.insert(normalizedRelative)
@@ -572,11 +860,16 @@ private actor OfflineCacheDiskWorker {
 ///    `storeAudio` / `audioFileURL` / `pin` / `unpin` / `clearCurrentAccount`）。
 @MainActor
 final class OfflineCacheStore: ObservableObject {
+    /// 默认单账号离线缓存容量配额（200 MiB）：足够缓存几十至上百篇课文正文与音频；
+    /// 超出时自动按 LRU 淘汰最久未访问且未固定/未播放中的旧条目；测试可注入较小值以确定性验证淘汰。
+    /// 标记 `nonisolated` 以便在默认参数表达式与并发上下文中安全读取常量。
+    nonisolated static let defaultMaxCapacityBytes: Int64 = 200 * 1024 * 1024
+
     /// 当前是否已绑定通过验证的账号空间；未绑定时禁止写入与清空。
     @Published private(set) var isBound = false
     /// 是否正在执行磁盘统计刷新或清空操作，用于界面防重入。
     @Published private(set) var isWorking = false
-    /// 当前账号的已核验离线清单（O1 生产路径为空）。
+    /// 当前账号的已核验离线清单。
     @Published private(set) var manifest = OfflineCacheManifest.empty
     /// 当前账号目录的真实磁盘容量与健康度统计。
     @Published private(set) var stats = OfflineStorageStats.empty
@@ -600,8 +893,12 @@ final class OfflineCacheStore: ObservableObject {
     private let defaults: UserDefaults
     private let namespace: String
     private let rootDirectory: URL
+    /// 可选旧版/PR #76 音频缓存根目录（`Library/Caches/LessonAudio/`）：
+    /// 仅用于 `OfflineAudioCacheAdapter` 读时单向迁移与清空当前账号时同步归零，绝不写入新文件。
+    private let legacyAudioCachesRootDirectory: URL?
     private let writeDefaults: (Data, String) throws -> Void
     private let generationGuard: OfflineCacheGenerationGuard
+    private let activePinRegistry: OfflineCacheActivePinRegistry
     private let worker: OfflineCacheDiskWorker
 
     private var activeAccountDigest: String?
@@ -619,12 +916,18 @@ final class OfflineCacheStore: ObservableObject {
     ///   - defaults: 存储账号身份映射的 `UserDefaults`，测试可注入独立 suite。
     ///   - origin: 当前 API 服务器地址字符串，默认取 `Config.apiBaseURL`。
     ///   - rootDirectory: 离线缓存根目录，默认落在 `Application Support/OfflineCache/`，测试可注入临时目录。
+    ///   - maxCapacityBytes: 当前账号离线载荷容量上限（字节），超出时自动执行 LRU 淘汰（默认 200 MiB）。
+    ///   - legacyAudioCachesRootDirectory: 旧版/PR #76 `Library/Caches/LessonAudio` 根目录；
+    ///     生产默认自动指向系统 `Library/Caches/LessonAudio/`，测试传入自定义 `rootDirectory` 时默认 `nil` 保证完全隔离。
     ///   - writeDefaults: 可注入会失败的 `UserDefaults` 写入闭包，用于异常容错测试。
     ///   - beforeWriteCommitHook: 可注入写盘提交前异步钩子，用于确定性测试 `clearGeneration` 防清空后写回。
     init(
         defaults: UserDefaults = .standard,
         origin: String = Config.apiBaseURL?.absoluteString ?? "",
         rootDirectory: URL? = nil,
+        maxCapacityBytes: Int64 = OfflineCacheStore.defaultMaxCapacityBytes,
+        legacyAudioCachesRootDirectory: URL? = nil,
+        now: @escaping @Sendable () -> Date = { Date() },
         writeDefaults: ((Data, String) throws -> Void)? = nil,
         beforeWriteCommitHook: (@Sendable () async -> Void)? = nil
     ) {
@@ -632,16 +935,31 @@ final class OfflineCacheStore: ObservableObject {
         self.namespace = OfflineCachePathPolicy.digest(origin)
         let resolvedRoot = rootDirectory ?? OfflineCachePathPolicy.defaultRootDirectory()
         self.rootDirectory = resolvedRoot
+        // 若调用方显式指定了旧音频缓存根目录则直接使用；
+        // 若处于生产默认构造（未注入测试 rootDirectory），自动关联 Library/Caches/LessonAudio 以收敛双目录；
+        // 若测试注入了独立 rootDirectory 但未指定旧目录，保持 nil 以免触碰宿主机真实 Caches。
+        if let legacyAudioCachesRootDirectory {
+            self.legacyAudioCachesRootDirectory = legacyAudioCachesRootDirectory
+        } else if rootDirectory == nil {
+            self.legacyAudioCachesRootDirectory = OfflineCachePathPolicy.defaultLegacyAudioCachesRootDirectory()
+        } else {
+            self.legacyAudioCachesRootDirectory = nil
+        }
         self.writeDefaults = writeDefaults ?? { defaults.set($0, forKey: $1) }
 
         let initialGeneration = UUID()
         self.generation = initialGeneration
         self.clearGeneration = 0
         let guardBox = OfflineCacheGenerationGuard(generation: initialGeneration, clearGeneration: 0)
+        let pinRegistry = OfflineCacheActivePinRegistry()
         self.generationGuard = guardBox
+        self.activePinRegistry = pinRegistry
         self.worker = OfflineCacheDiskWorker(
             rootDirectory: resolvedRoot,
+            maxCapacityBytes: maxCapacityBytes,
             generationGuard: guardBox,
+            activePinRegistry: pinRegistry,
+            now: now,
             beforeWriteCommitHook: beforeWriteCommitHook
         )
     }
@@ -739,6 +1057,59 @@ final class OfflineCacheStore: ObservableObject {
             .appendingPathComponent(digest, isDirectory: true)
     }
 
+    /// 返回当前已绑定账号对应的旧版/PR #76 音频缓存目录 URL（`<legacyRoot>/<originDigest>/<accountDigest>/`）。
+    /// 仅用于 `OfflineAudioCacheAdapter` 读时迁移与清空当前账号时一并删除，绝不向此目录写入新文件。
+    func currentLegacyAudioDirectoryURL() -> URL? {
+        guard let legacyRoot = legacyAudioCachesRootDirectory,
+              let digest = activeAccountDigest,
+              OfflineCachePathPolicy.isValidDigest(namespace),
+              OfflineCachePathPolicy.isValidDigest(digest) else {
+            return nil
+        }
+        return legacyRoot
+            .appendingPathComponent(namespace, isDirectory: true)
+            .appendingPathComponent(digest, isDirectory: true)
+    }
+
+    /// 在发起异步网络请求前同步捕获双代次写穿令牌；未绑定时返回 `nil`（禁止写穿）。
+    func captureWriteToken() -> OfflineCacheWriteToken? {
+        guard isBound else { return nil }
+        return OfflineCacheWriteToken(generation: generation, clearGeneration: clearGeneration)
+    }
+
+    /// 为正在播放的课文申请运行期活跃 pin 租约，同时保护课文正文与音频不被 LRU 容量裁剪淘汰。
+    /// 调用方应在播放器 `reset()` / `deinit` 时调用 `lease.release()`（或等待租约释放）。
+    func acquirePlaybackPin(lessonId: String) -> OfflineCachePinLease {
+        let trimmedId = lessonId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else {
+            return OfflineCachePinLease(onRelease: {})
+        }
+        return acquireActivePin(forKeys: [
+            Self.lessonTextKey(lessonId: trimmedId),
+            Self.lessonMediaKey(lessonId: trimmedId)
+        ])
+    }
+
+    /// 为指定一组逻辑键申请运行期活跃 pin 租约（支持引用计数与重复借用）。
+    func acquireActivePin(forKeys keys: [String]) -> OfflineCachePinLease {
+        let normalized = keys
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !normalized.isEmpty else {
+            return OfflineCachePinLease(onRelease: {})
+        }
+        let registry = activePinRegistry
+        registry.increment(keys: normalized)
+        return OfflineCachePinLease {
+            registry.decrement(keys: normalized)
+        }
+    }
+
+    /// 查询指定逻辑键当前的运行期播放保护引用计数（便于单测验证成对释放与无泄漏）。
+    func activePinCount(forKey key: String) -> Int {
+        activePinRegistry.count(forKey: key)
+    }
+
     // MARK: - 统计刷新与单账号清空
 
     /// 刷新当前账号的真实磁盘容量统计与清单状态。
@@ -805,8 +1176,9 @@ final class OfflineCacheStore: ObservableObject {
             }
         }
 
+        let legacyDirectory = currentLegacyAudioDirectoryURL()
         do {
-            try await worker.clearAccountDirectory(directory)
+            try await worker.clearAccountDirectory(directory, legacyAudioDirectory: legacyDirectory)
             guard generation == capturedGeneration, clearGeneration == targetClearGeneration else {
                 return false
             }
@@ -852,6 +1224,8 @@ final class OfflineCacheStore: ObservableObject {
         contentVersion: Int? = nil,
         title: String? = nil,
         pinned: Bool? = nil,
+        mediaId: String? = nil,
+        mimeType: String? = nil,
         generation expectedGeneration: UUID,
         clearGeneration expectedClearGeneration: UInt64? = nil
     ) async throws -> OfflineCacheEntry {
@@ -875,6 +1249,8 @@ final class OfflineCacheStore: ObservableObject {
             contentVersion: contentVersion,
             title: title,
             pinnedOverride: pinned,
+            mediaId: mediaId,
+            mimeType: mimeType,
             accountDirectory: directory,
             expectedGeneration: expectedGeneration,
             expectedClearGeneration: targetClearGeneration,
@@ -886,6 +1262,65 @@ final class OfflineCacheStore: ObservableObject {
         }
         applyScanResult(scanResult)
         return entry
+    }
+
+    /// 按逻辑键读取完整条目元数据与安全本地只读 URL；
+    /// 命中时自动刷新 `lastAccessedAt`，当 `selfHealCorrupted == true` 且文件缺失/为空时自动清理坏记录。
+    func readEntry(
+        forKey key: String,
+        generation expectedGeneration: UUID? = nil,
+        selfHealCorrupted: Bool = true
+    ) async -> (entry: OfflineCacheEntry, fileURL: URL)? {
+        let targetGeneration = expectedGeneration ?? generation
+        guard isBound,
+              generation == targetGeneration,
+              let directory = currentAccountDirectoryURL() else {
+            return nil
+        }
+        let capturedClearGeneration = clearGeneration
+        guard let result = await worker.readEntry(
+            forKey: key,
+            accountDirectory: directory,
+            expectedGeneration: targetGeneration,
+            touchAccessTime: true,
+            selfHealCorrupted: selfHealCorrupted,
+            fallbackLastClearedAt: lastClearedAtInSession
+        ) else {
+            if selfHealCorrupted,
+               generation == targetGeneration,
+               clearGeneration == capturedClearGeneration {
+                // 若后台已自动清理坏条目，同步刷新内存统计避免界面保留过期条目。
+                if let refreshed = try? await worker.scan(
+                    accountDirectory: directory,
+                    fallbackLastClearedAt: lastClearedAtInSession,
+                    expectedGeneration: targetGeneration
+                ), generation == targetGeneration, clearGeneration == capturedClearGeneration {
+                    applyScanResult(refreshed)
+                }
+            }
+            return nil
+        }
+        if let updatedScan = result.updatedScan,
+           generation == targetGeneration,
+           clearGeneration == capturedClearGeneration {
+            applyScanResult(updatedScan)
+        }
+        return (result.entry, result.fileURL)
+    }
+
+    /// 安全自愈删除单条损坏缓存记录与磁盘文件（静默容错，绝不抛出打断主流程）。
+    func invalidateEntry(
+        forKey key: String,
+        generation expectedGeneration: UUID? = nil,
+        clearGeneration expectedClearGeneration: UInt64? = nil
+    ) async {
+        let targetGeneration = expectedGeneration ?? generation
+        let targetClearGeneration = expectedClearGeneration ?? clearGeneration
+        try? await removeEntry(
+            forKey: key,
+            generation: targetGeneration,
+            clearGeneration: targetClearGeneration
+        )
     }
 
     /// 按逻辑键读取已缓存文件的只读本地 URL；未绑定、代次过期或文件不存在时返回 `nil`。
@@ -1016,16 +1451,37 @@ final class OfflineCacheStore: ObservableObject {
         )
     }
 
-    /// O2 契约：读取并解码已缓存的课文模型（支持 `LessonDetail` 等 `Decodable` 类型，无需修改 `LessonModels.swift`）。
+    /// O2 契约：读取并解码已缓存的课文模型（支持 `LessonDetail` 等 `Decodable` 类型）。
+    /// 若缓存文件为空或 JSON 已损坏无法解码，自动自愈删除坏缓存条目并返回 `nil`。
     func loadLesson<T: Decodable>(
         _ type: T.Type,
         lessonId: String,
         generation expectedGeneration: UUID? = nil
     ) async -> T? {
-        guard let data = await loadLesson(lessonId: lessonId, generation: expectedGeneration) else {
+        let trimmedId = lessonId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else { return nil }
+        let targetGeneration = expectedGeneration ?? generation
+        let capturedClearGeneration = clearGeneration
+        let key = Self.lessonTextKey(lessonId: trimmedId)
+        guard let (_, fileURL) = await readEntry(
+            forKey: key,
+            generation: targetGeneration,
+            selfHealCorrupted: true
+        ) else {
             return nil
         }
-        return try? OfflineCacheManifest.makeDecoder().decode(type, from: data)
+        guard let data = try? Data(contentsOf: fileURL),
+              !data.isEmpty,
+              let decoded = try? OfflineCacheManifest.makeDecoder().decode(type, from: data) else {
+            // 读到损坏或截断的课文 JSON：立刻自愈删除坏条目，避免后续断网反复撞上同一损坏文件。
+            await invalidateEntry(
+                forKey: key,
+                generation: targetGeneration,
+                clearGeneration: capturedClearGeneration
+            )
+            return nil
+        }
+        return decoded
     }
 
     /// O2 契约：保存课文音频字节到当前账号的受控 `blobs/` 目录。
@@ -1037,6 +1493,8 @@ final class OfflineCacheStore: ObservableObject {
         title: String? = nil,
         contentVersion: Int? = nil,
         pinned: Bool? = nil,
+        mediaId: String? = nil,
+        mimeType: String? = nil,
         generation expectedGeneration: UUID,
         clearGeneration expectedClearGeneration: UInt64? = nil
     ) async throws -> OfflineCacheEntry {
@@ -1050,12 +1508,14 @@ final class OfflineCacheStore: ObservableObject {
             contentVersion: contentVersion,
             title: title,
             pinned: pinned,
+            mediaId: mediaId,
+            mimeType: mimeType,
             generation: expectedGeneration,
             clearGeneration: expectedClearGeneration
         )
     }
 
-    /// O2 契约：从临时文件复制保存课文音频到受控缓存目录（不删除调用方临时文件，保持所有权边界清晰）。
+    /// O2 契约：从临时文件后台复制保存课文音频到受控缓存目录（不删除调用方临时文件，保持所有权边界清晰）。
     @discardableResult
     func storeAudio(
         from sourceURL: URL,
@@ -1064,26 +1524,46 @@ final class OfflineCacheStore: ObservableObject {
         title: String? = nil,
         contentVersion: Int? = nil,
         pinned: Bool? = nil,
+        mediaId: String? = nil,
+        mimeType: String? = nil,
         generation expectedGeneration: UUID,
         clearGeneration expectedClearGeneration: UInt64? = nil
     ) async throws -> OfflineCacheEntry {
-        let data: Data
-        do {
-            data = try Data(contentsOf: sourceURL)
-        } catch {
-            throw OfflineCacheError.ioFailure("读取待缓存音频文件失败：\(error.localizedDescription)")
+        guard isBound, let directory = currentAccountDirectoryURL() else {
+            throw OfflineCacheError.unbound
         }
-        let resolvedExtension = fileExtension ?? (sourceURL.pathExtension.isEmpty ? "mp3" : sourceURL.pathExtension)
-        return try await storeAudio(
-            data,
-            lessonId: lessonId,
-            fileExtension: resolvedExtension,
-            title: title,
-            contentVersion: contentVersion,
-            pinned: pinned,
-            generation: expectedGeneration,
-            clearGeneration: expectedClearGeneration
+        let targetClearGeneration = expectedClearGeneration ?? clearGeneration
+        guard generation == expectedGeneration, clearGeneration == targetClearGeneration else {
+            throw OfflineCacheError.staleGeneration
+        }
+        let trimmedId = lessonId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else { throw OfflineCacheError.invalidKey }
+
+        let resolvedExtension = fileExtension ?? OfflineCachePathPolicy.audioFileExtension(
+            forContentType: mimeType,
+            fallbackURL: sourceURL
         )
+        let (entry, scanResult) = try await worker.storePayloadFromFile(
+            sourceURL: sourceURL,
+            key: Self.lessonMediaKey(lessonId: trimmedId),
+            kind: .lessonMedia,
+            fileExtension: resolvedExtension,
+            contentVersion: contentVersion,
+            title: title,
+            pinnedOverride: pinned,
+            mediaId: mediaId,
+            mimeType: mimeType,
+            accountDirectory: directory,
+            expectedGeneration: expectedGeneration,
+            expectedClearGeneration: targetClearGeneration,
+            fallbackLastClearedAt: lastClearedAtInSession
+        )
+
+        guard generation == expectedGeneration, clearGeneration == targetClearGeneration else {
+            throw OfflineCacheError.staleGeneration
+        }
+        applyScanResult(scanResult)
+        return entry
     }
 
     /// O2 契约：返回当前账号已缓存课文音频的受控本地只读 URL。

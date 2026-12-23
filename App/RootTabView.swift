@@ -36,8 +36,9 @@ struct RootTabView: View {
     ) {
         // 生产环境由 AuthSession 注入；空历史与空离线仓库仅供未登录预览使用。
         let history = history ?? LessonHistoryStore()
+        let resolvedOfflineCache = offlineCache ?? OfflineCacheStore()
         self.history = history
-        self.offlineCache = offlineCache ?? OfflineCacheStore()
+        self.offlineCache = resolvedOfflineCache
         _rootNavigation = StateObject(
             wrappedValue: rootNavigation ?? RootTabNavigationState(
                 initialTab: .home,
@@ -46,7 +47,12 @@ struct RootTabView: View {
         )
         _today = StateObject(wrappedValue: TodayModel(service: service))
         _study = StateObject(wrappedValue: StudyModel(service: service))
-        _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
+        // 将当前账号的 OfflineCacheStore 注入 LessonsService，打通 O2 课文正文与音频写穿及断网读听。
+        _lessonsService = State(initialValue: LessonsService(
+            client: service.client,
+            history: history,
+            offlineCache: resolvedOfflineCache
+        ))
         _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
         #if DEBUG
@@ -70,8 +76,9 @@ struct RootTabView: View {
         testDriver: RootTabTestDriver? = nil
     ) {
         let history = history ?? LessonHistoryStore()
+        let resolvedOfflineCache = offlineCache ?? OfflineCacheStore()
         self.history = history
-        self.offlineCache = offlineCache ?? OfflineCacheStore()
+        self.offlineCache = resolvedOfflineCache
         _rootNavigation = StateObject(
             wrappedValue: rootNavigation ?? RootTabNavigationState(
                 initialTab: initialTab,
@@ -85,7 +92,11 @@ struct RootTabView: View {
         let studyModel = StudyModel(service: service)
         studyModel.configureDebugSeed(mode: initialStudyMode, autoFlipFirstCard: autoFlipFirstStudyCard)
         _study = StateObject(wrappedValue: studyModel)
-        _lessonsService = State(initialValue: LessonsService(client: service.client, history: history))
+        _lessonsService = State(initialValue: LessonsService(
+            client: service.client,
+            history: history,
+            offlineCache: resolvedOfflineCache
+        ))
         _chat = StateObject(wrappedValue: ChatListModel(service: ChatService(client: service.client)))
         _navigationClient = State(initialValue: service.client.scopedToCurrentSession())
         self.testDriver = testDriver
