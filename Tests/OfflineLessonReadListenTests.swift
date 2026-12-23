@@ -190,7 +190,14 @@ final class OfflineLessonReadListenTests: XCTestCase {
 
         let service = makeService(harness: harness, offlineCache: store)
         let homeModel = HomeLessonModel(service: service)
-        let entry = LessonHistoryEntry(id: "10", courseId: "7", title: "Preview Only", openedAt: Date())
+        let entry = LessonHistoryEntry(lesson: LessonDetail(
+            id: "10",
+            courseId: "7",
+            title: "Preview Only",
+            version: 2,
+            sentences: [],
+            progress: nil
+        ))
         let courses = [LessonCourse(id: "7", title: "日常英语", description: "")]
 
         await homeModel.refresh(entry, courses: courses)
@@ -735,7 +742,7 @@ final class OfflineLessonReadListenTests: XCTestCase {
         username: String,
         token: String,
         maxCapacityBytes: Int64 = OfflineCacheStore.defaultMaxCapacityBytes,
-        now: @escaping @Sendable () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = { Date() }
     ) throws -> OfflineCacheStore {
         let defaults = try isolatedDefaults()
         let root = try isolatedDirectory(prefix: "OfflineLessonO2")

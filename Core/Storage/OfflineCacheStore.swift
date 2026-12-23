@@ -155,7 +155,7 @@ private actor OfflineCacheDiskWorker {
         maxCapacityBytes: Int64,
         generationGuard: OfflineCacheGenerationGuard,
         activePinRegistry: OfflineCacheActivePinRegistry,
-        now: @escaping @Sendable () -> Date = Date.init,
+        now: @escaping @Sendable () -> Date = { Date() },
         beforeWriteCommitHook: (@Sendable () async -> Void)? = nil
     ) {
         self.rootDirectory = rootDirectory
@@ -862,7 +862,8 @@ private actor OfflineCacheDiskWorker {
 final class OfflineCacheStore: ObservableObject {
     /// 默认单账号离线缓存容量配额（200 MiB）：足够缓存几十至上百篇课文正文与音频；
     /// 超出时自动按 LRU 淘汰最久未访问且未固定/未播放中的旧条目；测试可注入较小值以确定性验证淘汰。
-    static let defaultMaxCapacityBytes: Int64 = 200 * 1024 * 1024
+    /// 标记 `nonisolated` 以便在默认参数表达式与并发上下文中安全读取常量。
+    nonisolated static let defaultMaxCapacityBytes: Int64 = 200 * 1024 * 1024
 
     /// 当前是否已绑定通过验证的账号空间；未绑定时禁止写入与清空。
     @Published private(set) var isBound = false
@@ -926,7 +927,7 @@ final class OfflineCacheStore: ObservableObject {
         rootDirectory: URL? = nil,
         maxCapacityBytes: Int64 = OfflineCacheStore.defaultMaxCapacityBytes,
         legacyAudioCachesRootDirectory: URL? = nil,
-        now: @escaping @Sendable () -> Date = Date.init,
+        now: @escaping @Sendable () -> Date = { Date() },
         writeDefaults: ((Data, String) throws -> Void)? = nil,
         beforeWriteCommitHook: (@Sendable () async -> Void)? = nil
     ) {
