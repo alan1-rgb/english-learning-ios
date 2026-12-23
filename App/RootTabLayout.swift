@@ -6,6 +6,9 @@ import UIKit
 struct RootTabLayout<Content: View, Bar: View>: View {
     let content: Content
     let bar: Bar
+    /// 键盘通知中心：生产环境默认使用系统共享的 `.default`，
+    /// 单元测试可通过重载构造器注入独立实例，避免把模拟键盘事件广播给宿主 App 窗口或受到外部通知干扰。
+    private let notificationCenter: NotificationCenter
     @State private var keyboardVisible = false
     @State private var pageHidesBar = false
     /// 延迟恢复底栏的任务：在课文页 push 听写页的转场帧里，前页 `onDisappear` 与新页 `onAppear` 可能短暂错开，
@@ -14,6 +17,18 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     @State private var restoreBarTask: Task<Void, Never>?
 
     init(@ViewBuilder content: () -> Content, @ViewBuilder bar: () -> Bar) {
+        self.notificationCenter = .default
+        self.content = content()
+        self.bar = bar()
+    }
+
+    /// 带自定义通知中心的构造器：保持原有两参数调用点零改动，同时让布局测试可以完全隔离键盘通知。
+    init(
+        notificationCenter: NotificationCenter,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder bar: () -> Bar
+    ) {
+        self.notificationCenter = notificationCenter
         self.content = content()
         self.bar = bar()
     }
@@ -48,6 +63,10 @@ struct RootTabLayout<Content: View, Bar: View>: View {
                 guard pageHidesBar, restoreBarTask == nil else { return }
                 restoreBarTask = Task { @MainActor in
                     do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+                    // 并发边界保护：如果 50ms 定时器刚到期、本任务尚未在主线程恢复执行时，
+                    // 新页面已经触发了 `hidden == true` 并取消了本任务，此处必须立刻退出，
+                    // 避免把已经被新页面锁定的 `pageHidesBar` 错误改回 false。
+                    guard !Task.isCancelled else { return }
                     restoreBarTask = nil
                     if pageHidesBar {
                         pageHidesBar = false
@@ -59,13 +78,13 @@ struct RootTabLayout<Content: View, Bar: View>: View {
             restoreBarTask?.cancel()
             restoreBarTask = nil
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+        .onReceive(notificationCenter.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
             guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             // 本应用只支持单窗口、竖屏 iPhone。通知中的矩形使用屏幕坐标，必须与屏幕范围比较；
             // 不能与已被键盘缩短的页面范围比较，否则键盘恰好贴边时会被误判为隐藏。
             updateKeyboard(RootKeyboardVisibility.isVisible(frame: frame, screen: UIScreen.main.bounds), notification: notification)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { notification in
+        .onReceive(notificationCenter.publisher(for: UIResponder.keyboardWillHideNotification)) { notification in
             updateKeyboard(false, notification: notification)
         }
     }
@@ -74,7 +93,13 @@ struct RootTabLayout<Content: View, Bar: View>: View {
         guard keyboardVisible != visible else { return }
         // 使用系统通知给出的时长同步腾出/恢复底栏空间；不把这个动画绑定到 Tab 选择状态。
         let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
-        withAnimation(.easeOut(duration: duration)) {
+        if duration > 0 {
+            withAnimation(.easeOut(duration: duration)) {
+                keyboardVisible = visible
+            }
+        } else {
+            // 当动画时长为 0（如系统无动画切换或测试模拟通知）时直接更新状态，
+            // 避免创建无意义的零时长动画事务，让首帧布局提交更加直接稳定。
             keyboardVisible = visible
         }
     }
