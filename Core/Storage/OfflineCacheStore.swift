@@ -1221,7 +1221,8 @@ final class OfflineCacheStore: ObservableObject {
         // 绑定后异步刷新一次真实磁盘统计，让页面进入前或刚进入即可看到最新状态。
         if isBound {
             let task = Task { [weak self] in
-                await self?.refresh()
+                guard let self else { return }
+                await self.refresh()
             }
             activeRefreshTask = task
         }
