@@ -638,7 +638,68 @@ struct StudyView: View {
             Text("自动调度未开启，当前仅可浏览。")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
                 .foregroundStyle(Tokens.Colors.textTertiary)
+        } else if model.showsOfflineStatusBar {
+            offlineStatusBanner
         }
+    }
+
+    /// 紧凑离线与待同步评分状态条：
+    /// 仅在离线练习、存在待同步评分、正在补传或有同步结果摘要时显示；
+    /// 正常在线且待同步为 0 时完全不占位，保障小屏 375×667 布局测试零回归。
+    private var offlineStatusBanner: some View {
+        HStack(spacing: Tokens.Spacing.xs) {
+            if model.isSyncingOfflineReviews {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: model.isOfflineMode ? "wifi.slash" : (model.pendingReviewCount > 0 ? "arrow.triangle.2.circlepath" : "checkmark.circle"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(model.syncNeedsManualRetry ? Tokens.Colors.error : Tokens.Colors.primary)
+                    .accessibilityHidden(true)
+            }
+
+            Text(offlineBannerText)
+                .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .medium)
+                .foregroundStyle(model.syncNeedsManualRetry ? Tokens.Colors.error : Tokens.Colors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+
+            Spacer(minLength: Tokens.Spacing.xxs)
+
+            if model.pendingReviewCount > 0 {
+                Button(model.syncNeedsManualRetry ? "重试同步" : "立即同步") {
+                    Task { await model.syncPendingReviewsManually() }
+                }
+                .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.primary)
+                .disabled(!model.canSyncOfflineReviews)
+                .accessibilityIdentifier("study.offline.sync")
+            }
+        }
+        .padding(.horizontal, Tokens.Spacing.sm)
+        .padding(.vertical, 6)
+        .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("study.offline.status")
+    }
+
+    private var offlineBannerText: String {
+        if model.isSyncingOfflineReviews {
+            return "正在同步 \(model.pendingReviewCount) 条待传评分…"
+        }
+        if model.pendingReviewCount > 0 {
+            if model.isOfflineMode {
+                return "离线模式 · 待同步 \(model.pendingReviewCount) 条评分"
+            }
+            if let syncMessage = model.syncStatusMessage, model.syncNeedsManualRetry {
+                return "待同步 \(model.pendingReviewCount) 条 · \(syncMessage)"
+            }
+            return "待同步 \(model.pendingReviewCount) 条评分，联网后自动补传"
+        }
+        if let notice = model.offlineNotice {
+            return notice
+        }
+        return model.syncStatusMessage ?? "当前处于离线练习模式"
     }
 
     @ViewBuilder private func cardContent(size: CGSize) -> some View {
@@ -672,12 +733,24 @@ struct StudyView: View {
         } else if model.isLoading {
             AppStateView.loading(message: "正在读取学习队列…")
         } else if model.isComplete {
-            AppStateView.empty(
-                symbol: "checkmark.circle",
-                title: model.scope == .due ? "当前没有到期卡片" : "当前队列已完成",
-                message: "休息一下，稍后回来巩固记忆。"
-            )
-            .accessibilityIdentifier("study.complete")
+            if model.isOfflineMode && model.pendingReviewCount > 0 {
+                AppStateView.empty(
+                    symbol: "tray.and.arrow.up",
+                    title: "已缓存闪卡暂存完成",
+                    message: "当前有 \(model.pendingReviewCount) 条评分待同步，联网后将自动补传，也可手动立即同步。",
+                    actionTitle: model.canSyncOfflineReviews ? "立即同步" : nil
+                ) {
+                    Task { await model.syncPendingReviewsManually() }
+                }
+                .accessibilityIdentifier("study.complete")
+            } else {
+                AppStateView.empty(
+                    symbol: "checkmark.circle",
+                    title: model.scope == .due ? "当前没有到期卡片" : "当前队列已完成",
+                    message: "休息一下，稍后回来巩固记忆。"
+                )
+                .accessibilityIdentifier("study.complete")
+            }
         } else if model.hasLoaded {
             AppStateView.empty(
                 symbol: "rectangle.stack",

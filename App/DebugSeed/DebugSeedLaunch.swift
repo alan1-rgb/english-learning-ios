@@ -141,6 +141,8 @@ final class DebugSeedRuntime {
     let lessonHistory: LessonHistoryStore
     /// 账号级离线缓存仓库（隔离在独立临时目录与独立 UserDefaults，避免污染真实沙盒）。
     let offlineCache: OfflineCacheStore
+    /// 账号级待同步闪卡评分队列（绑定到上述隔离 `offlineCache`）。
+    let offlineReviewQueue: OfflineReviewQueueStore
     /// 内存 Token 存储：login 路由传 nil 保持未登录态，其余路由传固定假 token 直接进入已登录态。
     let tokenStore: InMemoryTokenStore
     /// 挂载了 `DebugSeedURLProtocol` 的离线网络会话，100% 拦截全部请求不触网。
@@ -171,6 +173,7 @@ final class DebugSeedRuntime {
             defaults: isolatedDefaults,
             rootDirectory: isolatedOfflineRoot
         )
+        self.offlineReviewQueue = OfflineReviewQueueStore(offlineCache: self.offlineCache)
 
         // 若目标页面不是登录页，提前写入假 token 并预填充本机朗读偏好和 2 篇阅读历史快照。
         let isSignedInRoute = launch.route != .login
@@ -181,6 +184,7 @@ final class DebugSeedRuntime {
             readingPreferences.activate(username: DebugSeedLaunch.seedUsername, token: DebugSeedLaunch.seedToken)
             lessonHistory.activate(username: DebugSeedLaunch.seedUsername, token: DebugSeedLaunch.seedToken)
             offlineCache.activate(username: DebugSeedLaunch.seedUsername, token: DebugSeedLaunch.seedToken)
+            offlineReviewQueue.syncAccountBinding()
             // 先记录已完成课文，再记录学习中课文；record 会把最新条目排在数组第一位，
             // 因此首页与「我的课程」的「继续学习」卡会稳定展示正在学习的那一篇。
             lessonHistory.record(DebugSeedFixtures.completedLessonDetail, generation: lessonHistory.generation)
@@ -199,7 +203,8 @@ final class DebugSeedRuntime {
             sessionContext: sessionContext,
             readingPreferences: readingPreferences,
             lessonHistory: lessonHistory,
-            offlineCache: offlineCache
+            offlineCache: offlineCache,
+            offlineReviewQueue: offlineReviewQueue
         )
     }
 }

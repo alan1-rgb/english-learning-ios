@@ -1,17 +1,230 @@
 import SwiftUI
 
 /// 「我的 → 离线内容」真实二级页面：
-/// 直接观察当前账号的 `OfflineCacheStore`，如实展示本机真实磁盘占用与有效缓存清单，
-/// 绝不把最近浏览历史或系统临时音频文件冒充为已离线缓存。
+/// 直接观察当前账号的 `OfflineCacheStore`、可选待同步评分队列 `OfflineReviewQueueStore`
+/// 与 `OfflineReviewSyncCoordinator`，如实展示待同步闪卡评分、真实磁盘占用与有效缓存清单，
+/// 并在执行清空缓存时严格保护待同步评分不被误删。
 @MainActor
 struct OfflineContentView: View {
     @ObservedObject var store: OfflineCacheStore
+    /// 可选待同步闪卡评分队列；缺省时自动保持兼容（不强迫既有预览/测试传参）。
+    let reviewQueue: OfflineReviewQueueStore?
+    /// 可选同步协调器；提供联网状态监听与手动「立即同步 / 重试」能力。
+    let syncCoordinator: OfflineReviewSyncCoordinator?
+
+    init(
+        store: OfflineCacheStore,
+        reviewQueue: OfflineReviewQueueStore? = nil,
+        syncCoordinator: OfflineReviewSyncCoordinator? = nil
+    ) {
+        self.store = store
+        self.reviewQueue = reviewQueue
+        self.syncCoordinator = syncCoordinator
+    }
+
+    var body: some View {
+        if let reviewQueue {
+            OfflineContentBoundBody(
+                store: store,
+                reviewQueue: reviewQueue,
+                syncCoordinator: syncCoordinator
+            )
+        } else {
+            OfflineContentFallbackHost(store: store, syncCoordinator: syncCoordinator)
+        }
+    }
+}
+
+/// 当调用方未显式传入 `reviewQueue` 时，由该宿主用 `@StateObject` 稳定持有一个绑定到同一 `store` 的只读观察实例。
+@MainActor
+private struct OfflineContentFallbackHost: View {
+    @ObservedObject var store: OfflineCacheStore
+    let syncCoordinator: OfflineReviewSyncCoordinator?
+    @StateObject private var fallbackQueue: OfflineReviewQueueStore
+
+    init(store: OfflineCacheStore, syncCoordinator: OfflineReviewSyncCoordinator?) {
+        self.store = store
+        self.syncCoordinator = syncCoordinator
+        _fallbackQueue = StateObject(wrappedValue: OfflineReviewQueueStore(offlineCache: store))
+    }
+
+    var body: some View {
+        OfflineContentBoundBody(
+            store: store,
+            reviewQueue: fallbackQueue,
+            syncCoordinator: syncCoordinator
+        )
+    }
+}
+
+/// 真正渲染「离线内容」全部区块的内部视图：同时直接观察 `store` 与 `reviewQueue` 的 `@Published` 状态。
+@MainActor
+private struct OfflineContentBoundBody: View {
+    @ObservedObject var store: OfflineCacheStore
+    @ObservedObject var reviewQueue: OfflineReviewQueueStore
+    let syncCoordinator: OfflineReviewSyncCoordinator?
+
     @State private var showsClearConfirmation = false
+    @State private var showsRepairQueueConfirmation = false
     @State private var feedbackMessage: String?
 
-    private var presentation: OfflineContentPresentation {
-        OfflineContentPresentation(store: store)
+    var body: some View {
+        Group {
+            if let syncCoordinator {
+                OfflineContentSyncObserverBody(
+                    store: store,
+                    reviewQueue: reviewQueue,
+                    syncCoordinator: syncCoordinator,
+                    showsClearConfirmation: $showsClearConfirmation,
+                    showsRepairQueueConfirmation: $showsRepairQueueConfirmation,
+                    feedbackMessage: $feedbackMessage
+                )
+            } else {
+                contentScaffold(
+                    presentation: OfflineContentPresentation(
+                        store: store,
+                        reviewQueue: reviewQueue,
+                        syncCoordinator: nil
+                    )
+                )
+            }
+        }
+        .background(Tokens.Colors.background)
+        .foregroundStyle(Tokens.Colors.textPrimary)
+        .tint(Tokens.Colors.primary)
+        .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+        .navigationTitle("离线内容")
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("destination.offlineStatus")
+        .task {
+            await reviewQueue.loadFromDisk()
+            await store.refresh()
+        }
+        .refreshable {
+            feedbackMessage = nil
+            await reviewQueue.loadFromDisk()
+            await store.refresh()
+        }
+        .confirmationDialog(
+            OfflineContentPresentation.clearConfirmationTitle,
+            isPresented: $showsClearConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("清空当前账号缓存", role: .destructive) {
+                Task {
+                    let hadPendingReviews = reviewQueue.pendingCount > 0
+                    let cleared = await store.clearCurrentAccount(preservePendingReviews: true)
+                    if cleared {
+                        feedbackMessage = hadPendingReviews
+                            ? OfflineContentPresentation.clearSuccessPreservingReviewsMessage
+                            : OfflineContentPresentation.clearSuccessMessage
+                    } else {
+                        feedbackMessage = nil
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(OfflineContentPresentation.clearConfirmationMessage)
+        }
+        .confirmationDialog(
+            "修复损坏的待同步评分文件",
+            isPresented: $showsRepairQueueConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("清除损坏文件并重置队列", role: .destructive) {
+                Task {
+                    do {
+                        try await reviewQueue.clearCurrentAccountQueue()
+                        feedbackMessage = "已重置损坏的待同步评分队列。"
+                    } catch {
+                        feedbackMessage = nil
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("当前待同步评分文件已损坏无法解析，重置后将移除该损坏文件，以便继续正常暂存离线闪卡评分。")
+        }
     }
+
+    @ViewBuilder
+    private func contentScaffold(presentation: OfflineContentPresentation) -> some View {
+        OfflineContentSectionsView(
+            presentation: presentation,
+            feedbackMessage: feedbackMessage,
+            onRefresh: {
+                feedbackMessage = nil
+                Task {
+                    await reviewQueue.loadFromDisk()
+                    await store.refresh()
+                }
+            },
+            onSyncNow: {
+                guard let syncCoordinator else { return }
+                feedbackMessage = nil
+                Task {
+                    _ = await syncCoordinator.syncNow(manual: true)
+                    await store.refresh()
+                }
+            },
+            onRequestClear: { showsClearConfirmation = true },
+            onRequestRepairQueue: { showsRepairQueueConfirmation = true },
+            hasSyncCoordinator: syncCoordinator != nil
+        )
+    }
+}
+
+/// 专门观察 `@ObservedObject var syncCoordinator` 的薄包装视图，确保同步中/结果/网络状态实时驱动页面刷新。
+@MainActor
+private struct OfflineContentSyncObserverBody: View {
+    @ObservedObject var store: OfflineCacheStore
+    @ObservedObject var reviewQueue: OfflineReviewQueueStore
+    @ObservedObject var syncCoordinator: OfflineReviewSyncCoordinator
+    @Binding var showsClearConfirmation: Bool
+    @Binding var showsRepairQueueConfirmation: Bool
+    @Binding var feedbackMessage: String?
+
+    var body: some View {
+        let presentation = OfflineContentPresentation(
+            store: store,
+            reviewQueue: reviewQueue,
+            syncCoordinator: syncCoordinator
+        )
+        OfflineContentSectionsView(
+            presentation: presentation,
+            feedbackMessage: feedbackMessage,
+            onRefresh: {
+                feedbackMessage = nil
+                Task {
+                    await reviewQueue.loadFromDisk()
+                    await store.refresh()
+                }
+            },
+            onSyncNow: {
+                feedbackMessage = nil
+                Task {
+                    _ = await syncCoordinator.syncNow(manual: true)
+                    await store.refresh()
+                }
+            },
+            onRequestClear: { showsClearConfirmation = true },
+            onRequestRepairQueue: { showsRepairQueueConfirmation = true },
+            hasSyncCoordinator: true
+        )
+    }
+}
+
+/// 纯呈现布局视图：所有状态文本与开关均来自 `OfflineContentPresentation`。
+@MainActor
+private struct OfflineContentSectionsView: View {
+    let presentation: OfflineContentPresentation
+    let feedbackMessage: String?
+    let onRefresh: () -> Void
+    let onSyncNow: () -> Void
+    let onRequestClear: () -> Void
+    let onRequestRepairQueue: () -> Void
+    let hasSyncCoordinator: Bool
 
     var body: some View {
         ScrollView {
@@ -24,6 +237,7 @@ struct OfflineContentView: View {
                     )
                     .accessibilityIdentifier("offline.unbound")
                 } else {
+                    pendingReviewsCard
                     storageOverviewCard
                     cachedEntriesSection
                     managementSection
@@ -35,35 +249,133 @@ struct OfflineContentView: View {
             .padding(.vertical, Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
-        .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-        .navigationTitle("离线内容")
-        .navigationBarTitleDisplayMode(.inline)
-        .accessibilityIdentifier("destination.offlineStatus")
-        .task {
-            await store.refresh()
-        }
-        .refreshable {
-            feedbackMessage = nil
-            await store.refresh()
-        }
-        .confirmationDialog(
-            OfflineContentPresentation.clearConfirmationTitle,
-            isPresented: $showsClearConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("清空当前账号缓存", role: .destructive) {
-                Task {
-                    let cleared = await store.clearCurrentAccount()
-                    feedbackMessage = cleared ? OfflineContentPresentation.clearSuccessMessage : nil
+    }
+
+    // MARK: - 区块 0：待同步闪卡评分卡片（O3）
+
+    private var pendingReviewsCard: some View {
+        VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: Tokens.Spacing.xs) {
+                    pendingReviewsHeaderTitle
+                    Spacer(minLength: Tokens.Spacing.xs)
+                    networkStatusBadge
+                }
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                    pendingReviewsHeaderTitle
+                    networkStatusBadge
                 }
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(OfflineContentPresentation.clearConfirmationMessage)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: Tokens.Spacing.lg) {
+                    metricColumn(
+                        value: presentation.pendingReviewCountText,
+                        label: "待同步评分",
+                        identifier: "offline.reviews.pendingCount"
+                    )
+                    if presentation.failedReviewCount > 0 {
+                        metricColumn(
+                            value: "\(presentation.failedReviewCount) 条",
+                            label: "待重试条目",
+                            identifier: "offline.reviews.failedCount"
+                        )
+                    }
+                }
+                VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
+                    metricColumn(
+                        value: presentation.pendingReviewCountText,
+                        label: "待同步评分",
+                        identifier: "offline.reviews.pendingCount"
+                    )
+                    if presentation.failedReviewCount > 0 {
+                        metricColumn(
+                            value: "\(presentation.failedReviewCount) 条",
+                            label: "待重试条目",
+                            identifier: "offline.reviews.failedCount"
+                        )
+                    }
+                }
+            }
+
+            Text(presentation.pendingReviewStatusText)
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("offline.reviews.status")
+
+            if let lastSyncedText = presentation.lastSyncedText {
+                Text(lastSyncedText)
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.textTertiary)
+            }
+
+            if let summaryText = presentation.syncSummaryText {
+                Text(summaryText)
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.success)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("offline.reviews.summary")
+            }
+
+            if let syncErrorText = presentation.syncErrorText {
+                Text(syncErrorText)
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(Tokens.Colors.error)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("offline.reviews.error")
+            }
+
+            if hasSyncCoordinator && presentation.pendingReviewCount > 0 {
+                Button(action: onSyncNow) {
+                    HStack(spacing: Tokens.Spacing.xs) {
+                        if presentation.isSyncingReviews {
+                            ProgressView()
+                        }
+                        Text(presentation.syncButtonTitle)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.appPrimary)
+                .disabled(!presentation.canSyncReviews)
+                .accessibilityIdentifier("offline.reviews.sync")
+            }
+
+            if presentation.isReviewQueueCorrupted {
+                Button("修复损坏评分队列", role: .destructive, action: onRequestRepairQueue)
+                    .buttonStyle(.appSecondary)
+                    .accessibilityIdentifier("offline.reviews.repair")
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .speakerCard()
+        .accessibilityIdentifier("offline.reviews.card")
+    }
+
+    private var pendingReviewsHeaderTitle: some View {
+        Text("待同步闪卡评分")
+            .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
+            .foregroundStyle(Tokens.Colors.textPrimary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var networkStatusBadge: some View {
+        HStack(spacing: Tokens.Spacing.xxs) {
+            Image(systemName: presentation.isOnline ? "wifi" : "wifi.slash")
+                .font(.system(size: 13, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(presentation.isOnline ? "在线" : "离线")
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
+        }
+        .foregroundStyle(presentation.isOnline ? Tokens.Colors.primary : Tokens.Colors.error)
+        .padding(.horizontal, Tokens.Spacing.sm)
+        .padding(.vertical, 6)
+        .background(
+            presentation.isOnline ? Tokens.Colors.surfaceBlue : Tokens.Colors.error.opacity(0.12),
+            in: Capsule()
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("offline.reviews.networkStatus")
     }
 
     // MARK: - 区块 1：本机存储概览卡片
@@ -176,10 +488,7 @@ struct OfflineContentView: View {
                     .accessibilityIdentifier("offline.feedback")
             }
 
-            Button {
-                feedbackMessage = nil
-                Task { await store.refresh() }
-            } label: {
+            Button(action: onRefresh) {
                 HStack(spacing: Tokens.Spacing.xs) {
                     if presentation.isWorking {
                         ProgressView()
@@ -303,16 +612,14 @@ struct OfflineContentView: View {
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: - 区块 3：缓存管理（只清当前账号）
+    // MARK: - 区块 3：缓存管理（只清当前账号可再生缓存，严格保护待同步评分）
 
     private var managementSection: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             SpeakerSectionHeader(title: "缓存管理")
 
             VStack(spacing: 0) {
-                Button(role: .destructive) {
-                    showsClearConfirmation = true
-                } label: {
+                Button(role: .destructive, action: onRequestClear) {
                     HStack(spacing: Tokens.Spacing.sm) {
                         Image(systemName: "trash")
                             .font(.system(size: 17, weight: .semibold))
@@ -328,7 +635,7 @@ struct OfflineContentView: View {
                             Text("清空当前账号缓存")
                                 .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
                                 .foregroundStyle(presentation.canClear ? Tokens.Colors.error : Tokens.Colors.textSecondary)
-                            Text("仅删除本账号在本机的离线缓存文件，不影响其他账号")
+                            Text(presentation.clearProtectionNotice ?? "仅删除本账号可重新下载的离线缓存，不会删除待同步评分，也不影响其他账号")
                                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
                                 .foregroundStyle(Tokens.Colors.textTertiary)
                                 .fixedSize(horizontal: false, vertical: true)

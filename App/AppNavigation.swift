@@ -107,10 +107,12 @@ struct AppDestinationView: View {
     let history: LessonHistoryStore
     let showAllCourses: () -> Void
     let showChatHistory: () -> Void
-    /// 可选的切换学习 Tab 闭包、今日摘要模型与离线缓存仓库：默认值为 nil 以兼容只需基础路由的调用点。
+    /// 可选的切换学习 Tab 闭包、今日摘要模型、离线缓存仓库与 O3 待同步评分依赖：默认值为 nil 以兼容只需基础路由的调用点。
     var showStudy: (() -> Void)? = nil
     var today: TodayModel? = nil
     var offlineCache: OfflineCacheStore? = nil
+    var offlineReviewQueue: OfflineReviewQueueStore? = nil
+    var offlineReviewSync: OfflineReviewSyncCoordinator? = nil
 
     var body: some View {
         switch route {
@@ -136,8 +138,12 @@ struct AppDestinationView: View {
             let content = route.noticeContent
             notice(title: content?.title ?? "", message: content?.message ?? "")
         case .offlineStatus:
-            // 直连当前账号的 OfflineCacheStore；未注入时由宿主安全持有一个未绑定实例，避免重绘反复重建。
-            OfflineContentRouteHost(store: offlineCache)
+            // 直连当前账号的 OfflineCacheStore 与 O3 待同步评分队列/同步协调器；未注入时由宿主安全持有未绑定实例。
+            OfflineContentRouteHost(
+                store: offlineCache,
+                reviewQueue: offlineReviewQueue,
+                syncCoordinator: offlineReviewSync
+            )
         case .settings:
             SettingsView(service: SettingsService(client: client))
         }
@@ -155,9 +161,15 @@ struct AppDestinationView: View {
 @MainActor
 private struct OfflineContentRouteHost: View {
     let store: OfflineCacheStore?
+    let reviewQueue: OfflineReviewQueueStore?
+    let syncCoordinator: OfflineReviewSyncCoordinator?
     @StateObject private var fallbackStore = OfflineCacheStore()
 
     var body: some View {
-        OfflineContentView(store: store ?? fallbackStore)
+        OfflineContentView(
+            store: store ?? fallbackStore,
+            reviewQueue: reviewQueue,
+            syncCoordinator: syncCoordinator
+        )
     }
 }

@@ -103,6 +103,7 @@ struct SpellingCardView: View {
     }
 
     /// 拼写卡中区主体：题面 + 听发音 + 判定前输入框或判定后反馈区（间距对齐原型 10pt）。
+    /// 当处于离线模式时，显式禁用本地假判题并引导用户一键切换闪卡继续离线练习，绝不提前泄露正确英文单词。
     private var spellingBody: some View {
         VStack(spacing: 10) {
             promptButton
@@ -112,7 +113,9 @@ struct SpellingCardView: View {
                 model: pronunciation,
                 preferences: session.readingPreferences
             )
-            if let check = model.spellingCheck {
+            if model.isSpellingDisabledOffline {
+                offlineSpellingNotice
+            } else if let check = model.spellingCheck {
                 resultSection(correct: check.correct)
                 if !check.correct {
                     correctionForm
@@ -122,6 +125,33 @@ struct SpellingCardView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// 离线状态下的拼写不可用引导卡片：不伪造拼写判题规则、不泄露答案，提供一键切回闪卡按钮。
+    private var offlineSpellingNotice: some View {
+        VStack(spacing: Tokens.Spacing.sm) {
+            Label("当前离线，拼写练习需要联网校验答案与播放发音", systemImage: "wifi.slash")
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textPrimary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("可切换闪卡模式继续离线练习已缓存单词，评分会在联网后自动补传。")
+                .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                .foregroundStyle(Tokens.Colors.textTertiary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("切换闪卡离线练习") {
+                focusedField = nil
+                pronunciation.stop()
+                model.switchToFlashcardFromOfflineSpelling()
+            }
+            .buttonStyle(.appPrimary)
+            .accessibilityIdentifier("study.spelling.offlineSwitch")
+        }
+        .padding(Tokens.Spacing.md)
+        .frame(maxWidth: .infinity)
+        .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
+        .accessibilityIdentifier("study.spelling.offlineNotice")
     }
 
     /// 中文释义题面按钮：超长释义时点击弹窗查看完整文本，不把英文答案混入题面。

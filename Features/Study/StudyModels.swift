@@ -2,7 +2,8 @@ import Foundation
 
 /// 字段逐项对应 study/StudyMapper.java 的 QueueRow。
 /// wordId 是字符串，避免把后端的 64 位 ID 误当作可做算术的本地编号。
-struct StudyCard: Decodable, Equatable, Identifiable {
+/// 遵守 `Codable` 与 `Sendable`，以便 O3 离线队列快照序列化落盘与后台线程安全传输。
+struct StudyCard: Codable, Equatable, Identifiable, Sendable {
     let wordId: String
     let word: String
     let translation: String?
@@ -15,7 +16,7 @@ struct StudyCard: Decodable, Equatable, Identifiable {
 
 /// 对应 ReviewService.Queue；正式学习不使用词本专用的 source / nextAfterId。
 /// 日期保留后端原始字符串，今日额度以服务器的 localDate 和 timezone 为准。
-struct StudyQueue: Decodable {
+struct StudyQueue: Codable, Equatable, Sendable {
     let items: [StudyCard]
     let localDate: String
     let timezone: String
@@ -25,7 +26,7 @@ struct StudyQueue: Decodable {
 }
 
 /// 后端 StudyRequests.Rating 的大小写也是协议的一部分，不能直接发送中文按钮文案。
-enum StudyRating: String, Codable, CaseIterable, Identifiable {
+enum StudyRating: String, Codable, CaseIterable, Identifiable, Sendable {
     case again = "Again"
     case hard = "Hard"
     case good = "Good"
@@ -59,7 +60,7 @@ enum StudyRating: String, Codable, CaseIterable, Identifiable {
 
 /// 正式评分只发送这三个字段，对应 StudyRequests.FormalReview。
 /// 同一次提交（包括失败后的重试）保存完整请求及 UUID，不能在重试时改变评分或版本。
-struct StudyReviewRequest: Encodable, Equatable {
+struct StudyReviewRequest: Encodable, Equatable, Sendable {
     let wordId: String
     let expectedVersion: Int64
     let rating: StudyRating
@@ -127,8 +128,9 @@ struct StudyCompletedCard {
 }
 
 /// Preview.ratings 的值是 CardSnapshot；study 包的服务实际使用 due() 表示下一次到期时间。
-struct StudyPreview: Decodable {
-    struct Schedule: Decodable {
+/// 遵守 `Codable` 与 `Sendable`，供 O3 闪卡离线快照持久化与后台预拉安全写入。
+struct StudyPreview: Codable, Equatable, Sendable {
+    struct Schedule: Codable, Equatable, Sendable {
         let due: String
         let lastReview: String
 
@@ -166,7 +168,7 @@ struct StudyPreview: Decodable {
 
 /// 经允许补充核对 VocabularyMapper.WordView；仅声明闪卡实际展示的字段。
 /// 后端无例句字段，因此不编造例句，也不把 definition 错当成例句。
-struct StudyWord: Decodable {
+struct StudyWord: Codable, Equatable, Sendable {
     let id: String
     let word: String
     let phonetic: String?

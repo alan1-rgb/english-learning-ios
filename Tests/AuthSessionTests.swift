@@ -368,6 +368,81 @@ final class AuthSessionTests: XCTestCase {
         )
         XCTAssertEqual(restartedSession.phase, .signedOut)
         XCTAssertFalse(restartedSession.offlineCache.isBound)
+        XCTAssertFalse(restartedSession.offlineReviewQueue.isBound)
+        XCTAssertEqual(restartedSession.offlineReviewQueue.pendingCount, 0)
+    }
+
+    func testLifecyclePreservesPendingReviewsAcross401AndIsolatesAcrossAccounts() async throws {
+        let suiteName = "AuthSessionTests.OfflineReviews.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AuthSessionOfflineReviews-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let tokenA = makeToken()
+        let tokenB = makeToken()
+        let tokenA2 = makeToken()
+        var loginSequence = [try loginData(token: tokenA), try loginData(token: tokenB), try loginData(token: tokenA2)]
+        let harness = try NetworkTestHarness { request in
+            if request.url?.path.hasSuffix("token-logout") == true {
+                return MockHTTPResponse(statusCode: 204)
+            }
+            return MockHTTPResponse(chunks: [loginSequence.removeFirst()])
+        }
+
+        let origin = "https://auth-offline-reviews.example.invalid"
+        let tokenStore = InMemoryTokenStore()
+        let context = SessionContext()
+        let client = APIClient(
+            tokenStore: tokenStore,
+            session: harness.session,
+            baseURL: harness.baseURL.deletingLastPathComponent().deletingLastPathComponent(),
+            notificationCenter: NotificationCenter(),
+            sessionContext: context
+        )
+        let offlineCache = OfflineCacheStore(defaults: defaults, origin: origin, rootDirectory: root)
+        let session = AuthSession(
+            tokenStore: tokenStore,
+            service: AuthService(client: client),
+            sessionContext: context,
+            readingPreferences: TTSReadingPreferences(defaults: defaults, origin: origin),
+            lessonHistory: LessonHistoryStore(defaults: defaults, origin: origin),
+            offlineCache: offlineCache
+        )
+
+        await session.restore()
+        await session.login(username: "alice", password: UUID().uuidString)
+        let frozenKey = UUID()
+        _ = try await session.offlineReviewQueue.enqueueFlashcard(
+            wordId: "901",
+            wordText: "persist",
+            expectedVersion: 4,
+            rating: .good,
+            idempotencyKey: frozenKey
+        )
+        XCTAssertEqual(session.offlineReviewQueue.pendingCount, 1)
+
+        // 401 登出后内存立即清空，但磁盘原账号待同步队列必须保留。
+        await session.handleUnauthorized(
+            UnauthorizedRequest(authorization: "Bearer \(tokenA)", sessionIdentifier: session.sessionIdentifier)
+        )
+        XCTAssertEqual(session.offlineReviewQueue.pendingCount, 0)
+        XCTAssertFalse(session.offlineReviewQueue.isBound)
+
+        // 登录账号 bob：绝对不能看到 alice 的待同步评分。
+        await session.login(username: "bob", password: UUID().uuidString)
+        await session.offlineReviewQueue.loadFromDisk()
+        XCTAssertEqual(session.offlineReviewQueue.pendingCount, 0)
+
+        // 退出 bob 并重新登录 alice：自动恢复原待同步评分与原 Idempotency-Key。
+        await session.logout()
+        await session.login(username: "alice", password: UUID().uuidString)
+        await session.offlineReviewQueue.loadFromDisk()
+        XCTAssertEqual(session.offlineReviewQueue.pendingCount, 1)
+        XCTAssertEqual(session.offlineReviewQueue.items.first?.idempotencyKey, frozenKey)
     }
 }
 
