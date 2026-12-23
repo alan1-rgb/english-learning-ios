@@ -109,13 +109,18 @@ final class LessonStreamingAudioHandle: @unchecked Sendable {
     }
 
     /// 生成不含任何凭据的内部自定义 scheme URL，仅用于把 `AVURLAsset` 绑定到 `AVAssetResourceLoaderDelegate`。
-    static func makeCustomAssetURL(mediaId: String, fileExtension: String) -> URL {
+    /// 每次流式会话附带独立随机路径段，防止前一次失败（如 503）残留在 CoreMedia 按 URL 索引的内部状态中而干扰重试。
+    static func makeCustomAssetURL(
+        mediaId: String,
+        fileExtension: String,
+        sessionID: String = UUID().uuidString.lowercased()
+    ) -> URL {
         var components = URLComponents()
         components.scheme = LessonStreamingMediaLoader.customScheme
         components.host = "lesson-media"
-        components.path = "/\(mediaId).\(fileExtension)"
+        components.path = "/\(sessionID)/\(mediaId).\(fileExtension)"
         // 兜底 URL 同样保持自定义 scheme 且不含 token。
-        return components.url ?? URL(string: "\(LessonStreamingMediaLoader.customScheme)://lesson-media/\(mediaId).audio")!
+        return components.url ?? URL(string: "\(LessonStreamingMediaLoader.customScheme)://lesson-media/\(sessionID)/\(mediaId).audio")!
     }
 
     deinit {
@@ -278,19 +283,16 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         guard loadingRequest.request.url?.scheme?.lowercased() == Self.customScheme else {
             return false
         }
-        if isCancelled {
-            loadingRequest.finishLoading(with: CancellationError())
-            return true
-        }
-        if let error = streamError {
-            loadingRequest.finishLoading(with: error)
-            return true
-        }
-        if !isStreamStarted {
+        pendingRequests.append(loadingRequest)
+        if !isStreamStarted && !isCancelled && streamError == nil {
             startLocked()
         }
-        pendingRequests.append(loadingRequest)
-        drainPendingRequestsLocked()
+        // 必须先返回 `true` 让 CoreMedia / FigAsset 完成本次加载请求的异步注册，
+        // 再在下一个串行队列派发周期推进数据或错误结束；
+        // 避免在 `shouldWaitForLoadingOfRequestedResource` 返回前同步 `finishLoading` 导致 CoreMedia 漏收通知并挂起到超时。
+        queue.async { [weak self] in
+            self?.drainPendingRequestsLocked()
+        }
         return true
     }
 
@@ -465,8 +467,9 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         rangeTasks.removeAll()
         let toFail = pendingRequests
         pendingRequests.removeAll()
+        let loaderError = Self.resourceLoaderError(from: error)
         for request in toFail where !request.isCancelled && !request.isFinished {
-            request.finishLoading(with: error)
+            request.finishLoading(with: loaderError)
         }
         notifyCompletionWaitersLocked()
     }
@@ -483,8 +486,9 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
 
         let toFinish = pendingRequests
         pendingRequests.removeAll()
+        let cancelError = Self.resourceLoaderError(from: CancellationError())
         for request in toFinish where !request.isCancelled && !request.isFinished {
-            request.finishLoading(with: CancellationError())
+            request.finishLoading(with: cancelError)
         }
 
         // 所有权守卫：只有尚未移交给 O1 缓存层、且当前未处于拷贝写穿中的 `.part` 临时文件才立即删除；
@@ -516,9 +520,14 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
                 rangeTasks.removeValue(forKey: key)?.cancel()
                 continue
             }
+            if isCancelled {
+                rangeTasks.removeValue(forKey: key)?.cancel()
+                request.finishLoading(with: Self.resourceLoaderError(from: CancellationError()))
+                continue
+            }
             if let error = streamError {
                 rangeTasks.removeValue(forKey: key)?.cancel()
-                request.finishLoading(with: error)
+                request.finishLoading(with: Self.resourceLoaderError(from: error))
                 continue
             }
 
@@ -572,7 +581,7 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
                         upTo: availableEnd
                     )
                 } catch {
-                    request.finishLoading(with: error)
+                    request.finishLoading(with: Self.resourceLoaderError(from: error))
                     continue
                 }
 
@@ -718,7 +727,7 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         if !payload.isEmpty {
             dataRequest.respond(with: payload)
         } else {
-            request.finishLoading(with: APIError.invalidResponse)
+            request.finishLoading(with: Self.resourceLoaderError(from: APIError.invalidResponse))
             pendingRequests.removeAll { $0 === request }
             return
         }
@@ -747,7 +756,41 @@ final class LessonStreamingMediaLoader: NSObject, AVAssetResourceLoaderDelegate,
         rangeTasks.removeValue(forKey: key)
         pendingRequests.removeAll { $0 === request }
         guard !isCancelled, !request.isCancelled, !request.isFinished else { return }
-        request.finishLoading(with: error)
+        request.finishLoading(with: Self.resourceLoaderError(from: error))
+    }
+
+    /// 将 Swift 错误映射为 CoreMedia / XPC 原生可识别的 `NSURLErrorDomain` 错误，
+    /// 避免把带关联值的 Swift `APIError` 直接跨 XPC 传给 `mediaserverd` 引发重试退避或解析阻塞。
+    private static func resourceLoaderError(from error: Error) -> NSError {
+        if error is CancellationError {
+            return NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)
+        }
+        if let urlError = error as? URLError {
+            return urlError as NSError
+        }
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .network(let underlying):
+                if let urlError = underlying as? URLError {
+                    return urlError as NSError
+                }
+                return NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)
+            case .http(let statusCode, _, _):
+                let code: Int
+                switch statusCode {
+                case 401, 403:
+                    code = NSURLErrorUserAuthenticationRequired
+                case 404:
+                    code = NSURLErrorFileDoesNotExist
+                default:
+                    code = NSURLErrorBadServerResponse
+                }
+                return NSError(domain: NSURLErrorDomain, code: code)
+            default:
+                return NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotDecodeRawData)
+            }
+        }
+        return NSError(domain: NSURLErrorDomain, code: NSURLErrorUnknown)
     }
 
     /// 将 HTTP MIME 类型映射为 Apple `AVAssetResourceLoadingContentInformationRequest` 要求的 UTI 标识符。
