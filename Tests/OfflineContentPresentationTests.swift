@@ -60,11 +60,14 @@ final class OfflineContentPresentationTests: XCTestCase {
     func testPopulatedStateBuildsOrderedKindSummariesAndEnablesClear() {
         let older = Date(timeIntervalSince1970: 1_700_000_000)
         let newer = Date(timeIntervalSince1970: 1_700_003_600)
+        let textBytes: Int64 = 2_048
+        let audioBytes: Int64 = 1_048_576
+        let manifestBytes: Int64 = 512
         let textEntry = OfflineCacheEntry(
             key: "lesson:1",
             kind: .lessonText,
             relativePath: "blobs/a.json",
-            byteSize: 2048,
+            byteSize: textBytes,
             title: "Lesson 1",
             pinned: true,
             updatedAt: older,
@@ -74,7 +77,7 @@ final class OfflineContentPresentationTests: XCTestCase {
             key: "lesson-media:1",
             kind: .lessonMedia,
             relativePath: "blobs/b.mp3",
-            byteSize: 1024 * 1024,
+            byteSize: audioBytes,
             title: "Lesson 1 Audio",
             pinned: false,
             updatedAt: newer,
@@ -87,13 +90,13 @@ final class OfflineContentPresentationTests: XCTestCase {
             entries: [textEntry.key: textEntry, audioEntry.key: audioEntry]
         )
         let stats = OfflineStorageStats(
-            totalBytes: 2048 + 1024 * 1024 + 512,
-            payloadBytes: 2048 + 1024 * 1024,
-            manifestBytes: 512,
+            totalBytes: textBytes + audioBytes + manifestBytes,
+            payloadBytes: textBytes + audioBytes,
+            manifestBytes: manifestBytes,
             entryCount: 2,
             pinnedCount: 1,
             countsByKind: [.lessonText: 1, .lessonMedia: 1],
-            bytesByKind: [.lessonText: 2048, .lessonMedia: 1024 * 1024],
+            bytesByKind: [.lessonText: textBytes, .lessonMedia: audioBytes],
             orphanFileCount: 0,
             missingPayloadCount: 0,
             lastUpdatedAt: newer,
