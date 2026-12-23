@@ -139,6 +139,8 @@ final class DebugSeedRuntime {
     let readingPreferences: TTSReadingPreferences
     /// 账号级本机阅读历史（隔离存储，预写入 2 篇课文快照以渲染「继续学习」卡与「学习历史」页）。
     let lessonHistory: LessonHistoryStore
+    /// 账号级离线缓存仓库（隔离在独立临时目录与独立 UserDefaults，避免污染真实沙盒）。
+    let offlineCache: OfflineCacheStore
     /// 内存 Token 存储：login 路由传 nil 保持未登录态，其余路由传固定假 token 直接进入已登录态。
     let tokenStore: InMemoryTokenStore
     /// 挂载了 `DebugSeedURLProtocol` 的离线网络会话，100% 拦截全部请求不触网。
@@ -163,6 +165,12 @@ final class DebugSeedRuntime {
         self.chatPreferences = ChatReplyPreferences(defaults: isolatedDefaults)
         self.readingPreferences = TTSReadingPreferences(defaults: isolatedDefaults)
         self.lessonHistory = LessonHistoryStore(defaults: isolatedDefaults)
+        let isolatedOfflineRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("debug-seed-offline-\(UUID().uuidString)", isDirectory: true)
+        self.offlineCache = OfflineCacheStore(
+            defaults: isolatedDefaults,
+            rootDirectory: isolatedOfflineRoot
+        )
 
         // 若目标页面不是登录页，提前写入假 token 并预填充本机朗读偏好和 2 篇阅读历史快照。
         let isSignedInRoute = launch.route != .login
@@ -172,6 +180,7 @@ final class DebugSeedRuntime {
         if isSignedInRoute {
             readingPreferences.activate(username: DebugSeedLaunch.seedUsername, token: DebugSeedLaunch.seedToken)
             lessonHistory.activate(username: DebugSeedLaunch.seedUsername, token: DebugSeedLaunch.seedToken)
+            offlineCache.activate(username: DebugSeedLaunch.seedUsername, token: DebugSeedLaunch.seedToken)
             // 先记录已完成课文，再记录学习中课文；record 会把最新条目排在数组第一位，
             // 因此首页与「我的课程」的「继续学习」卡会稳定展示正在学习的那一篇。
             lessonHistory.record(DebugSeedFixtures.completedLessonDetail, generation: lessonHistory.generation)
@@ -189,7 +198,8 @@ final class DebugSeedRuntime {
             service: AuthService(client: apiClient),
             sessionContext: sessionContext,
             readingPreferences: readingPreferences,
-            lessonHistory: lessonHistory
+            lessonHistory: lessonHistory,
+            offlineCache: offlineCache
         )
     }
 }

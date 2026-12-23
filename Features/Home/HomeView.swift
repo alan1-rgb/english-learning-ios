@@ -33,10 +33,13 @@ struct HomeView: View {
     let showAllCourses: () -> Void
     let showChatHistory: () -> Void
     let startStudy: () -> Void
+    /// 可选传入当前账号离线缓存仓库，供首页导航栈推入 `.offlineStatus` 时复用同一份隔离存储。
+    let offlineCache: OfflineCacheStore?
 
     init(model: TodayModel, service: LessonsService, history: LessonHistoryStore, study: StudyModel,
          chat: ChatListModel, navigationClient: APIClient, navigation: HomeNavigationState,
-         showAllCourses: @escaping () -> Void, showChatHistory: @escaping () -> Void, startStudy: @escaping () -> Void) {
+         showAllCourses: @escaping () -> Void, showChatHistory: @escaping () -> Void, startStudy: @escaping () -> Void,
+         offlineCache: OfflineCacheStore? = nil) {
         self.model = model
         self.service = service
         self.history = history
@@ -47,6 +50,7 @@ struct HomeView: View {
         self.showAllCourses = showAllCourses
         self.showChatHistory = showChatHistory
         self.startStudy = startStudy
+        self.offlineCache = offlineCache
         _preview = StateObject(wrappedValue: HomeLessonModel(service: service))
         _courses = StateObject(wrappedValue: CursorListModel(
             failureMessage: "课程加载失败，请重试。", fetch: service.courses
@@ -313,7 +317,8 @@ struct HomeView: View {
         // 首页与练习中心均隐藏了系统导航栏；推入依赖系统返回栏的目标页时必须显式恢复 .visible，
         // 避免 iOS 16-18 上导航栏隐藏状态向下泄漏导致返回按钮消失。
         AppDestinationView(route: route, client: navigationClient, lessonsService: service,
-                           history: history, showAllCourses: showAllCourses, showChatHistory: showChatHistory)
+                           history: history, showAllCourses: showAllCourses, showChatHistory: showChatHistory,
+                           offlineCache: offlineCache)
             .toolbar(.visible, for: .navigationBar)
     }
 

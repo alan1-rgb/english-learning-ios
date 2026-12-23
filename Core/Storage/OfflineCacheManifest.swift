@@ -1,0 +1,361 @@
+import CryptoKit
+import Foundation
+
+/// 离线缓存支持的业务资源分类。
+/// O1 阶段只建立存储基座与分类模型，不从生产业务路径写入任何内容；
+/// 后续 O2 将负责课文正文、课程目录、词书/词典、学习快照及课文音频（lessonMedia）写入，
+/// 单词发音（pronunciation）预留给后续媒体扩展阶段。
+enum OfflineCacheResourceKind: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    /// 课程目录快照（O2 写入）。
+    case courseCatalog
+    /// 课文正文与时间轴快照（O2 写入）。
+    case lessonText
+    /// 词书、词表与词典词条快照（O2 写入）。
+    case vocabulary
+    /// 今日学习队列与卡片预览快照（O2 写入）。
+    case studySnapshot
+    /// 课文音频文件（O2 写入，落盘在受控 blobs 目录）。
+    case lessonMedia
+    /// 单词发音音频文件（后续扩展阶段写入）。
+    case pronunciation
+
+    /// 面向用户的中文分类名称，供「离线内容」页按分类汇总与逐条展示。
+    var displayTitle: String {
+        switch self {
+        case .courseCatalog:
+            return "课程目录"
+        case .lessonText:
+            return "课文正文"
+        case .vocabulary:
+            return "词书与词典"
+        case .studySnapshot:
+            return "学习快照"
+        case .lessonMedia:
+            return "课文音频"
+        case .pronunciation:
+            return "单词发音"
+        }
+    }
+
+    /// 对应的 SF Symbol 图标名，用于离线内容清单展示。
+    var symbol: String {
+        switch self {
+        case .courseCatalog:
+            return "books.vertical"
+        case .lessonText:
+            return "doc.text"
+        case .vocabulary:
+            return "character.book.closed"
+        case .studySnapshot:
+            return "rectangle.stack"
+        case .lessonMedia:
+            return "waveform"
+        case .pronunciation:
+            return "speaker.wave.2"
+        }
+    }
+}
+
+/// 单条离线缓存记录的元数据（登记在当前账号的 `manifest.json` 中）。
+/// 注意：绝对不存放登录 token、密码、Cookie 或任何敏感凭据。
+struct OfflineCacheEntry: Codable, Equatable, Identifiable, Sendable {
+    /// 逻辑键，例如 `lesson:<lessonId>` 或 `lesson-media:<lessonId>`。
+    let key: String
+    /// 资源分类（课文正文、课文音频等）。
+    let kind: OfflineCacheResourceKind
+    /// 相对于当前账号目录的安全相对路径，始终形如 `blobs/<64位摘要>.<扩展名>`。
+    let relativePath: String
+    /// 写入时记录的文件字节数；磁盘扫描时会以真实文件大小交叉核对。
+    let byteSize: Int64
+    /// 可选内容版本号（如课文正文的 `version`），供后续按版本判旧。
+    let contentVersion: Int?
+    /// 可选展示标题（如课文标题），供「离线内容」页向用户呈现。
+    let title: String?
+    /// 是否由用户手动固定（pin），供后续 O2 淘汰策略优先保留固定内容。
+    let pinned: Bool
+    /// 最近一次写入或更新该条目的时间。
+    let updatedAt: Date
+    /// 最近一次命中读取该条目的时间。
+    let lastAccessedAt: Date
+
+    var id: String { key }
+
+    init(
+        key: String,
+        kind: OfflineCacheResourceKind,
+        relativePath: String,
+        byteSize: Int64,
+        contentVersion: Int? = nil,
+        title: String? = nil,
+        pinned: Bool = false,
+        updatedAt: Date,
+        lastAccessedAt: Date
+    ) {
+        self.key = key
+        self.kind = kind
+        self.relativePath = relativePath
+        self.byteSize = byteSize
+        self.contentVersion = contentVersion
+        self.title = title
+        self.pinned = pinned
+        self.updatedAt = updatedAt
+        self.lastAccessedAt = lastAccessedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key
+        case kind
+        case relativePath
+        case byteSize
+        case contentVersion
+        case title
+        case pinned
+        case updatedAt
+        case lastAccessedAt
+    }
+
+    /// 自定义解码以兼容缺省 `pinned` 字段的旧格式或测试 JSON，缺省时默认为 `false`。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        key = try container.decode(String.self, forKey: .key)
+        kind = try container.decode(OfflineCacheResourceKind.self, forKey: .kind)
+        relativePath = try container.decode(String.self, forKey: .relativePath)
+        byteSize = try container.decode(Int64.self, forKey: .byteSize)
+        contentVersion = try container.decodeIfPresent(Int.self, forKey: .contentVersion)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        lastAccessedAt = try container.decode(Date.self, forKey: .lastAccessedAt)
+    }
+}
+
+/// 当前账号的离线缓存版本化清单（持久化在 `<accountDir>/manifest.json`）。
+/// 通过 `schemaVersion` 明确声明格式版本，便于未来演进与防旧/坏数据误读。
+struct OfflineCacheManifest: Codable, Equatable, Sendable {
+    /// 当前支持的清单结构版本号；不匹配时视为损坏/不兼容，安全降级不崩溃。
+    static let currentSchemaVersion = 1
+
+    let schemaVersion: Int
+    let updatedAt: Date?
+    let lastClearedAt: Date?
+    let entries: [String: OfflineCacheEntry]
+
+    /// 空清单模板，用于未绑定态或当前账号尚未缓存任何内容时。
+    static let empty = OfflineCacheManifest(
+        schemaVersion: currentSchemaVersion,
+        updatedAt: nil,
+        lastClearedAt: nil,
+        entries: [:]
+    )
+
+    /// 稳定排序的条目列表：最近更新的排在前面，更新时间相同时按 `key` 升序兜底，确保界面与单测顺序确定。
+    var sortedEntries: [OfflineCacheEntry] {
+        entries.values.sorted { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt {
+                return lhs.updatedAt > rhs.updatedAt
+            }
+            return lhs.key < rhs.key
+        }
+    }
+
+    /// 已固定（pinned）的条目数。
+    var pinnedEntryCount: Int {
+        entries.values.reduce(0) { partial, entry in
+            partial + (entry.pinned ? 1 : 0)
+        }
+    }
+
+    /// 统一 JSON 编码器：ISO-8601 时间 + 排序键名，保证落盘内容可读且确定。
+    static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }
+
+    /// 统一 JSON 解码器：与 `makeEncoder()` 成对使用。
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}
+
+/// 当前账号离线目录的真实磁盘容量与健康度统计。
+/// 所有字节数均来源于文件系统真实扫描结果，绝不虚报，也不漏算未登记的孤儿文件。
+struct OfflineStorageStats: Equatable, Sendable {
+    /// 当前账号目录内全部真实常规文件的总字节数（包含 `blobs/` 与 `manifest.json`）。
+    let totalBytes: Int64
+    /// `blobs/` 目录下全部真实常规文件的字节总和。
+    let payloadBytes: Int64
+    /// `manifest.json` 文件本身的真实字节数。
+    let manifestBytes: Int64
+    /// 清单中路径合法且对应磁盘文件真实存在的有效条目数。
+    let entryCount: Int
+    /// 有效条目中已固定（pinned）的条目数。
+    let pinnedCount: Int
+    /// 按资源分类汇总的有效条目数。
+    let countsByKind: [OfflineCacheResourceKind: Int]
+    /// 按资源分类汇总的真实磁盘字节数（以磁盘文件大小为准）。
+    let bytesByKind: [OfflineCacheResourceKind: Int64]
+    /// 磁盘上存在但未被当前清单合法条目引用的孤儿文件数量（不含 `manifest.json`）。
+    let orphanFileCount: Int
+    /// 清单中登记但路径非法或磁盘文件已缺失的条目数量。
+    let missingPayloadCount: Int
+    /// 最近一次清单更新时间。
+    let lastUpdatedAt: Date?
+    /// 最近一次清空当前账号缓存的时间。
+    let lastClearedAt: Date?
+
+    /// 只有真实字节为 0、有效条目为 0 且无孤儿文件时，才认为当前账号磁盘空间为空。
+    var isEmpty: Bool {
+        totalBytes == 0 && entryCount == 0 && orphanFileCount == 0
+    }
+
+    static let empty = OfflineStorageStats(
+        totalBytes: 0,
+        payloadBytes: 0,
+        manifestBytes: 0,
+        entryCount: 0,
+        pinnedCount: 0,
+        countsByKind: [:],
+        bytesByKind: [:],
+        orphanFileCount: 0,
+        missingPayloadCount: 0,
+        lastUpdatedAt: nil,
+        lastClearedAt: nil
+    )
+}
+
+/// 离线缓存操作可能抛出的结构化错误。
+enum OfflineCacheError: Error, Equatable, Sendable {
+    /// 当前尚未绑定经过验证的账号身份，禁止写入磁盘。
+    case unbound
+    /// 账号会话代次（generation）或清空代次（clearGeneration）已过期，拒绝迟到写入。
+    case staleGeneration
+    /// 逻辑键为空白，无法生成唯一缓存条目。
+    case invalidKey
+    /// 相对路径非法或触发路径穿越防护。
+    case invalidPath
+    /// 底层文件系统读写失败。
+    case ioFailure(String)
+}
+
+/// 离线缓存目录布局、哈希摘要与路径安全策略。
+/// 所有路径拼接和校验集中在这里，防止明文用户名/origin 落盘或目录穿越漏洞。
+enum OfflineCachePathPolicy {
+    /// 磁盘目录布局版本号，落盘结构为 `<root>/v1/<originDigest>/<accountDigest>/`。
+    static let layoutVersion = "v1"
+    /// 清单文件名。
+    static let manifestFileName = "manifest.json"
+    /// 载荷文件子目录名。
+    static let blobsDirectoryName = "blobs"
+
+    /// 计算字符串的 SHA-256 小写十六进制摘要（64 位），与 `LessonHistoryStore` 算法完全一致。
+    static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 校验摘要是否严格为 64 位小写十六进制字符，防止被篡改的 `UserDefaults` 注入 `..` 或 `/`。
+    static func isValidDigest(_ value: String) -> Bool {
+        guard value.count == 64 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            (scalar >= "0" && scalar <= "9") || (scalar >= "a" && scalar <= "f")
+        }
+    }
+
+    /// 清洗文件扩展名：只保留 ASCII 字母与数字并转为小写，杜绝扩展名中携带路径分隔符或控制字符。
+    static func sanitizedFileExtension(_ raw: String, defaultExtension: String = "bin") -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        let allowed = String(trimmed.unicodeScalars.filter { scalar in
+            (scalar >= "a" && scalar <= "z") || (scalar >= "0" && scalar <= "9")
+        }.prefix(12))
+        return allowed.isEmpty ? defaultExtension : allowed
+    }
+
+    /// 为逻辑键生成安全的相对载荷路径：`blobs/<SHA256(key)>.<ext>`，绝不暴露明文标题或路径分隔符。
+    static func makeBlobRelativePath(forKey key: String, fileExtension: String) -> String {
+        let safeExt = sanitizedFileExtension(fileExtension)
+        return "\(blobsDirectoryName)/\(digest(key)).\(safeExt)"
+    }
+
+    /// 校验并规范化相对路径：
+    /// 1. 不能为空、不能是绝对路径、不能包含反斜杠、波浪号前缀或空字符；
+    /// 2. 必须位于 `blobs/` 子目录下，且任何路径段不能为 `.`、`..` 或空字符串。
+    static func validatedRelativePath(_ relativePath: String) -> String? {
+        guard !relativePath.isEmpty,
+              !relativePath.hasPrefix("/"),
+              !relativePath.hasPrefix("~"),
+              !relativePath.contains("\\"),
+              !relativePath.contains("\0") else {
+            return nil
+        }
+
+        let segments = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard segments.count >= 2, segments[0] == blobsDirectoryName else {
+            return nil
+        }
+        for segment in segments {
+            if segment.isEmpty || segment == "." || segment == ".." {
+                return nil
+            }
+        }
+        return segments.joined(separator: "/")
+    }
+
+    /// 将相对路径解析为受控账号目录内的真实文件 URL，并执行双重路径穿越与符号链接防护。
+    static func resolveSafeFileURL(relativePath: String, in accountDirectory: URL) -> URL? {
+        guard let normalizedRelative = validatedRelativePath(relativePath) else {
+            return nil
+        }
+
+        let canonicalAccount = accountDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let blobsDir = canonicalAccount.appendingPathComponent(blobsDirectoryName, isDirectory: true).standardizedFileURL
+        let candidate = canonicalAccount.appendingPathComponent(normalizedRelative, isDirectory: false).standardizedFileURL
+
+        // 第一层校验：词法规范化路径必须严格落在 blobs 目录内部。
+        let blobsPrefix = blobsDir.path.hasSuffix("/") ? blobsDir.path : blobsDir.path + "/"
+        guard candidate.path.hasPrefix(blobsPrefix) else {
+            return nil
+        }
+
+        // 第二层校验：沿相对路径逐段检查，若任意已存在目录或文件为符号链接则拒绝，防止软链逃逸。
+        let segments = normalizedRelative.split(separator: "/").map(String.init)
+        var current = canonicalAccount
+        for segment in segments {
+            current = current.appendingPathComponent(segment)
+            if isSymbolicLink(at: current) {
+                return nil
+            }
+        }
+
+        // 若目标文件已存在，解析真实符号链接后仍必须严格位于 blobs 目录内。
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            let resolvedCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL
+            let resolvedBlobsPrefix = blobsDir.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+            guard resolvedCandidate.path.hasPrefix(resolvedBlobsPrefix) else {
+                return nil
+            }
+        }
+
+        return candidate
+    }
+
+    /// 检查路径是否为符号链接（使用 `lstat` 语义的 resourceValues，不跟随链接目标）。
+    static func isSymbolicLink(at url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]) else {
+            return false
+        }
+        return values.isSymbolicLink == true
+    }
+
+    /// 解析默认生产根目录：`Application Support/OfflineCache/`。
+    /// 不放在 `Library/Caches` 中，避免系统随机局部驱逐导致清单与文件失配。
+    static func defaultRootDirectory(fileManager: FileManager = .default) -> URL {
+        let baseDirectory = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        return baseDirectory.appendingPathComponent("OfflineCache", isDirectory: true)
+    }
+}

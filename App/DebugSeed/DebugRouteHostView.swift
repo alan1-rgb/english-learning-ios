@@ -21,6 +21,7 @@ struct DebugRouteHostView: View {
             RootTabView(
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
+                offlineCache: runtime.offlineCache,
                 initialTab: .home
             )
 
@@ -28,6 +29,7 @@ struct DebugRouteHostView: View {
             RootTabView(
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
+                offlineCache: runtime.offlineCache,
                 initialTab: .home,
                 initialHomePages: [.practice]
             )
@@ -36,6 +38,7 @@ struct DebugRouteHostView: View {
             RootTabView(
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
+                offlineCache: runtime.offlineCache,
                 initialTab: .chat
             )
 
@@ -43,6 +46,7 @@ struct DebugRouteHostView: View {
             RootTabView(
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
+                offlineCache: runtime.offlineCache,
                 initialTab: .study,
                 initialStudyMode: .flashcard,
                 autoFlipFirstStudyCard: false
@@ -52,6 +56,7 @@ struct DebugRouteHostView: View {
             RootTabView(
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
+                offlineCache: runtime.offlineCache,
                 initialTab: .study,
                 initialStudyMode: .flashcard,
                 autoFlipFirstStudyCard: true
@@ -61,6 +66,7 @@ struct DebugRouteHostView: View {
             RootTabView(
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
+                offlineCache: runtime.offlineCache,
                 initialTab: .study,
                 initialStudyMode: .spelling,
                 autoFlipFirstStudyCard: false
@@ -70,6 +76,7 @@ struct DebugRouteHostView: View {
             RootTabView(
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
+                offlineCache: runtime.offlineCache,
                 initialTab: .lessons
             )
 
@@ -77,6 +84,7 @@ struct DebugRouteHostView: View {
             RootTabView(
                 service: runtime.studyService,
                 history: runtime.lessonHistory,
+                offlineCache: runtime.offlineCache,
                 initialTab: .me
             )
 
@@ -169,7 +177,8 @@ private struct DebugDetailRouteShell: View {
             dictionary: dictionaryService,
             showAllCourses: {},
             showChatHistory: {},
-            showStudy: {}
+            showStudy: {},
+            offlineCache: runtime.offlineCache
         )
     }
 

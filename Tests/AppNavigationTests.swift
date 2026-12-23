@@ -53,15 +53,13 @@ final class AppNavigationTests: XCTestCase {
         }
     }
 
-    func testOfflineAndImportExposeRealSheetNoticesWhileOtherRoutesNavigateDirectly() {
-        // 离线内容与导入提示在“我的”页弹出底部说明 Sheet，且说明文案保持真实业务口径。
-        XCTAssertEqual(AppRoute.offlineStatus.noticeContent?.title, "离线内容")
-        XCTAssertTrue(AppRoute.offlineStatus.noticeContent?.message.contains("离线下载暂未开放") == true)
+    func testImportHelpExposesSheetNoticeWhileOfflineAndOtherRoutesNavigateDirectly() {
+        // 仅导入提示保留底部说明弹层；离线内容已升级为直连 OfflineCacheStore 的真实二级页。
         XCTAssertEqual(AppRoute.importHelp.noticeContent?.title, "导入提示")
         XCTAssertTrue(AppRoute.importHelp.noticeContent?.message.contains("Web 端") == true)
 
-        // 其余真实功能入口不应被当成说明弹层拦截。
-        for route in [AppRoute.dictionary, .learningHistory, .statistics, .notebook, .wordbook, .settings] {
+        // 离线内容与其余真实功能入口不应被当成说明弹层拦截。
+        for route in [AppRoute.dictionary, .learningHistory, .statistics, .notebook, .wordbook, .offlineStatus, .settings] {
             XCTAssertNil(route.noticeContent, "功能入口不应拦截为说明弹层：\(route.rawValue)")
         }
     }

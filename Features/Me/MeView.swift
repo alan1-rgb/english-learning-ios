@@ -13,11 +13,13 @@ struct MeView: View {
     /// 可选传入的切换学习 Tab 动作与今日摘要，供二级“学习历史”页的单词入口复用。
     let showStudy: (() -> Void)?
     let today: TodayModel?
+    /// 账号级离线缓存仓库：供二级「离线内容」真实页面直连读取与清空当前账号缓存。
+    let offlineCache: OfflineCacheStore?
 
     @StateObject private var overviewModel: MeOverviewModel
     /// 当调用方未注入外部 `navigationPath` 时回退使用的本机路径状态，保持既有调用点零改动兼容。
     @State private var localPath = NavigationPath()
-    /// 点击“离线内容”或“导入提示”时按原型弹出底部说明 Sheet，而不是推入空白占位页。
+    /// 点击“导入提示”等纯说明入口时弹出底部说明 Sheet；「离线内容」已走原生 NavigationLink 推入真实二级页。
     @State private var presentedNotice: AppNavigationNotice?
     /// 可选外部注入的 `NavigationPath` 绑定：由 `RootTabNavigationState` 持有，在不重建栈的前提下清空二级页面。
     private let externalNavigationPath: Binding<NavigationPath>?
@@ -36,7 +38,8 @@ struct MeView: View {
         today: TodayModel? = nil,
         navigationPath: Binding<NavigationPath>? = nil,
         resetSignal: Int = 0,
-        onNoticePresentedChange: ((Bool) -> Void)? = nil
+        onNoticePresentedChange: ((Bool) -> Void)? = nil,
+        offlineCache: OfflineCacheStore? = nil
     ) {
         self.client = client
         self.lessonsService = lessonsService
@@ -45,6 +48,7 @@ struct MeView: View {
         self.showChatHistory = showChatHistory
         self.showStudy = showStudy
         self.today = today
+        self.offlineCache = offlineCache
         self.externalNavigationPath = navigationPath
         self.resetSignal = resetSignal
         self.onNoticePresentedChange = onNoticePresentedChange
@@ -101,7 +105,8 @@ struct MeView: View {
                     showAllCourses: showAllCourses,
                     showChatHistory: showChatHistory,
                     showStudy: showStudy,
-                    today: today
+                    today: today,
+                    offlineCache: offlineCache
                 )
             }
             // 学习历史进入课文改为值类型 LessonsRoute，在「我的」导航栈统一注册以保持路径驱动一致性。
@@ -240,7 +245,7 @@ struct MeView: View {
         .accessibilityIdentifier("me.section.\(section.id)")
     }
 
-    /// 离线内容和导入提示弹出底部说明弹层；其余入口保持原生 NavigationLink 推入子页面。
+    /// 导入提示弹出底部说明弹层；离线内容及其他真实功能入口保持原生 NavigationLink 推入子页面。
     @ViewBuilder
     private func entryRow(_ entry: AppNavigationEntry) -> some View {
         if let notice = entry.route.noticeContent {

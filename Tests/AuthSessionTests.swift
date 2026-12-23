@@ -297,6 +297,78 @@ final class AuthSessionTests: XCTestCase {
         XCTAssertEqual(session.errorMessage, "无法读取安全存储，请解锁设备后重试。")
         XCTAssertTrue(harness.requests.isEmpty)
     }
+
+    func testLifecycleDrivesOfflineCacheBindRestoreAndReset() async throws {
+        let suiteName = "AuthSessionTests.Offline.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AuthSessionOffline-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let token = makeToken()
+        let loginResponse = try loginData(token: token)
+        let harness = try NetworkTestHarness { request in
+            if request.url?.path.hasSuffix("token-logout") == true {
+                return MockHTTPResponse(statusCode: 204)
+            }
+            return MockHTTPResponse(chunks: [loginResponse])
+        }
+
+        let origin = "https://auth-offline.example.invalid"
+        let tokenStore = InMemoryTokenStore()
+        let context = SessionContext()
+        let client = APIClient(
+            tokenStore: tokenStore,
+            session: harness.session,
+            baseURL: harness.baseURL.deletingLastPathComponent().deletingLastPathComponent(),
+            notificationCenter: NotificationCenter(),
+            sessionContext: context
+        )
+        let offlineCache = OfflineCacheStore(defaults: defaults, origin: origin, rootDirectory: root)
+        let session = AuthSession(
+            tokenStore: tokenStore,
+            service: AuthService(client: client),
+            sessionContext: context,
+            readingPreferences: TTSReadingPreferences(defaults: defaults, origin: origin),
+            lessonHistory: LessonHistoryStore(defaults: defaults, origin: origin),
+            offlineCache: offlineCache
+        )
+
+        // 1. 启动无 token：离线缓存保持未绑定。
+        await session.restore()
+        XCTAssertEqual(session.phase, .signedOut)
+        XCTAssertFalse(session.offlineCache.isBound)
+
+        // 2. 登录成功：同步激活账号级离线空间，且重启后可凭同一 token 恢复绑定。
+        await session.login(username: "learner", password: UUID().uuidString)
+        XCTAssertEqual(session.phase, .signedIn)
+        XCTAssertTrue(session.offlineCache.isBound)
+        let boundDirectory = try XCTUnwrap(session.offlineCache.currentAccountDirectoryURL())
+
+        let restartedOffline = OfflineCacheStore(defaults: defaults, origin: origin, rootDirectory: root)
+        let restartedSession = AuthSession(
+            tokenStore: tokenStore,
+            service: AuthService(client: client),
+            sessionContext: SessionContext(),
+            readingPreferences: TTSReadingPreferences(defaults: defaults, origin: origin),
+            lessonHistory: LessonHistoryStore(defaults: defaults, origin: origin),
+            offlineCache: restartedOffline
+        )
+        await restartedSession.restore()
+        XCTAssertEqual(restartedSession.phase, .signedIn)
+        XCTAssertTrue(restartedSession.offlineCache.isBound)
+        XCTAssertEqual(restartedSession.offlineCache.currentAccountDirectoryURL(), boundDirectory)
+
+        // 3. 401 过期或主动登出均立即解绑离线缓存，阻止旧账号数据暴露给下一账号。
+        await restartedSession.handleUnauthorized(
+            UnauthorizedRequest(authorization: "Bearer \(token)", sessionIdentifier: restartedSession.sessionIdentifier)
+        )
+        XCTAssertEqual(restartedSession.phase, .signedOut)
+        XCTAssertFalse(restartedSession.offlineCache.isBound)
+    }
 }
 
 /// 仅模拟安全存储的系统失败，登录网络仍通过 URLProtocol 测试完整编码、HTTP 与解码链路。
