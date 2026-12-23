@@ -74,8 +74,13 @@ final class RootTabLayoutTests: XCTestCase {
                     return false
                 }
                 let expectedFooterMaxY = self.safeAreaMaxY(of: controller, in: window)
-                return self.find("layout.bar", in: window) == nil &&
-                    abs(((try? self.frame("layout.footer", in: window).maxY) ?? 0) - expectedFooterMaxY) < 1
+                // 轮询期间使用非断言的 optionalFrame：视图短暂尚未挂载时只返回 nil 继续等待，
+                // 不能使用 try? frame(...)（其内部的 XCTUnwrap 会直接向 XCTest 记录失败）。
+                guard self.find("layout.bar", in: window) == nil,
+                      let footer = self.optionalFrame("layout.footer", in: window) else {
+                    return false
+                }
+                return abs(footer.maxY - expectedFooterMaxY) < 1
             }
             XCTAssertNil(self.find("layout.bar", in: window), "键盘上方不能再出现 TabBar")
             XCTAssertEqual(try self.frame("layout.footer", in: window).maxY,
@@ -109,7 +114,7 @@ final class RootTabLayoutTests: XCTestCase {
                 guard let nav = self.findNavigationController(in: controller),
                       nav.viewControllers.count == 1,
                       nav.transitionCoordinator == nil,
-                      let bar = try? self.frame("layout.bar", in: window) else {
+                      let bar = self.optionalFrame("layout.bar", in: window) else {
                     return false
                 }
                 return abs(bar.height - 62) < 1 &&
@@ -124,8 +129,11 @@ final class RootTabLayoutTests: XCTestCase {
                     return false
                 }
                 let expectedFooterMaxY = self.safeAreaMaxY(of: controller, in: window)
-                return self.find("layout.bar", in: window) == nil &&
-                    abs(((try? self.frame("layout.footer", in: window).maxY) ?? 0) - expectedFooterMaxY) < 1
+                guard self.find("layout.bar", in: window) == nil,
+                      let footer = self.optionalFrame("layout.footer", in: window) else {
+                    return false
+                }
+                return abs(footer.maxY - expectedFooterMaxY) < 1
             }
             XCTAssertNil(self.find("layout.bar", in: window))
             XCTAssertEqual(try self.frame("layout.footer", in: window).maxY,
@@ -154,9 +162,12 @@ final class RootTabLayoutTests: XCTestCase {
                     return false
                 }
                 let expectedFooterMaxY = self.safeAreaMaxY(of: controller, in: window)
-                return self.find("layout.dictation", in: window) == nil &&
-                    self.find("layout.bar", in: window) == nil &&
-                    abs(((try? self.frame("layout.footer", in: window).maxY) ?? 0) - expectedFooterMaxY) < 1
+                guard self.find("layout.dictation", in: window) == nil,
+                      self.find("layout.bar", in: window) == nil,
+                      let footer = self.optionalFrame("layout.footer", in: window) else {
+                    return false
+                }
+                return abs(footer.maxY - expectedFooterMaxY) < 1
             }
             // 主动跨过 RootTabLayout 的 50ms 防抖恢复窗口，验证返回阅读页后不会在防抖到期时误把底栏重新弹出。
             try await Task.sleep(nanoseconds: 100_000_000)
@@ -171,7 +182,7 @@ final class RootTabLayoutTests: XCTestCase {
                 guard let nav = self.findNavigationController(in: controller),
                       nav.viewControllers.count == 1,
                       nav.transitionCoordinator == nil,
-                      let bar = try? self.frame("layout.bar", in: window) else {
+                      let bar = self.optionalFrame("layout.bar", in: window) else {
                     return false
                 }
                 return abs(bar.height - 62) < 1 &&
@@ -193,7 +204,7 @@ final class RootTabLayoutTests: XCTestCase {
             // 先确认内容和底栏都已完成首次挂载，避免首帧尚未渲染时误把 nil 当成“已隐藏”。
             try await self.waitUntil(window, stage: "防抖测试初始挂载可见底栏") {
                 guard self.find("layout.content", in: window) != nil,
-                      let bar = try? self.frame("layout.bar", in: window) else { return false }
+                      let bar = self.optionalFrame("layout.bar", in: window) else { return false }
                 return abs(bar.height - 58) < 1 &&
                     abs(bar.maxY - (window.bounds.maxY - window.safeAreaInsets.bottom)) < 1
             }
@@ -218,7 +229,7 @@ final class RootTabLayoutTests: XCTestCase {
             // 最终真正结束隐藏后，底栏应在防抖窗口结束后恢复并贴住安全区上沿。
             state.hidesBar = false
             try await self.waitUntil(window, stage: "真正释放隐藏偏好后恢复底栏") {
-                guard let bar = try? self.frame("layout.bar", in: window) else { return false }
+                guard let bar = self.optionalFrame("layout.bar", in: window) else { return false }
                 return abs(bar.height - 58) < 1 &&
                     abs(bar.maxY - (window.bounds.maxY - window.safeAreaInsets.bottom)) < 1
             }
@@ -275,13 +286,15 @@ final class RootTabLayoutTests: XCTestCase {
     /// 完整拆除测试窗口：
     /// 1. 若存在未结束的导航转场动画，先等其自然收尾；
     /// 2. 将 `UIHostingController` 内容替换为空视图并刷新一帧，触发 SwiftUI `onDisappear` 与异步任务取消；
-    /// 3. 隐藏窗口（由 UIKit 自动交出 keyWindow）、解绑根控制器与 Scene，避免跨用例产生 Unbalanced appearance transitions 告警或崩溃。
+    /// 3. 先隐藏窗口并让出一帧，让 UIKit 成对完成 `viewWillDisappear` / `viewDidDisappear` 生命周期，
+    ///    再解绑根控制器与 Scene，避免同步打断 appearance transition 产生 Unbalanced 告警或崩溃。
     private func tearDownHost(_ window: UIWindow, controller: UIHostingController<AnyView>) async {
         await waitForIdleNavigationTransitions(in: controller, window: window)
         controller.rootView = AnyView(EmptyView())
         window.layoutIfNeeded()
         await yieldMainFrame()
         window.isHidden = true
+        await yieldMainFrame()
         window.rootViewController = nil
         window.windowScene = nil
         await yieldMainFrame()
@@ -311,8 +324,19 @@ final class RootTabLayoutTests: XCTestCase {
         controller.view.convert(controller.view.safeAreaLayoutGuide.layoutFrame, to: window).maxY
     }
 
+    /// 断言式查询测量点在窗口坐标系中的 frame：仅用于布局收敛后的最终断言；
+    /// 若在 `waitUntil` 轮询阶段使用，请改用不会记录失败的 `optionalFrame(_:in:)`。
     private func frame(_ identifier: String, in window: UIWindow) throws -> CGRect {
         let view = try XCTUnwrap(find(identifier, in: window))
+        return view.convert(view.bounds, to: window)
+    }
+
+    /// 非断言地查询测量点在窗口坐标系中的 frame：
+    /// 专供 `waitUntil` 轮询条件和超时诊断日志使用。
+    /// 说明：Swift XCTest 的 `XCTUnwrap` 在值为 `nil` 时会先向当前用例写入一条失败记录再抛出异常，
+    /// 即使外层写了 `try?` 也无法撤销这条失败记录；因此轮询视图是否已挂载时必须用普通可选返回。
+    private func optionalFrame(_ identifier: String, in window: UIWindow) -> CGRect? {
+        guard let view = find(identifier, in: window) else { return nil }
         return view.convert(view.bounds, to: window)
     }
 
@@ -374,10 +398,8 @@ final class RootTabLayoutTests: XCTestCase {
         matches: (CGRect, CGRect) -> Bool
     ) async throws {
         try await waitUntil(window, stage: stage, timeout: timeout) {
-            guard let footerView = self.find("layout.footer", in: window),
-                  let barView = self.find("layout.bar", in: window) else { return false }
-            let footer = footerView.convert(footerView.bounds, to: window)
-            let bar = barView.convert(barView.bounds, to: window)
+            guard let footer = self.optionalFrame("layout.footer", in: window),
+                  let bar = self.optionalFrame("layout.bar", in: window) else { return false }
             return footer.height > 0 && bar.height > 0 && matches(footer, bar)
         }
     }
@@ -401,7 +423,8 @@ final class RootTabLayoutTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         // 超时只输出布局尺寸与导航栈深度，不包含账号或网络数据，便于区分系统栏留白、根底栏占位与转场滞留。
-        print("布局诊断 stage=\(stage) attempts=\(attempts) window=\(window.bounds) safe=\(window.safeAreaInsets) footer=\(String(describing: try? frame("layout.footer", in: window))) bar=\(String(describing: try? frame("layout.bar", in: window)))")
+        // 这里同样使用非断言的 optionalFrame，避免超时诊断打印本身再额外追加两条 XCTUnwrap 失败。
+        print("布局诊断 stage=\(stage) attempts=\(attempts) window=\(window.bounds) safe=\(window.safeAreaInsets) footer=\(String(describing: optionalFrame("layout.footer", in: window))) bar=\(String(describing: optionalFrame("layout.bar", in: window)))")
         if let root = window.rootViewController { logLayout(root) }
         XCTFail("SwiftUI 布局未在时限内达到预期的边界关系（阶段：\(stage)）")
         throw CancellationError()
