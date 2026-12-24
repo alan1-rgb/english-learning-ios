@@ -4,6 +4,17 @@ name: 未签名 IPA 与 SideStore 分发
 # 不监听 pull_request：PR 阶段只做本地校验，合入后由维护者手动验证真实 iOS 构建。
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner（留空使用仓库变量或默认值）'
+        required: false
+        default: macos-26
+        type: choice
+        options:
+          - macos-26
+          - macos-26-intel
+          - macos-15-intel
+          - macos-15
   push:
     tags:
       - 'v*'
@@ -22,7 +33,8 @@ jobs:
     name: 归档并打包未签名 IPA
     # macos-15 的 arm64 托管 runner 曾因容量不足而未能领取任务；迁移镜像但保留 arm64 架构。
     # 下方按默认 Xcode 的 Simulator SDK 匹配预装 runtime，不绑定具体的 iOS 版本。
-    runs-on: macos-26
+    # 优先使用手动输入，其次使用仓库 Variables 的 MACOS_RUNNER，最后回退到 macos-26。
+    runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - name: 检出源码

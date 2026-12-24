@@ -149,8 +149,10 @@ xcodebuild test \
 
 ### 构建与发布规则
 
-工作流：[`.github/workflows/ios-ipa.yml`](.github/workflows/ios-ipa.yml)。使用 `macos-26` arm64 runner 自带的默认 Xcode，在日志中记录 Xcode / XcodeGen 版本，安装 XcodeGen 后从 `project.yml` 生成工程。
+工作流：[`.github/workflows/ios-ipa.yml`](.github/workflows/ios-ipa.yml)。默认使用 `macos-26` runner，在日志中记录 Xcode / XcodeGen 版本，安装 XcodeGen 后从 `project.yml` 生成工程。
 
+- **macOS runner 配置**：三个 macOS workflow（IPA、XCTest、Simulator 截图）的 job 都使用 `inputs.runner || vars.MACOS_RUNNER || 默认值`。可在仓库 Settings → Secrets and variables → Actions → Variables 中设置 `MACOS_RUNNER`，全局切换 runner 池；也可以在支持手动运行的 workflow 中临时选择 `macos-26`、`macos-26-intel`、`macos-15-intel` 或 `macos-15`。优先级是 **手动输入 `inputs.runner` > 仓库变量 `MACOS_RUNNER` > 各 workflow 默认值**；push/PR 触发时没有输入值，会自动回落到仓库变量或默认值。IPA 和截图默认值为 `macos-26`，XCTest 默认值为 `macos-15-intel`。
+- **设备与架构说明**：工程的 deployment target 是 iOS 16.0+，因此 iPhone 13 属于支持的真机型号；Simulator 截图手动运行时可将机型填写为 `iPhone 13`（前提是所选 runner 镜像提供该 runtime）。runner 使用 Intel 还是 arm64 不改变真机归档目标：Intel runner 打包出的 IPA 同样是 arm64 真机包，不是 Simulator 包。
 - **手动构建**：文件先合入默认分支 `main`，再进入 GitHub → Actions →「未签名 IPA 与 SideStore 分发」→ Run workflow，选择需要构建的分支。分支构建使用 `project.yml` 的 `MARKETING_VERSION`；手动选择 tag 时使用 tag 中的版本。两者都只上传 `unsigned-ipa` artifact，不发布 Release、不生成 source。
 - **tag 发布**：推送 `v*` tag 会触发工作流；实际接受的格式是 `vX.Y.Z`，例如 `v0.1.0`。不接受 `v1`、前导零或 `v1.0.0-beta`。tag 必须指向已经包含 workflow 和脚本的提交。tag 数字部分覆盖 `MARKETING_VERSION`，`CURRENT_PROJECT_VERSION` 使用 Actions run number；IPA 内部版本和 source 版本因此保持一致。
 - **未签名归档**：使用 `xcodebuild archive`、`generic/platform=iOS` 和 `CODE_SIGNING_ALLOWED=NO`，同时清空签名身份与团队。不使用要求签名配置的 `-exportArchive`，而是把 archive 内的 `.app` 放入 `Payload/`，用 macOS `ditto` 保留执行权限并生成 `unsigned.ipa`。

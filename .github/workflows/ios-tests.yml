@@ -8,6 +8,16 @@ on:
   # 允许维护者手动运行全量（默认）、按与 main 差异增量，或指定测试类的 XCTest。
   workflow_dispatch:
     inputs:
+      runner:
+        description: 'macOS runner（留空使用仓库变量或默认值）'
+        required: false
+        default: macos-15-intel
+        type: choice
+        options:
+          - macos-26
+          - macos-26-intel
+          - macos-15-intel
+          - macos-15
       scope:
         description: '测试范围：full（全量，默认）/ incremental（按与 main 差异增量）/ custom（指定测试类）'
         required: false
@@ -43,7 +53,8 @@ jobs:
   test:
     # 使用 Intel 托管机器避开 macOS arm64 容量不足造成的长时间排队；
     # 下方仍按已安装 SDK 动态创建 Simulator，执行对应范围的 XCTest，不涉及 IPA。
-    runs-on: macos-15-intel
+    # 优先使用手动输入，其次使用仓库 Variables 的 MACOS_RUNNER，最后回退到 macos-15-intel。
+    runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-15-intel' }}
     # 全量 1240+ 用例在 Intel 托管机上编译加串行执行约需 20~26 分钟，留足余量避免收尾阶段误超时。
     timeout-minutes: 45
     steps:
