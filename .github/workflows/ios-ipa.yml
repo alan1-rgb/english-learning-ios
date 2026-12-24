@@ -35,7 +35,9 @@ jobs:
     # 下方按默认 Xcode 的 Simulator SDK 匹配预装 runtime，不绑定具体的 iOS 版本。
     # 优先使用手动输入，其次使用仓库 Variables 的 MACOS_RUNNER，最后回退到 macos-26。
     runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-26' }}
-    timeout-minutes: 30
+    # timeout-minutes 限制单个 CI 任务的最长运行时间，超时后 GitHub Actions 会自动取消任务。
+    # 本任务包含工程生成、全量 XCTest 单元测试和真机归档；在 macos-26-intel 等 runner 上全量测试可能跑满 30 分钟而被取消，因此放宽至 60 分钟。
+    timeout-minutes: 60
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
