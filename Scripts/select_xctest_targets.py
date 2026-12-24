@@ -1,11 +1,16 @@
 """根据 Git 变更文件自动选择本次 CI 需要执行的 XCTest 测试类。
 
 设计原则（Fail-Safe / 宁可多跑，绝不漏测）：
-1. Level 1（强制全量）：修改了 Core/App/Resources 共享层、project.yml、测试工作流、
-   本脚本/校验脚本、全局网络夹具 MockURLProtocol.swift，或命中了任何未知路径、
-   git diff 执行失败、非手动模式变更为空时，全部安全回退到全量测试（scope=full）。
-2. Level 2（忽略列表）：纯文档与非 XCTest 工具脚本变更不扩展测试；如果整次变更
-   全部落在忽略列表内，则运行最小冒烟测试（scope=smoke，仅 EnglishLearningTests）。
+1. Level 1（强制全量）：修改了 Core/App/Resources 共享层、任意 .xcassets 资源目录、
+   project.yml、测试工作流、本脚本/校验脚本、全局网络夹具 MockURLProtocol.swift，
+   或命中了任何未知路径、git diff 执行失败、非手动模式变更为空时，
+   全部安全回退到全量测试（scope=full，skip_xctest=False）。
+2. Level 2（纯文档与非 XCTest 工具忽略列表）：docs/**、Docs/**、Documentation/** 下的
+   Markdown 与图片等文档资产（如 docs/design/*.md、docs/design/assets/*.png/.jpg），
+   仓库根目录与 .github/ 下的 *.md 文档，以及不参与 XCTest 的独立工具/工作流变更，
+   不会扩展测试范围；如果整次变更全部落在忽略列表内，则判定为 scope=smoke 且
+   skip_xctest=True，CI 跳过 macOS 工程生成、模拟器创建与 XCTest 执行。
+   注意：App 内的 Assets.xcassets 图片及非文档目录图片属于代码/未知资源，绝不能跳过。
 3. Level 3（Feature 模块映射）：修改 Features/<Module>/** 时，展开为该模块的直接测试
    文件 + 跨模块联动测试文件，并解析这些 Swift 文件内声明的全部 XCTestCase 类名。
 4. Level 4（Tests 直接变更与聚合收敛）：修改含 XCTestCase 的测试文件时直接提取其类名；
@@ -31,16 +36,14 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 # Xcode 工程中唯一的单元测试 target 名称（对应 project.yml 中的 EnglishLearningTests）
 TEST_TARGET_NAME = "EnglishLearningTests"
 
-# 纯文档等忽略变更时运行的最小冒烟测试类（保证工程可编译且满足 total > 0 门禁）
-SMOKE_TEST_CLASS = "EnglishLearningTests"
-
 # 当去重后的选中 XCTestCase 类数占比达到或超过此阈值时，自动升级为全量执行，
 # 避免命令行参数过长及收益倒挂。
 FULL_UPGRADE_RATIO = 0.65
 
 # ---------------------------------------------------------------------------
 # Level 1：强制全量回退规则
-# 只要 diff 中任意一个文件命中下方前缀或精确路径，就直接回退到 scope = "full"。
+# 只要 diff 中任意一个文件命中下方前缀、精确路径或任意 .xcassets 资源目录，
+# 就直接回退到 scope = "full"，绝不跳过 XCTest。
 # ---------------------------------------------------------------------------
 FORCE_FULL_PREFIXES: Tuple[str, ...] = (
     "Core/",
@@ -57,13 +60,31 @@ FORCE_FULL_FILES: frozenset[str] = frozenset({
 })
 
 # ---------------------------------------------------------------------------
-# Level 2：忽略列表（纯文档与不参与 XCTest 的独立工具/工作流）
-# 如果所有变更文件都命中这里，最终进入 scope = "smoke"。
+# Level 2：忽略列表（纯文档资产与不参与 XCTest 的独立工具/工作流）
+# 如果所有变更文件都命中这里，最终进入 scope = "smoke" 且 skip_xctest = True，
+# 让 CI 仅做静态校验并跳过耗时的 macOS 构建和 XCTest 执行。
 # ---------------------------------------------------------------------------
+# 纯文档目录前缀（不区分大小写）：这些目录均不在 project.yml 的任何编译或打包目标内，
+# 其下的 Markdown 文档与设计图片（如 docs/design/*.md、docs/design/assets/*.png/.jpg）
+# 都属于纯文档资产。注意：图片跳过严格限定在这些文档目录内，不能放行 App 资源图片。
+DOC_DIR_PREFIXES: Tuple[str, ...] = (
+    "docs/",
+    "documentation/",
+)
+
+# 兼容保留的显式文档目录前缀清单（便于阅读与排查）
 IGNORED_PREFIXES: Tuple[str, ...] = (
     "Docs/",
     "docs/",
     "Documentation/",
+)
+
+# 仓库根目录与 .github/ 下允许按纯文档判定的 Markdown 扩展名（不区分大小写）。
+# 注意：Features/、App/、Core/、Resources/、Tests/ 下的文件不走此规则，
+# 防止把可能被 XcodeGen 打包进 App Bundle 的文件误判为纯文档。
+ROOT_MARKDOWN_EXTENSIONS: Tuple[str, ...] = (
+    ".md",
+    ".markdown",
 )
 
 IGNORED_FILES: frozenset[str] = frozenset({
@@ -656,18 +677,59 @@ def load_changed_entries_from_file(path: Path) -> List[ChangedEntry]:
     return entries
 
 
+def _is_asset_catalog_path(path: str) -> bool:
+    """判断路径是否位于任意 Xcode Asset Catalog（*.xcassets）目录内。
+
+    为什么单独做这个检查？
+    因为 iOS 的 AppIcon、配色表和业务图片都存放在 Assets.xcassets 中（通常是 .png/.jpg/.json），
+    它们会直接参与 App 编译和打包，属于代码资源而非文档图片，任何情况下都不能跳过 XCTest。
+    """
+    return any(segment.lower().endswith(".xcassets") for segment in path.split("/"))
+
+
 def _is_force_full_path(path: str) -> bool:
     """判断路径是否直接命中 Level 1 强制全量规则。"""
+    # 任意位置的 .xcassets 资源目录均视为代码资源，优先级高于文档规则，强制触发全量测试
+    if _is_asset_catalog_path(path):
+        return True
     if path in FORCE_FULL_FILES:
         return True
     return any(path.startswith(prefix) for prefix in FORCE_FULL_PREFIXES)
 
 
+def _is_doc_only_path(path: str) -> bool:
+    """判断路径是否属于不参与 App 编译的纯文档或文档图片资产。
+
+    判定口径（遵循 Fail-Safe 原则，只放行确定不会进入 Xcode 编译的文档位置）：
+    1. 若路径含 .xcassets，直接返回 False（双保险，确保代码图片永不误判为文档）。
+    2. 位于 docs/**、Docs/**、Documentation/**（不区分大小写）下的所有文档与文档图片
+       （例如 docs/design/*.md、docs/design/assets/*.png/.jpg/.jpeg/.webp/.svg 等）。
+    3. 位于仓库根目录（路径不含斜杠）或 .github/ 目录下的 Markdown 文档（*.md / *.markdown）。
+    4. 其他位置（如 Resources/、App/、Core/、Features/、Tests/ 或未知目录）里的图片或文档
+       一律不在此放行，交由后续模块映射或未知路径全量回退处理。
+    """
+    if _is_asset_catalog_path(path):
+        return False
+
+    lower = path.lower()
+    # 规则 1：纯文档目录树（覆盖 docs/design/*.md、docs/design/assets/*.png/.jpg 等全部文档资产）
+    if lower.startswith(DOC_DIR_PREFIXES):
+        return True
+
+    # 规则 2：仓库根目录或 .github/ 下的纯 Markdown 说明文档（如 CHANGELOG.md、PR 模板等）
+    is_root_file = "/" not in lower
+    is_github_meta_file = lower.startswith(".github/")
+    if (is_root_file or is_github_meta_file) and lower.endswith(ROOT_MARKDOWN_EXTENSIONS):
+        return True
+
+    return False
+
+
 def _is_ignored_path(path: str) -> bool:
-    """判断路径是否命中 Level 2 忽略规则。"""
+    """判断路径是否命中 Level 2 忽略规则（纯文档资产或非 XCTest 工具/工作流）。"""
     if path in IGNORED_FILES:
         return True
-    return any(path.startswith(prefix) for prefix in IGNORED_PREFIXES)
+    return _is_doc_only_path(path)
 
 
 def parse_custom_only_testing(
@@ -769,16 +831,19 @@ def build_test_plan(
         reason: str,
         selected_classes: Sequence[str],
         only_testing_args: Sequence[str],
+        skip_xctest: bool = False,
         force_full_triggers: Sequence[str] = (),
         ignored_files: Sequence[str] = (),
         matched_modules: Sequence[str] = (),
         selected_test_files: Sequence[str] = (),
     ) -> Dict[str, object]:
-        # full 模式下不传 -only-testing，因此将 test_class_count 记为全仓总类数方便直观展示
+        # full 模式下不传 -only-testing，因此将 test_class_count 记为全仓总类数方便直观展示；
+        # smoke 跳过模式下 selected_classes 为空，test_class_count 如实记为 0。
         effective_class_count = total_class_count if scope == "full" else len(selected_classes)
         return {
             "mode": mode,
             "scope": scope,
+            "skip_xctest": bool(skip_xctest),
             "reason": reason,
             "base_ref": base_ref,
             "head_ref": head_ref,
@@ -938,24 +1003,22 @@ def build_test_plan(
             ignored_files=ignored_files,
         )
 
-    # 全部变更均命中忽略列表 → 进入最小冒烟模式（scope=smoke）
+    # 全部变更均命中忽略列表（纯文档资产或非 XCTest 工具）→ 进入 scope=smoke 并跳过 XCTest
+    # 说明：相比之前在 macOS 上仍需执行 xcodegen + 模拟器 + 编译全量工程来跑 1 个测试类，
+    # 跳过 XCTest 可让纯文档 PR 在前置静态校验通过后立即完成，省掉 20+ 分钟 macOS runner 耗时。
     if not selected_classes and ignored_files:
-        if SMOKE_TEST_CLASS not in known_classes:
-            return make_plan(
-                scope="full",
-                reason=f"冒烟测试类 {SMOKE_TEST_CLASS} 不存在，安全回退全量 XCTest。",
-                selected_classes=[],
-                only_testing_args=[],
-                ignored_files=ignored_files,
-            )
-        smoke_arg = f"-only-testing:{TEST_TARGET_NAME}/{SMOKE_TEST_CLASS}"
+        unique_ignored_count = len(set(ignored_files))
         return make_plan(
             scope="smoke",
-            reason=f"全部 {len(set(ignored_files))} 个变更文件均属于文档或非 XCTest 工具，仅执行冒烟测试 {SMOKE_TEST_CLASS}。",
-            selected_classes=[SMOKE_TEST_CLASS],
-            only_testing_args=[smoke_arg],
+            skip_xctest=True,
+            reason=(
+                f"全部 {unique_ignored_count} 个变更文件均属于纯文档资产或非 XCTest 工具，"
+                "判定为 scope=smoke，跳过 macOS XCTest 构建与执行。"
+            ),
+            selected_classes=[],
+            only_testing_args=[],
             ignored_files=ignored_files,
-            selected_test_files=["EnglishLearningTests.swift"],
+            selected_test_files=[],
         )
 
     # 兜底：理论上不会出现既无触发又无选中又无忽略的情况，保险起见回退全量
@@ -1007,19 +1070,23 @@ def render_markdown_summary(plan: Dict[str, object]) -> str:
     """生成写入 $GITHUB_STEP_SUMMARY 的 Markdown 摘要。"""
     scope = str(plan["scope"])
     mode = str(plan["mode"])
+    skip_xctest = bool(plan.get("skip_xctest", False))
     reason = str(plan["reason"])
     parallel_workers = str(plan.get("parallel_workers", "1"))
     changed_files: List[str] = list(plan.get("changed_files", []))  # type: ignore[arg-type]
     force_full_triggers: List[str] = list(plan.get("force_full_triggers", []))  # type: ignore[arg-type]
+    ignored_files: List[str] = list(plan.get("ignored_files", []))  # type: ignore[arg-type]
     matched_modules: List[str] = list(plan.get("matched_modules", []))  # type: ignore[arg-type]
     selected_classes: List[str] = list(plan.get("selected_test_classes", []))  # type: ignore[arg-type]
     test_class_count = int(plan.get("test_class_count", 0))  # type: ignore[arg-type]
     total_class_count = int(plan.get("total_test_class_count", 0))  # type: ignore[arg-type]
 
+    skip_label = "是（仅执行前置静态校验，跳过 macOS 工程生成与 XCTest）" if skip_xctest else "否"
     lines = [
         "### XCTest 范围判定",
         "",
         f"- **生效范围 (`scope`)**：`{scope}`（触发模式：`{mode}`，并发模拟器：`{parallel_workers}`）",
+        f"- **跳过 XCTest (`skip_xctest`)**：{skip_label}",
         f"- **判定原因**：{reason}",
         f"- **变更文件数**：{len(changed_files)}",
         f"- **计划测试类数**：{test_class_count} / {total_class_count}",
@@ -1028,6 +1095,14 @@ def render_markdown_summary(plan: Dict[str, object]) -> str:
     if matched_modules:
         modules_text = ", ".join(f"`{m}`" for m in matched_modules)
         lines.append(f"- **命中 Feature 模块**：{modules_text}")
+
+    if skip_xctest and ignored_files:
+        lines.append("")
+        lines.append("**判定为纯文档/非 XCTest 忽略的文件**：")
+        for item in ignored_files[:20]:
+            lines.append(f"- `{item}`")
+        if len(ignored_files) > 20:
+            lines.append(f"- … 其余 {len(ignored_files) - 20} 个文件")
 
     if force_full_triggers:
         lines.append("")
@@ -1066,6 +1141,8 @@ def write_github_outputs(
     single_line_reason = " ".join(str(plan["reason"]).splitlines()).strip()
     pairs = {
         "scope": str(plan["scope"]),
+        # 布尔值统一输出小写 true/false，方便 GitHub Actions 表达式直接比较
+        "skip_xctest": "true" if plan.get("skip_xctest") else "false",
         "test_class_count": str(plan["test_class_count"]),
         "total_test_class_count": str(plan["total_test_class_count"]),
         "reason": single_line_reason,
