@@ -42,9 +42,9 @@ concurrency:
 jobs:
   screenshot:
     name: 起 Simulator 并截取全页面截图
-    # 与 ios-ipa.yml 一致用 arm64 runner，产出的模拟器 .app 也是 arm64，
-    # 之后可直接上传 Appetize 等云模拟器手动点；Intel runner 的 x86_64 包不通用。
-    runs-on: macos-15
+    # 与 IPA workflow 一样迁离曾出现容量不足的 macos-15 arm64 runner。
+    # 保留 arm64 架构，确保打包的模拟器 .app 仍可用于 Appetize 等 arm64 云模拟器。
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: 检出源码

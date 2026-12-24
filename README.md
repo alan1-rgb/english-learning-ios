@@ -149,7 +149,7 @@ xcodebuild test \
 
 ### 构建与发布规则
 
-工作流：[`.github/workflows/ios-ipa.yml`](.github/workflows/ios-ipa.yml)。使用 `macos-15` runner 自带的默认 Xcode，在日志中记录 Xcode / XcodeGen 版本，安装 XcodeGen 后从 `project.yml` 生成工程。
+工作流：[`.github/workflows/ios-ipa.yml`](.github/workflows/ios-ipa.yml)。使用 `macos-26` arm64 runner 自带的默认 Xcode，在日志中记录 Xcode / XcodeGen 版本，安装 XcodeGen 后从 `project.yml` 生成工程。
 
 - **手动构建**：文件先合入默认分支 `main`，再进入 GitHub → Actions →「未签名 IPA 与 SideStore 分发」→ Run workflow，选择需要构建的分支。分支构建使用 `project.yml` 的 `MARKETING_VERSION`；手动选择 tag 时使用 tag 中的版本。两者都只上传 `unsigned-ipa` artifact，不发布 Release、不生成 source。
 - **tag 发布**：推送 `v*` tag 会触发工作流；实际接受的格式是 `vX.Y.Z`，例如 `v0.1.0`。不接受 `v1`、前导零或 `v1.0.0-beta`。tag 必须指向已经包含 workflow 和脚本的提交。tag 数字部分覆盖 `MARKETING_VERSION`，`CURRENT_PROJECT_VERSION` 使用 Actions run number；IPA 内部版本和 source 版本因此保持一致。
