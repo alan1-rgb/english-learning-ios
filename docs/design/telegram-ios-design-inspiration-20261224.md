@@ -5,7 +5,7 @@
 - **核心资料来源**：
   1. **官方源码**：`github.com/TelegramMessenger/Telegram-iOS`（稀疏检出 commit `4334a025cfdfcbf10ed5d98d5f07914797e7c19f`，覆盖 `TelegramPresentationData`、`Display`、`ComponentFlow`、`TabBarUI`、`ContextUI`、`ChatListUI`、`ItemListUI`、`AvatarNode`、`UndoUI` 及 `TelegramUI/Components` 下材质/TabBar/导航/长按 Morph 子模块）。
   2. **App Store 公开预览图**：Telegram Messenger iOS `v13.5.1`（发布于 2026-12-14，通过公开 iTunes Lookup `id=686449807` 获取），精选 5 张已落盘至 `docs/design/assets/`。
-  3. **Figma 社区公开参考**：社区文件 `1342906900898425723`（作者 Nursey，[Figma Community 链接](https://www.figma.com/community/file/1342906900898425723)）。**注**：该文件为非官方爱好者基于 Telegram 26/2 临摹作品，仅作为社区视觉参考，本文所有具体色值、尺寸与动效数值均以官方源码实测为准，并与之交叉核验。
+  3. **Figma 社区公开参考（已实测内部数据）**：社区文件 `1342906900898425723`（作者 Nursey，[Figma Community 链接](https://www.figma.com/community/file/1342906900898425723)，许可 `CC BY 4.0`，322 likes / 11.2k users）。**注**：该文件为非官方爱好者基于 Telegram 26/2（更新至 2026-05-04）临摹作品，已通过已登录 Figma 编辑器提取其内部 29 个页面、23 个组件分类（1231 个组件）、77 个 Variables（`Colors` 61 + `Kit` 16）及关键组件尺寸，详见第 6 章逐项对照；**凡与官方源码存在差异处，均以官方源码为准**。
 
 ---
 
@@ -327,7 +327,85 @@ Telegram 绝不把 `UIImpactFeedbackGenerator(.medium)` 一刀切到底，而是
 
 ---
 
-## 六、参考来源索引
+## 六、Figma UI Kit 内部数据补充
+
+本章节基于 2026-12-24 通过 Playwright 登录 Figma 编辑器实测打开社区文件 `1342906900898425723`（*Telegram IOS UI Kit* by Nursey，协议 `CC BY 4.0`，作者自述“This UI Kit based on 26/2 Telegram version / not official, created by an enthusiast”）内部副本所提取的第一手页面、变量、样式、组件与节点尺寸数据，并与本文第 1～4 章的 Telegram-iOS 官方源码真值逐项对照。**重要原则：该文件为非官方爱好者临摹稿，凡与官方源码存在差异处，一律以官方源码为准。**
+
+### 6.1 内部截图与结构总览
+
+| 序号 | Figma 内部实测截图 | 观察内容与采集位置 | 出处 |
+| :-: | :-: | :--- | :--- |
+| F1 | ![Figma 编辑器总览与 Styles 面板](assets/figma-telegram-uikit-editor-overview.png) | **编辑器总览与右侧 Styles 面板**：展示左侧 Pages / Assets / Variables 结构，以及右侧 12 组 iOS Typography `Text styles`（Large Title ～ Caption2 + Symbols）与 `Color styles`。 | Figma 社区文件 `1342906900898425723`（Nursey，2026-12-24 实测） |
+| F2 | ![Figma Colors 变量表（61 项）](assets/figma-telegram-uikit-variables.png) | **`Colors` 变量集合（61 项）**：包含 `Light`、`Dark`、`IC - Light`（增强对比浅色）、`IC - Dark`（增强对比深色）4 套 Mode，覆盖 Accents / Backgrounds / Fills / Grays / Labels / Separators / Miscellaneous。 | Figma 社区文件 `1342906900898425723` Variables → `Colors` |
+| F3 | ![Figma Kit 变量表与 Liquid Glass 参数（16 项）](assets/figma-telegram-uikit-variables-kit.png) | **`Kit` 变量集合（16 项）**：包含组件框架辅助色、`Scroll Edge Effect Blur Radius = 10` 及 7 项 Figma Liquid Glass 模拟物理参数（Light Angle / Opacity / Refraction / Depth / Dispersion / Frost / Splay）。 | Figma 社区文件 `1342906900898425723` Variables → `Kit` |
+| F4 | ![Figma Lists 组件源页](assets/figma-telegram-uikit-lists-components.png) | **`Lists` 组件源页**：包含 `Row - Chats`、`Row with Swipe Actions`（三圆钮左/右滑操）、`Row`、`Row - Button`、`Section Title`、`Grouped Table Footer`、`Header`、`Index Bar` 与 `_Separator` 等原子子件。 | Figma 社区文件 `1342906900898425723` Page `Lists` |
+| F5 | ![Figma Chat List Examples 示例页](assets/figma-telegram-uikit-chatlist-examples.png) | **`Chat List Examples` 页面**：集中展示带底栏 Tab、编辑多选态、长按上下文菜单（Contextual Menu）、Stories + 归档行以及搜索展开态 5 组 `402×874`（iPhone 16 Pro）整屏范例。 | Figma 社区文件 `1342906900898425723` Page `Chat List Examples` |
+
+### 6.2 页面结构与组件清单（29 页 / 23 分类 / 1231 个组件）
+
+实测 `Pages` 面板共 **29 个页面**，`Assets → Created in this file` 共注册 **1231 个组件**，采用双套图标字体（Apple SF Symbols + 作者自制 600+ 字符的 `iostgico` 字体）：
+
+- **展示与指引页（6 页）**：`Cover`、`Getting Started`、`General`（默认页面与聊天场景合集）、`Chat List Examples`、`Chat Examples`、`Gifts Examples`。
+- **组件源页 / 组件分类（23 类）**：
+  - **基础资源与材质（6 类）**：`App Icons`、`Backgrounds`、`Emoji`、`Sources`、`Materials`、`System`
+  - **导航与容器（6 类）**：`Tab Bars`、`Toolbars`、`Folders`、`Sheets`、`Action Sheets`、`Page Controls`
+  - **列表与消息核心（4 类）**：`Lists`、`Messages`、`Contextual Menus`、`Menus`
+  - **表单与控件（6 类）**：`Buttons`、`Text Fields`、`Toggles`、`Sliders`、`Alerts`、`Keyboards`
+  - **内部脚手架（1 类）**：`_Kit Helpers`
+- **文本样式体系（12 组 `Text styles`）**：`Large Title`、`Title1`、`Title2`、`Title3`、`Headline`、`Body`、`Callout`、`Subheadline`、`Footnote`、`Caption1`、`Caption2`、`Symbols`（直接沿用 Apple iOS Dynamic Type 命名阶梯）。
+
+### 6.3 配色变量提取（`Colors` 61 项）与官方源码逐项对照
+
+关键发现：该 UI Kit 的 `Colors` 变量表本质上**直接继承 Apple iOS 26/27 HIG 系统色板**（4 模式：`Light` / `Dark` / `IC - Light` / `IC - Dark`），并非逐一抄录 Telegram-iOS 源码中的 `DefaultDayPresentationTheme` / `DefaultDarkPresentationTheme`。以下列出核心语义变量并与官方源码逐项比对：
+
+| 语义角色 | Figma 变量路径 | Figma `Light` / `Dark` | Figma 高对比 `IC-Light` / `IC-Dark` | Telegram 官方源码实测值（浅 / 深） | 对照判定（以官方为准） |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **品牌主蓝** | `Accents/Blue` | `#0088FF` / `#0091FF` | `#1E6EF4` / `#5CB8FF` | `#0088FF` / `#3E88F7`（Tinted `#2EA6FF`） | **浅色一致 / 深色差异**：深色态官方采用更低饱和偏柔和蓝 `#3E88F7`，Figma 照搬 iOS 26 Dark Blue `#0091FF` |
+| **语义红（破坏）** | `Accents/Red` | `#FF383C` / `#FF4245` | `#E9152D` / `#FF6165` | `#FF3B30` / `#EB5545`（Tinted `#FF6767`） | **差异**：Figma 采用 iOS 26 新版红；官方深色 OLED 明显降饱和为 `#EB5545` |
+| **语义绿（成功/开关）** | `Accents/Green` | `#34C759` / `#30D158` | `#008932` / `#4AE968` | `#35C759` / `#67CE67`（文字 `#26972C` / `#28B772`） | **浅色近似 / 深色差异**：官方深色开关绿 `#67CE67` 更柔和 |
+| **语义橙/黄/粉/紫** | `Accents/{Orange,Yellow,Pink,Purple}` | `#FF8D28`/`#FFCC00`/`#FF2D55`/`#CB30E0`（深 `#FF9230`/`#FFD600`/`#FF375F`/`#DB34F2`） | `#C55300`/`#A16A00`/`#E7124D`/`#B02FC2`（深 `#FFA056`/`#FEDF43`/`#FF8AC4`/`#EA8DFF`） | 警告 `#FF9500`、反应红 `#FF2D55`、高光黄 `#FFE438` | **部分一致（`Pink #FF2D55` 一致）/ 其余差异** |
+| **主画布底色** | `Backgrounds/Primary` | `#FFFFFF` / `#000000` | `#FFFFFF` / `#000000` | `#FFFFFF` / `#000000` | **一致** |
+| **分组页底层背景** | `Backgrounds (Grouped)/Primary` | `#F2F2F7` / `#000000` | `#EBEBEF` / `#000000` | `#EFEFF4` / `#000000` | **深色一致 / 浅色差异**：官方源码沿用经典 `#EFEFF4`（差 3 个色阶） |
+| **二级表面/分组卡片** | `Backgrounds/Secondary`、`Grouped/Secondary` | `#F2F2F7`（Grouped `#FFFFFF`）/ `#1C1C1E` | `#EBEBEF`（`#FFFFFF`）/ `#242426` | 浅分组卡 `#FFFFFF`；深主卡 `#1C1C1D` | **微差**：深色差 1 个蓝通道值（`#1C1C1E` vs 官方 `#1C1C1D`） |
+| **三级/模态卡片表面** | `Backgrounds/Tertiary`、`Secondary - Elevated` | `#FFFFFF` / `#2C2C2E`（三级抬升 `#3A3A3C`） | `#FFFFFF` / `#363638`（`#3A3A3C`） | 深模态分组卡 `#2C2C2E` | **一致** |
+| **主文字** | `Labels/Primary` | `#000000` / `#FFFFFF` | `#000000` / `#FFFFFF` | `#000000` / `#FFFFFF` | **一致** |
+| **次要文字** | `Labels/Secondary` | `#3C3C43@60%` / `#EBEBF5@60%` | `#3C3C43@80%` / `#EBEBF5@70%` | 列表实色 `#8E8E93` / `#98989E`（`#8D8E93`）；气泡/导航 `#FFFFFF@50%` | **差异**：Figma 采用 iOS 半透明标签色；官方列表多用不透明实色以降低混合开销 |
+| **三级/四级弱文字** | `Labels/Tertiary`、`Quaternary` | `#3C3C43@30%` & `18%` / `#EBEBF5@30%` & `16%` | `70%` & `55%` / `55%` & `40%` | 占位 `#C8C8CE` / `#4D4D4D`；箭头 `#BAB9BE` / `#FFFFFF@28%` | **差异**（半透明体系 vs 官方独立实色） |
+| **中性灰阶** | `Grays/Gray` ～ `Gray 6` | `#8E8E93` / `#AEAEB2` / `#C7C7CC` / `#D1D1D6` / `#E5E5EA` / `#F2F2F7` | 深：`#8E8E93` / `#636366` / `#48484A` / `#3A3A3C` / `#2C2C2E` / `#1C1C1E` | 官方多处复用 `#8E8E93`、`#C7C7CC`、`#E5E5EA`、`#48484A` | **高度一致**（均为 iOS 标准化灰阶） |
+| **分割线** | `Separators/Opaque`、`Non-opaque` | 实色 `#C6C6C8` / `#38383A`；透明 `#000000@12%` / `#FFFFFF@17%` | 同左 | 浅 `#C8C7CC`；深 `#545458@55%` | **差异**：官方深色半透明分割线 `#545458@55%` 对比度更清晰 |
+| **半透明填充 Fills** | `Fills/{Primary..Quaternary}` | `#787878@20%` → `#747480@8%`（深 `#787880@36%` → `#767680@18%`） | 浅 `28%→16%` / 深 `44%→26%` | 搜索框/分段底 `#000000@6%` / `#FFFFFF@10%~11%` | **差异**：官方搜索与分段控件透明度更轻 |
+| **发出气泡默认色** | 根变量 `Message` | `#EFFEDD` / `#DB34F2` | `#B02FC2` / `#EA8DFF`（见图 F2） | 浅经典 `#E1FFC7`；深默认蓝渐变 `#61BCF9 → #0088FF`（或三色紫蓝渐变） | **明显差异（以官方为准）**：Figma 用单色淡绿 `#EFFEDD` 与纯紫 `#DB34F2` 近似表达 |
+| **弹窗遮罩与分段选中** | `Miscellaneous/Alert - Overlay`、`Segmented - Selected Fill` | 遮罩 `#29293A@23%` / `#121212@56%`；分段选 `#FFFFFF` / `#6C6C71` | 同左 | ActionSheet 遮罩 `#000000@40%` / `50%`；ContextMenu 遮罩 `#000A26@20%` / `#000000@60%` | **近似但有微差**（浅色均带冷蓝暗调遮罩） |
+
+### 6.4 `Kit` 材质变量（16 项）与组件实测尺寸对照
+
+1. **`Kit` 集合中的液态玻璃模拟参数（Figma 独有视觉参考）**：
+   - `Scroll Edge Effect Blur Radius = 10`（对应官方源码 `EdgeEffect.swift` 的滚动边缘可变模糊思路，但官方以归一化 `blurRadius: 1.0` + `VariableBlurView` 驱动）。
+   - `Liquid Glass` 分组 7 项参数：`Light Angle = -45°`、`Opacity = 60`、`Refraction = 100`、`Depth - Regular = 16`、`Dispersion = 0`、`Frost - Regular = 7`、`Splay - Regular = 6`（仅供 Figma 设计稿绘制参考，iOS 端实现以系统公开 `.glassEffect` / `.regularMaterial` 为准）。
+   - 组件容器辅助变量：`Subcomponent Fill (BG Context = Bright) = #F9F9F9@70%`、`Subcomponent Fill (BG Context = Dim) = #26333D@70%`、`Section Fill = #F5F5F5`。
+
+2. **关键组件几何尺寸实测（Figma Design Inspector vs Telegram 官方源码）**：
+
+| 组件 / 测量项 | Figma UI Kit 实测值（页面/节点） | Telegram 官方源码实测值 | 对照判定（以官方为准） |
+| :--- | :--- | :--- | :--- |
+| **基准画布尺寸与机身圆角** | `402 × 874pt`（iPhone 16 Pro），圆角 `44pt`（`Chat List Examples`） | 响应式按窗口宽度动态布局 | **Figma 画布设定**（非固定常量） |
+| **对话列表行高** | **`78pt`**（`Lists` → `Row - Chats`，`402 × 78pt`） | 基准 17pt 字号下动态结算 **≈ `76pt`**（`ChatListItem.swift:4457-4477`） | **微差（+2pt）**：Figma 固定 78pt，官方随 7 档字号弹性计算 |
+| **对话行左右内边距** | `Left = 10pt`，`Right = 16pt`，`Top/Bottom = 0pt`（`Row - Chats`） | 左内容缩进 `24 + 60 = 84pt`（含左距与头像），上下基准 `8pt` | **差异**：Figma 左边距略收紧至 10pt |
+| **悬浮胶囊 TabBar 本体高度** | **`62pt`**（`Tab Bars` → `Tab Bar` 内部胶囊） | **`62.0pt`**（`tabBarSystemBarThickness`，`TabBarItemsLayout.swift:84`） | **完全一致** |
+| **悬浮胶囊 TabBar 左右内距与圆角** | `Left/Right padding = 4pt`、`Top/Bottom = 3pt`、全胶囊圆角 `296pt`、项间 `gap = -12pt` | 四周统一 `tabBarInnerInset = 4.0pt`、真胶囊 `height * 0.5` | **左右内距一致 / 上下差 1pt** |
+| **悬浮 TabBar 外框容器与水平边距** | 外框 `402 × 103pt`，`Horizontal padding = 25pt`、`Top = 16pt`、`Bottom = 25pt` | `≤4 Tab` 侧距 `24.0pt`，`>4 Tab` 侧距 `15.0pt`（`TabBarItemsLayout.swift:109`） | **差异**：Figma 固定 25pt，未按 5 Tab 收窄至 15pt |
+| **顶部分组 Folder 栏** | `402 × 49pt`，`Left/Right = 12pt`，`Bottom = 8pt`，`Vertical gap = 10pt` | 动态适配字体高度 | **补充参考值** |
+| **底部搜索/编辑 Toolbar** | `402 × 68pt`，`Left/Right = 12pt`，`Top = 4pt`，`Bottom = 16pt`，`Horizontal gap = 12pt` | 独立圆钮 `48×48pt` + 间距 `8.0pt`（`TabBarComponent.swift:176, 254`） | **差异（间距 12pt vs 官方 8pt）** |
+| **列表左/右滑操作视觉形态** | `Row with Swipe Actions` 采用 iOS 26 风格**圆形操作按钮**（3 枚并列，见图 F4） | 按钮基准宽 `50pt`、间距 `10pt`、边缘距 `10pt`（`ItemListRevealMotion.swift:47-49`） | **形态一致**（新版均为分离式圆/胶囊按钮） |
+
+### 6.5 对本 App 的补充启示
+
+1. **高对比度辅助色板（`IC - Light` / `IC - Dark`）极具借鉴价值**：官方源码默认主题未单独建表列举无障碍高对比度变体，而该 Figma 文件完整展示了 Apple iOS 26 的四模式映射（例如主蓝从 `#0088FF/#0091FF` 强化为 `#1E6EF4/#5CB8FF`，次文不透明度从 `60%` 抬升至 `80%/70%`）。本 App 未来可通过 SwiftUI `@Environment(\.colorSchemeContrast)` 轻松接入这套高对比度增强思路。
+2. **切勿直接照搬社区 Figma 色值覆盖官方真值**：实测证明该社区稿在分组灰底（`#F2F2F7` vs `#EFEFF4`）、深色强调蓝（`#0091FF` vs `#3E88F7`）、深色错误红（`#FF4245` vs `#EB5545`）和气泡默认色上均存在系统色替代偏差，验证了“以官方源码为准、Figma 仅作组件拓扑与辅助视觉对照”的必要性。
+
+---
+
+## 七、参考来源索引
 
 1. **Telegram-iOS 官方源码**（`https://github.com/TelegramMessenger/Telegram-iOS`，commit `4334a025cfdfcbf10ed5d98d5f07914797e7c19f`）：
    - 配色主题：
@@ -361,8 +439,10 @@ Telegram 绝不把 `UIImpactFeedbackGenerator(.medium)` 一刀切到底，而是
 2. **公开 App Store 预览图**（已存 `docs/design/assets/`）：
    - 来源：Apple App Store `Telegram Messenger`（`id=686449807`，v13.5.1，发布日期 2026-12-14，采集日期 2026-12-24）。
    - 文件：`telegram-ios-chat-list-light.png`、`telegram-ios-chat-dark-voice.png`、`telegram-ios-chat-light-composer.png`、`telegram-ios-chat-dark-tinted.png`、`telegram-ios-profile-grouped-cards.png`。
-3. **Figma 社区公开参考（非官方）**：
-   - `https://www.figma.com/community/file/1342906900898425723`（作者 Nursey，基于 Telegram 26/2 的社区临摹稿；仅作视觉参考，全部数值已与官方源码核实）。
+3. **Figma 社区公开参考（非官方，已通过已登录 Figma 编辑器实测提取内部数据）**：
+   - 源页面：`https://www.figma.com/community/file/1342906900898425723/telegram-ios-ui-kit`（作者 Nursey，基于 Telegram 26/2 的社区临摹稿，协议 `CC BY 4.0`，采集日期 2026-12-24）。
+   - 已落盘截图（`docs/design/assets/`）：`figma-telegram-uikit-editor-overview.png`、`figma-telegram-uikit-variables.png`、`figma-telegram-uikit-variables-kit.png`、`figma-telegram-uikit-lists-components.png`、`figma-telegram-uikit-chatlist-examples.png`。
+   - 注：全部内部变量与尺寸已于第 6 章与官方源码逐项核对并标注一致/差异，差异项一律以官方源码为准。
 4. **本 App 现行设计基线**：
    - `Core/DesignSystem/Tokens.swift`、`AppCardStyle.swift`、`AppButtonStyle.swift`、`AppInputStyle.swift`、`AppToggleStyle.swift`、`AppTag.swift`、`DesignFont.swift`
    - `App/RootTabView.swift`、`App/RootTabLayout.swift`
