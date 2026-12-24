@@ -50,13 +50,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    # 使用 Intel 托管机器避开 macOS arm64 容量不足造成的长时间排队；
-    # 下方仍按已安装 SDK 动态创建 Simulator，执行对应范围的 XCTest，不涉及 IPA。
-    # 优先使用手动输入，其次使用仓库 Variables 的 MACOS_RUNNER，最后回退到 macos-15-intel。
-    runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-15-intel' }}
-    # 全量 1240+ 用例在 Intel 托管机上编译加串行执行约需 20~26 分钟，留足余量避免收尾阶段误超时。
-    timeout-minutes: 45
+  # 第一阶段（Linux 轻量门禁）：执行工程/资源静态校验、增量脚本单测并计算本次 XCTest 范围。
+  # 当所有变更均属于纯文档资产（如 docs/**、docs/design/*.md + *.png）或非 XCTest 工具时，
+  # 输出 scope=smoke 且 skip_xctest=true，直接跳过下方 macOS test job，省去排队与 20+ 分钟构建耗时。
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      scope: ${{ steps.test_plan.outputs.scope }}
+      skip_xctest: ${{ steps.test_plan.outputs.skip_xctest }}
+      test_class_count: ${{ steps.test_plan.outputs.test_class_count }}
+      total_test_class_count: ${{ steps.test_plan.outputs.total_test_class_count }}
+      reason: ${{ steps.test_plan.outputs.reason }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -116,6 +121,41 @@ jobs:
 
           python3 -I Scripts/select_xctest_targets.py "${SELECT_ARGS[@]}"
 
+      - name: 上传本次 XCTest 计划产物
+        uses: actions/upload-artifact@v4
+        with:
+          # 将 JSON 计划与 -only-testing 参数文件传递给下游 macOS test job，并留档便于排查。
+          name: xctest-plan
+          path: |
+            build/xctest-plan.json
+            build/only-testing-args.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  # 第二阶段（macOS XCTest）：仅在 plan 判定需要跑测试（skip_xctest != 'true'）时运行。
+  # 保留 job 名称为 test，避免影响可能依赖该检查名的分支保护规则。
+  test:
+    needs: plan
+    if: ${{ needs.plan.outputs.skip_xctest != 'true' }}
+    # 使用 Intel 托管机器避开 macOS arm64 容量不足造成的长时间排队；
+    # 下方仍按已安装 SDK 动态创建 Simulator，执行对应范围的 XCTest，不涉及 IPA。
+    # 优先使用手动输入，其次使用仓库 Variables 的 MACOS_RUNNER，最后回退到 macos-15-intel。
+    runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-15-intel' }}
+    # 全量 1240+ 用例在 Intel 托管机上编译加串行执行约需 20~26 分钟，留足余量避免收尾阶段误超时。
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 仅需检出目标提交的源码，不再重复拉取全量 git 历史。
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          persist-credentials: false
+
+      - name: 下载本次 XCTest 计划产物
+        uses: actions/download-artifact@v4
+        with:
+          name: xctest-plan
+          path: build
+
       - name: 生成 XCTest 工程
         env:
           # 禁用 Homebrew 自动更新与清理，避免安装 xcodegen 时额外耗费 7~8 分钟导致任务逼近超时线。
@@ -170,20 +210,24 @@ jobs:
         id: xctest
         env:
           TEST_DESTINATION: ${{ steps.simulator.outputs.destination }}
-          TEST_SCOPE: ${{ steps.test_plan.outputs.scope }}
-          ONLY_TESTING_ARGS_FILE: ${{ steps.test_plan.outputs.args_file }}
+          TEST_SCOPE: ${{ needs.plan.outputs.scope }}
+          ONLY_TESTING_ARGS_FILE: build/only-testing-args.txt
           PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
         run: |
+          # 确认计划参数文件已由 plan job 正常下载，避免路径异常导致误切换测试范围。
+          if [ ! -f "$ONLY_TESTING_ARGS_FILE" ]; then
+            echo "缺少测试参数文件：$ONLY_TESTING_ARGS_FILE" >&2
+            exit 1
+          fi
+
           # 从参数文件逐行加载 -only-testing 列表（使用 while read 兼容 macOS 默认 bash 3.2）。
           # full 模式下参数文件为空，xcodebuild test 自动运行全部 XCTest。
           ONLY_TESTING_ARGS=()
-          if [ -n "$ONLY_TESTING_ARGS_FILE" ] && [ -f "$ONLY_TESTING_ARGS_FILE" ]; then
-            while IFS= read -r arg; do
-              if [ -n "$arg" ]; then
-                ONLY_TESTING_ARGS+=("$arg")
-              fi
-            done < "$ONLY_TESTING_ARGS_FILE"
-          fi
+          while IFS= read -r arg; do
+            if [ -n "$arg" ]; then
+              ONLY_TESTING_ARGS+=("$arg")
+            fi
+          done < "$ONLY_TESTING_ARGS_FILE"
 
           # 默认保持串行（1）避免 Intel 宿主机多模拟器竞争抖动；仅手动选 2 时启用实验性并行。
           if [ "$PARALLEL_WORKERS" = "2" ]; then
@@ -213,9 +257,9 @@ jobs:
       - name: 汇总测试计数
         if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
         env:
-          TEST_SCOPE: ${{ steps.test_plan.outputs.scope }}
-          TEST_CLASS_COUNT: ${{ steps.test_plan.outputs.test_class_count }}
-          TOTAL_TEST_CLASS_COUNT: ${{ steps.test_plan.outputs.total_test_class_count }}
+          TEST_SCOPE: ${{ needs.plan.outputs.scope }}
+          TEST_CLASS_COUNT: ${{ needs.plan.outputs.test_class_count }}
+          TOTAL_TEST_CLASS_COUNT: ${{ needs.plan.outputs.total_test_class_count }}
           PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
         run: |
           xcrun xcresulttool get test-results summary --path build/XCTest.xcresult > build/xctest-summary.json

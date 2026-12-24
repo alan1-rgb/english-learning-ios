@@ -134,6 +134,15 @@ class RepositoryConsistencyGuardTests(unittest.TestCase):
             msg=f"发现未归属到任何 Feature 模块或 Core/App 全量清单的孤儿测试文件：{orphans}",
         )
 
+    def test_ios_tests_workflow_wires_skip_xctest_gate(self) -> None:
+        """工作流守卫：确认 ios-tests.yml 已接通 plan -> test 的 skip_xctest 跳过门禁。"""
+        workflow_text = (ROOT / ".github/workflows/ios-tests.yml").read_text(encoding="utf-8")
+        # plan job 必须把判定脚本写出的 skip_xctest 暴露为 job output
+        self.assertIn("skip_xctest: ${{ steps.test_plan.outputs.skip_xctest }}", workflow_text)
+        # test job 必须依赖 plan，并在 skip_xctest == 'true' 时跳过整个 macOS XCTest job
+        self.assertIn("needs: plan", workflow_text)
+        self.assertIn("if: ${{ needs.plan.outputs.skip_xctest != 'true' }}", workflow_text)
+
 
 class SwiftClassExtractionTests(unittest.TestCase):
     """验证 Swift 源码中 XCTestCase 类名的准确提取。"""
@@ -296,7 +305,7 @@ class IncrementalSelectionBehaviorTests(unittest.TestCase):
         self.assertEqual(len(both["selected_test_classes"]), len(set(both["selected_test_classes"])))
 
     def test_ignored_only_changes_run_smoke_test(self) -> None:
-        """纯文档与非 XCTest 工具脚本变更应进入 scope=smoke，仅跑 EnglishLearningTests。"""
+        """纯文档与非 XCTest 工具脚本变更应进入 scope=smoke 并跳过 XCTest。"""
         plan = self._plan_for_paths([
             "docs/plan/2026-12-23-ci-incremental-xctest-plan.md",
             "Docs/notes.md",
@@ -304,10 +313,110 @@ class IncrementalSelectionBehaviorTests(unittest.TestCase):
             "Scripts/test_select_xctest_targets.py",
         ])
         self.assertEqual(plan["scope"], "smoke")
-        self.assertEqual(plan["selected_test_classes"], ["EnglishLearningTests"])
+        self.assertTrue(plan["skip_xctest"])
+        self.assertEqual(plan["selected_test_classes"], [])
+        self.assertEqual(plan["only_testing_args"], [])
+        self.assertEqual(plan["test_class_count"], 0)
+
+    def test_docs_design_md_and_png_assets_skip_xctest(self) -> None:
+        """docs/design 下的 md + png/jpg 等文档资产应判定为 scope=smoke 且跳过 XCTest。"""
+        # 场景 1：完整还原 PR #85 的纯文档与设计截图变更
+        pr85_paths = [
+            "docs/design/telegram-ios-design-inspiration-20261224.md",
+            "docs/design/assets/telegram-ios-appstore-01.png",
+            "docs/design/assets/telegram-ios-appstore-02.png",
+            "docs/design/assets/telegram-ios-appstore-03.png",
+            "docs/design/assets/telegram-ios-appstore-04.png",
+        ]
+        pr85_plan = self._plan_for_paths(pr85_paths)
+        self.assertEqual(pr85_plan["scope"], "smoke")
+        self.assertTrue(pr85_plan["skip_xctest"])
+        self.assertEqual(pr85_plan["selected_test_classes"], [])
+        self.assertEqual(pr85_plan["only_testing_args"], [])
+        self.assertEqual(pr85_plan["test_class_count"], 0)
+        self.assertEqual(set(pr85_plan["ignored_files"]), set(pr85_paths))
+
+        # 场景 2：更多文档目录（含大小写与 jpg/jpeg/webp/svg 等图片格式）以及根目录/.github 下的 Markdown
+        extra_doc_paths = [
+            "docs/design/assets/mockup.jpg",
+            "docs/design/assets/flow.JPEG",
+            "docs/design/assets/preview.webp",
+            "docs/design/assets/diagram.svg",
+            "DOCS/guide/setup.MD",
+            "Documentation/Design/Phase1.2b/speaker-chat-screen-20261208.png",
+            "CHANGELOG.md",
+            ".github/PULL_REQUEST_TEMPLATE.md",
+        ]
+        extra_plan = self._plan_for_paths(extra_doc_paths)
+        self.assertEqual(extra_plan["scope"], "smoke")
+        self.assertTrue(extra_plan["skip_xctest"])
+        self.assertEqual(extra_plan["only_testing_args"], [])
+
+    def test_app_assets_xcassets_and_non_docs_images_never_skip_xctest(self) -> None:
+        """App 内 Assets.xcassets 图片与 docs/ 外的散落图片绝不能误判为纯文档跳过 XCTest。"""
+        # 这些路径都必须触发全量回退（scope=full, skip_xctest=False）
+        must_force_full_images = [
+            "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+            "Resources/Assets.xcassets/Banner.imageset/banner.jpg",
+            "App/Assets.xcassets/Launch.imageset/bg.png",
+            "Features/Lessons/Custom.xcassets/cover.png",
+            "docs/fake.xcassets/icon.png",
+            "screenshot.png",
+            "SomeUnknownDir/diagram.jpg",
+        ]
+        for path in must_force_full_images:
+            with self.subTest(path=path):
+                plan = self._plan_for_paths([path])
+                self.assertEqual(plan["scope"], "full")
+                self.assertFalse(plan["skip_xctest"])
+                self.assertIn(path, plan["force_full_triggers"])
+
+        # Features 业务目录下的普通图片也不跳过，按所属 Feature 模块执行增量测试
+        feature_img_plan = self._plan_for_paths(["Features/Lessons/cover.png"])
+        self.assertEqual(feature_img_plan["scope"], "incremental")
+        self.assertFalse(feature_img_plan["skip_xctest"])
+        self.assertIn("Lessons", feature_img_plan["matched_modules"])
+
+    def test_mixed_code_and_docs_design_assets_do_not_skip_xctest(self) -> None:
+        """混合变更（代码或 App 资源 + docs/design md/png）不能跳过 XCTest，并保持正确范围。"""
+        # 1. Feature 业务代码 + docs/design md & png → 仅跑对应 Feature 增量测试，不跳过
+        lessons_only = self._plan_for_paths(["Features/Lessons/LessonModel.swift"])
+        mixed_feature = self._plan_for_paths([
+            "Features/Lessons/LessonModel.swift",
+            "docs/design/telegram-ios-design-inspiration-20261224.md",
+            "docs/design/assets/telegram-ios-appstore-01.png",
+        ])
+        self.assertEqual(mixed_feature["scope"], "incremental")
+        self.assertFalse(mixed_feature["skip_xctest"])
         self.assertEqual(
-            plan["only_testing_args"],
-            ["-only-testing:EnglishLearningTests/EnglishLearningTests"],
+            mixed_feature["selected_test_classes"],
+            lessons_only["selected_test_classes"],
+        )
+        self.assertIn(
+            "docs/design/assets/telegram-ios-appstore-01.png",
+            mixed_feature["ignored_files"],
+        )
+
+        # 2. Core 共享层代码 + docs/design md & png → 全量测试，不跳过
+        mixed_core = self._plan_for_paths([
+            "Core/DesignSystem/Tokens.swift",
+            "docs/design/telegram-ios-design-inspiration-20261224.md",
+            "docs/design/assets/telegram-ios-appstore-01.png",
+        ])
+        self.assertEqual(mixed_core["scope"], "full")
+        self.assertFalse(mixed_core["skip_xctest"])
+
+        # 3. Assets.xcassets 图片 + docs/design md & png → 全量测试，不跳过
+        mixed_assets = self._plan_for_paths([
+            "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+            "docs/design/telegram-ios-design-inspiration-20261224.md",
+            "docs/design/assets/telegram-ios-appstore-01.png",
+        ])
+        self.assertEqual(mixed_assets["scope"], "full")
+        self.assertFalse(mixed_assets["skip_xctest"])
+        self.assertIn(
+            "Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+            mixed_assets["force_full_triggers"],
         )
 
     def test_direct_test_file_and_support_file_changes(self) -> None:
@@ -471,11 +580,56 @@ class CliEndToEndTests(unittest.TestCase):
 
         gh_text = gh_output.read_text(encoding="utf-8")
         self.assertIn("scope=incremental\n", gh_text)
+        self.assertIn("skip_xctest=false\n", gh_text)
         self.assertIn(f"args_file={args_file}\n", gh_text)
 
         summary_text = summary_file.read_text(encoding="utf-8")
         self.assertIn("### XCTest 范围判定", summary_text)
         self.assertIn("`incremental`", summary_text)
+
+    def test_cli_docs_only_outputs_skip_xctest_true(self) -> None:
+        """纯 docs/design md+png 变更通过 CLI 运行时，应输出 scope=smoke 与 skip_xctest=true。"""
+        changed_file = self.work_dir / "docs-only.txt"
+        changed_file.write_text(
+            "\n".join([
+                "A\tdocs/design/telegram-ios-design-inspiration-20261224.md",
+                "A\tdocs/design/assets/telegram-ios-appstore-01.png",
+                "A\tdocs/design/assets/telegram-ios-appstore-02.png",
+                "A\tdocs/design/assets/telegram-ios-appstore-03.png",
+                "A\tdocs/design/assets/telegram-ios-appstore-04.png",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        plan_file = self.work_dir / "xctest-plan.json"
+        args_file = self.work_dir / "only-testing-args.txt"
+        gh_output = self.work_dir / "github-output.txt"
+        summary_file = self.work_dir / "summary.md"
+
+        proc = self._run_cli([
+            "--mode", "auto",
+            "--changed-files-file", str(changed_file),
+            "--plan-file", str(plan_file),
+            "--args-file", str(args_file),
+            "--github-output", str(gh_output),
+            "--summary-file", str(summary_file),
+        ])
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+        plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        self.assertEqual(plan["scope"], "smoke")
+        self.assertTrue(plan["skip_xctest"])
+        self.assertEqual(plan["test_class_count"], 0)
+        self.assertEqual(args_file.read_text(encoding="utf-8"), "")
+
+        gh_text = gh_output.read_text(encoding="utf-8")
+        self.assertIn("scope=smoke\n", gh_text)
+        self.assertIn("skip_xctest=true\n", gh_text)
+        self.assertIn("test_class_count=0\n", gh_text)
+
+        summary_text = summary_file.read_text(encoding="utf-8")
+        self.assertIn("`smoke`", summary_text)
+        self.assertIn("跳过 XCTest", summary_text)
+        self.assertIn("docs/design/assets/telegram-ios-appstore-01.png", summary_text)
 
     def test_cli_invalid_git_ref_safely_falls_back_to_full(self) -> None:
         """当传入无法解析的 git base-ref 时，CLI 应退出 0 并安全产出 scope=full。"""
