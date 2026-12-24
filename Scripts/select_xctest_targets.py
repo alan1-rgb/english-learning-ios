@@ -363,6 +363,7 @@ CORE_APP_TEST_FILES: frozenset[str] = frozenset({
     "TTSReadingPreferencesTests.swift",
     "TTSSentenceSplitterTests.swift",
     "TTSServiceTests.swift",
+    "ThemeTokensContrastTests.swift",
     "UILayoutAndContrastRegressionTests.swift",
 })
 
