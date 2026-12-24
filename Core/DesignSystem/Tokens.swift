@@ -48,6 +48,25 @@ enum Tokens {
         static let card: CGFloat = 16
         static let button: CGFloat = 12 // 与 CSS 第 16 行按钮一致。
         static let bubble: CGFloat = 18 // 本任务指定，预留给后续对话气泡。
+
+        // 方案 B（B1 令牌层增量）：以下为新增几何令牌，不改变上方既有圆角值，留 B2/B3 视图批次切换。
+        /// 悬浮大卡（如学习主卡）、Undo Toast 与浮层容器圆角（24pt）。
+        static let floating: CGFloat = 24
+        /// 聊天页同发言者连续消息合并时的相邻辅角圆角（8pt）。
+        static let bubbleAuxiliary: CGFloat = 8
+        /// 单条消息气泡指向说话人的尾角圆角（6pt），与主气泡圆角 18pt 配套。
+        static let bubbleTail: CGFloat = 6
+        /// 全站统一使用的平滑连续曲率圆角样式（Squircle），比默认 `.circular` 过渡更自然。
+        static let cornerStyle: RoundedCornerStyle = .continuous
+    }
+
+    enum Separator {
+        /// 计算当前屏幕分辨率下的物理 1 像素线宽（单位：pt）。
+        /// 例如：`@2x` 屏返回 `0.5pt`，`@3x` 屏返回 `1/3 ≈ 0.3333pt`；
+        /// 若传入非法缩放值（`<= 0`），通过 `max(displayScale, 1.0)` 安全兜底为 `1.0pt`，避免除零或过粗。
+        static func hairlineWidth(displayScale: CGFloat) -> CGFloat {
+            1.0 / max(displayScale, 1.0)
+        }
     }
 
     enum Spacing {
