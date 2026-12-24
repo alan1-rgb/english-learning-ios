@@ -31,10 +31,10 @@ struct MatchingView: View {
                     setupContent
                 }
             }
-            // 开局态收紧顶部内边距为 2pt（顶栏 44pt 按钮上方自有视觉留白），
-            // 底部呼吸边距由 16pt 提升至 24pt（Tokens.Spacing.xl），确保滚到底部不紧贴 Tab 栏。
+            // 开局态的 44pt 顶栏按钮已自带视觉留白，不再额外加 2pt 顶距，把空间留给首屏卡片。
+            // 底部仍保留 24pt（Tokens.Spacing.xl），确保滚到底部不紧贴 Tab 栏。
             .padding(.horizontal, Tokens.Spacing.md)
-            .padding(.top, model.game == nil ? Tokens.Spacing.xs : 2)
+            .padding(.top, model.game == nil ? Tokens.Spacing.xs : 0)
             .padding(.bottom, Tokens.Spacing.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -265,12 +265,22 @@ struct MatchingView: View {
 
         // 等高 2 列配对网格：使用 iOS 16 原生 Grid + GridRow，保证同行左右两卡严格等高、
         // 并且在 Dynamic Type 大字号下依然保持 2 列不退化为单列，同时完整保留原有洗牌顺序。
-        // 行距收敛至 8pt（Tokens.Spacing.xs），配合 62pt 最小卡高，iPhone 16 首屏恰好完整展示 8 整行不半切。
-        Grid(horizontalSpacing: Tokens.Spacing.sm, verticalSpacing: Tokens.Spacing.xs) {
-            ForEach(MatchingCardPresentation.rows(for: game)) { row in
+        let rows = MatchingCardPresentation.rows(for: game)
+        let firstScreenRowCount = 8
+        let rowSpacingReduction: CGFloat = 1.5
+        let firstScrollableRowID = rows.dropFirst(firstScreenRowCount).first?.id
+        // 前八行之间有 7 道间距，每道收紧 1.5pt，第八行底边就能上移 10.5pt；
+        // 卡片高度不变，遇到长释义或大字号时，整行依然可以自然撑高。
+        Grid(horizontalSpacing: Tokens.Spacing.sm, verticalSpacing: Tokens.Spacing.xs - rowSpacingReduction) {
+            ForEach(rows) { row in
+                // 到第九行前一共收紧了 8 道间距，把这 12pt 加回第九行上方，
+                // 保持它原来的起点，避免旧系统提供更多首屏空间时反而露出半张卡。
+                let topPadding = row.id == firstScrollableRowID ? CGFloat(firstScreenRowCount) * rowSpacingReduction : 0
                 GridRow {
                     card(row.word, isWord: true, game: game)
+                        .padding(.top, topPadding)
                     card(row.meaning, isWord: false, game: game)
+                        .padding(.top, topPadding)
                 }
             }
         }
