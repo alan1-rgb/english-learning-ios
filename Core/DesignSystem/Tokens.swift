@@ -222,12 +222,30 @@ enum Tokens {
     }
 
     enum TabBar {
-        // 图形结构参考 tab-bar-18-133.png、tab-bar-133-295.png 的悬浮胶囊与滑动选中态。
-        // 原稿只有图标；五个中文入口使用紧凑尺寸。46pt 是项目/选中胶囊的最小高度，
-        // 加上内部上下各 4pt、外部仅顶部 4pt，根底栏正常字号占高 58pt（不含 Home 安全区）。
-        // 外部底距为零，使胶囊贴近安全区；仍由系统保留 Home 指示条空间。
-        static let iconSize: CGFloat = 18
-        static let minimumItemHeight: CGFloat = 46
+        // 方案 B 批次 B2 单一真值（对齐合并版设计规范 2.3 节 13.x 悬浮液态玻璃胶囊比例）：
+        // - 单项最小高度 54pt + 四边内距各 4pt = 胶囊本体高度 62pt；
+        // - 配合外部顶距 3pt、底距 0pt（紧贴 Home 指示条安全区上沿），总占高精确守住 65pt，
+        //   与首页首条课程行、大屏/小屏闪卡（additionalSafeAreaInsets.bottom = 65）及配对 8 行回归基线零误差对齐；
+        // - 图标 21pt + 2pt 间距 + 12pt 中文标签在 54pt 项内视觉居中，且使用 minHeight 允许 Dynamic Type 大字号自然撑高。
+        static let iconSize: CGFloat = 21
+        static let itemSpacing: CGFloat = 2
+        static let minimumItemHeight: CGFloat = 54
+        static let innerPadding: CGFloat = 4
+        static let capsuleHeight: CGFloat = minimumItemHeight + innerPadding * 2 // 62pt
+        static let topSpacing: CGFloat = 3
+        static let bottomSpacing: CGFloat = 0
+        static let totalDockHeight: CGFloat = capsuleHeight + topSpacing + bottomSpacing // 65pt
         static let minimumTouchSize: CGFloat = 44
+        /// 悬浮胶囊最大宽度上限（对齐规范 2.3 节 `min(500.0, availableWidth)`），避免在宽容器中过度拉长。
+        static let maxWidth: CGFloat = 500
+        /// 超过 4 个入口（如全站 5 个主 Tab）时的紧凑水平外边距（15pt）。
+        static let compactHorizontalMargin: CGFloat = 15
+        /// 4 个及以下入口时的舒展水平外边距（24pt）。
+        static let regularHorizontalMargin: CGFloat = 24
+
+        /// 按 Tab 数量返回自适应水平外边距：超过 4 项收窄至 15pt，否则保持 24pt。
+        static func horizontalMargin(itemCount: Int) -> CGFloat {
+            itemCount > 4 ? compactHorizontalMargin : regularHorizontalMargin
+        }
     }
 }

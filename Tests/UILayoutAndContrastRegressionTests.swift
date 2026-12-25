@@ -121,10 +121,7 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
                 startStudy: {}
             )
         } bar: {
-            CapsuleTabBar(selection: .constant(.home))
-                .padding(.horizontal, 14)
-                .padding(.top, 5)
-                .background(Tokens.Colors.background)
+            RootTabBarDock(selection: .constant(.home))
                 .uiLayoutMeasured("test.tabbar")
         }
 
@@ -160,10 +157,7 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
         let rootView = RootTabLayout {
             StudyView(model: study)
         } bar: {
-            CapsuleTabBar(selection: .constant(.study))
-                .padding(.horizontal, 14)
-                .padding(.top, 5)
-                .background(Tokens.Colors.background)
+            RootTabBarDock(selection: .constant(.study))
                 .uiLayoutMeasured("test.tabbar")
         }
 
@@ -250,10 +244,7 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
                 MatchingView(service: matchingService, debugAutoStart: true)
             }
         } bar: {
-            CapsuleTabBar(selection: .constant(.home))
-                .padding(.horizontal, 14)
-                .padding(.top, 5)
-                .background(Tokens.Colors.background)
+            RootTabBarDock(selection: .constant(.home))
                 .uiLayoutMeasured("test.tabbar")
         }
 
@@ -306,10 +297,7 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
                 )
             }
         } bar: {
-            CapsuleTabBar(selection: .constant(.study))
-                .padding(.horizontal, 14)
-                .padding(.top, 5)
-                .background(Tokens.Colors.background)
+            RootTabBarDock(selection: .constant(.study))
                 .uiLayoutMeasured("test.tabbar")
         }
 

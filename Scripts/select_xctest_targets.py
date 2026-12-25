@@ -351,6 +351,7 @@ CORE_APP_TEST_FILES: frozenset[str] = frozenset({
     "CrashLogStoreTests.swift",
     "DebugSeedTests.swift",
     "EnglishLearningTests.swift",
+    "GlassTabBarBehaviorTests.swift",
     "KeychainTokenStoreTests.swift",
     "LessonHistoryTests.swift",
     "MainThreadWatchdogTests.swift",

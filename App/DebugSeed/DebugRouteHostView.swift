@@ -169,11 +169,9 @@ private struct DebugDetailRouteShell: View {
                     }
             }
             .tint(Tokens.Colors.primary)
+            .appBottomScrollEdgeEffect(for: .bottom)
         } bar: {
-            CapsuleTabBar(selection: $selection)
-                .padding(.horizontal, 14)
-                .padding(.top, 5)
-                .background(Tokens.Colors.background)
+            RootTabBarDock(selection: $selection)
         }
     }
 
