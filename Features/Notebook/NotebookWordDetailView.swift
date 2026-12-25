@@ -4,6 +4,8 @@ import SwiftUI
 /// 由 NotebookView 所在 NavigationStack 直接 push 推入，不再嵌套内层 NavigationStack。
 @MainActor
 struct NotebookWordDetailView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: NotebookModel
     @ObservedObject var pronunciation: DictionaryPronunciationModel
     /// 词条元数据卡片默认折叠，保持首屏聚焦在词头、音标和释义上。
@@ -39,7 +41,7 @@ struct NotebookWordDetailView: View {
                                 }
                             }
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                         }
                     }
 
@@ -55,10 +57,10 @@ struct NotebookWordDetailView: View {
                                 HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
                                     Text(field.title)
                                         .font(.caption)
-                                        .foregroundStyle(Tokens.Colors.textTertiary)
+                                        .foregroundStyle(palette.textSecondary.color)
                                     Text(field.value)
                                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                                        .foregroundStyle(Tokens.Colors.textPrimary)
+                                        .foregroundStyle(palette.textPrimary.color)
                                         .textSelection(.enabled)
                                 }
                             }
@@ -66,7 +68,7 @@ struct NotebookWordDetailView: View {
                         .padding(.top, Tokens.Spacing.xs)
                     }
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                     .speakerCard()
                     .accessibilityIdentifier("notebook.detail.metadata")
 
@@ -78,9 +80,9 @@ struct NotebookWordDetailView: View {
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, Tokens.Spacing.xxl)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .navigationTitle("单词详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -133,7 +135,7 @@ struct NotebookWordDetailView: View {
                 if let notice = pronunciation.notice {
                     Text(notice)
                         .font(.footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
             }
         }

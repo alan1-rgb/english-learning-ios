@@ -4,6 +4,8 @@ import SwiftUI
 /// 页面按原型组织为：顶部分段筛选 -> 词数与闪卡学习分节头 -> 单张分组词卡（或居中空态）-> 底部操作提示。
 @MainActor
 struct NotebookView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let service: NotebookService
     @StateObject private var model: NotebookModel
     @StateObject private var pronunciation: DictionaryPronunciationModel
@@ -40,7 +42,7 @@ struct NotebookView: View {
                 // 底部轻提示与原型一致，居中显示操作指引。
                 Text("点单词查看详情，点勾号标记掌握")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, Tokens.Spacing.xxs)
             }
@@ -48,9 +50,9 @@ struct NotebookView: View {
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, Tokens.Spacing.md)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .navigationTitle("生词本")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -61,7 +63,7 @@ struct NotebookView: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                         .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
                         .contentShape(Rectangle())
                 }
@@ -137,15 +139,15 @@ struct NotebookView: View {
                             relativeTo: .subheadline,
                             weight: isSelected ? .semibold : .regular
                         )
-                        .foregroundStyle(isSelected ? Tokens.Colors.textPrimary : Tokens.Colors.textTertiary)
+                        .foregroundStyle(isSelected ? palette.textPrimary.color : palette.textSecondary.color)
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .background {
                             if isSelected {
                                 RoundedRectangle(cornerRadius: 10, style: Tokens.Radius.cornerStyle)
-                                    .fill(Tokens.Colors.background)
+                                    .fill(palette.background.color)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 10, style: Tokens.Radius.cornerStyle)
-                                            .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+                                            .strokeBorder(palette.border.color, lineWidth: 1)
                                     )
                                     .matchedGeometryEffect(id: "notebook.filter.selected", in: filterNamespace)
                             }
@@ -158,7 +160,7 @@ struct NotebookView: View {
             }
         }
         .padding(3)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: Tokens.Radius.cornerStyle))
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: Tokens.Radius.cornerStyle))
         .appAnimation(Tokens.Motion.snappy, value: model.filter, reduceMotion: reduceMotion)
         .disabled(model.isMutating)
         .accessibilityElement(children: .contain)
@@ -175,7 +177,7 @@ struct NotebookView: View {
                 hasMore: model.nextAfterId != nil
             ))
             .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .bold)
-            .foregroundStyle(Tokens.Colors.textPrimary)
+            .foregroundStyle(palette.textPrimary.color)
 
             Spacer(minLength: Tokens.Spacing.xs)
 
@@ -195,7 +197,7 @@ struct NotebookView: View {
                             .font(.caption.weight(.semibold))
                     }
                     .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .semibold)
-                    .foregroundStyle(model.isMutating ? Tokens.Colors.textTertiary : Tokens.Colors.primary)
+                    .foregroundStyle(model.isMutating ? palette.textSecondary.color : palette.accentText.color)
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                     .contentShape(Rectangle())
                 }
@@ -217,7 +219,7 @@ struct NotebookView: View {
                 if let notice = pronunciation.notice {
                     Text(notice)
                         .font(.footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -234,13 +236,13 @@ struct NotebookView: View {
                     row(word)
                     if index < model.visibleWords.count - 1 {
                         Rectangle()
-                            .fill(Tokens.Colors.border)
+                            .fill(palette.border.color)
                             .frame(height: 1)
                             .padding(.horizontal, Tokens.Spacing.sm)
                     }
                 }
             }
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: Tokens.Radius.cornerStyle))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: Tokens.Radius.cornerStyle))
         }
 
         if model.hasLoaded && model.visibleWords.isEmpty && model.nextAfterId == nil && !model.isLoading && model.errorMessage == nil {
@@ -385,7 +387,7 @@ struct NotebookView: View {
 
                 Text(word.summary)
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
 
@@ -406,13 +408,13 @@ struct NotebookView: View {
     private func wordTitle(_ word: NotebookWord) -> some View {
         Text(word.word)
             .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
-            .foregroundStyle(Tokens.Colors.textPrimary)
+            .foregroundStyle(palette.textPrimary.color)
     }
 
     private func phoneticLabel(_ text: String) -> some View {
         Text(text)
             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .caption)
-            .foregroundStyle(Tokens.Colors.textTertiary)
+            .foregroundStyle(palette.textSecondary.color)
     }
 
     /// 列表行右侧按原型仅保留 2 个 44×44 图标按钮：发音（主蓝色）+ 掌握（未掌握次色 / 已掌握成功绿）。

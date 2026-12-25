@@ -4,6 +4,8 @@ import SwiftUI
 /// 本视图不持有标准答案、不在客户端判分，所有题型（选择、填空、排序、改错）均交由 GrammarDetailModel 统一提交。
 @MainActor
 struct GrammarExerciseView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: GrammarDetailModel
     let exercise: GrammarExercise
     /// 当前题在练习列表中的下标（0-based），用于首行显示“题型 · i / N”。
@@ -32,7 +34,7 @@ struct GrammarExerciseView: View {
             // 题干升级为 18pt 粗体，与原型 h2 视觉层级一致，支持长按复制。
             Text(exercise.prompt)
                 .designFont(Tokens.Typography.titleSmall.size, relativeTo: .title3, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .padding(.bottom, Tokens.Spacing.xxs)
@@ -68,7 +70,7 @@ struct GrammarExerciseView: View {
 
             Text("每个版本分别记录首答，历史中的旧版成绩不占新版首答。")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .speakerCard()
@@ -79,14 +81,14 @@ struct GrammarExerciseView: View {
         HStack(alignment: .center, spacing: Tokens.Spacing.xs) {
             Text("\(exercise.typeTitle) · \(exerciseIndex + 1) / \(safeTotal)")
                 .designFont(Tokens.Typography.labelSmall.size, relativeTo: .caption, weight: .medium)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .monospacedDigit()
 
             Spacer(minLength: Tokens.Spacing.xs)
 
             Text("v\(exercise.version)")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
 
             if safeTotal > 1, let onSelectExercise {
                 HStack(spacing: Tokens.Spacing.xxs) {
@@ -96,7 +98,7 @@ struct GrammarExerciseView: View {
                         Image(systemName: "chevron.left")
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
                             .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
-                            .foregroundStyle(canSwitchExercise ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                            .foregroundStyle(canSwitchExercise ? palette.accentText.color : palette.textSecondary.color)
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSwitchExercise)
@@ -109,7 +111,7 @@ struct GrammarExerciseView: View {
                         Image(systemName: "chevron.right")
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
                             .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
-                            .foregroundStyle(canSwitchExercise ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                            .foregroundStyle(canSwitchExercise ? palette.accentText.color : palette.textSecondary.color)
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSwitchExercise)
@@ -127,23 +129,23 @@ struct GrammarExerciseView: View {
                 .lineLimit(2...6)
                 .textFieldStyle(.plain)
                 .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .disabled(!model.canEdit)
                 .padding(.horizontal, Tokens.Spacing.md)
                 .padding(.vertical, Tokens.Spacing.sm)
                 .frame(minHeight: 48, alignment: .topLeading)
-                .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                .background(palette.background.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
                 .overlay {
                     RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                        .stroke(Tokens.Colors.border, lineWidth: 1)
+                        .stroke(palette.border.color, lineWidth: 1)
                 }
                 .accessibilityIdentifier("grammar.answer.\(exercise.id)")
 
             Text("请输入简短答案。大小写和标点会影响判分；答案过长时请适当缩短。")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         }
     }
 
@@ -151,7 +153,7 @@ struct GrammarExerciseView: View {
     private func resultSection(_ result: GrammarAttempt) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
             Rectangle()
-                .fill(Tokens.Colors.border)
+                .fill(palette.border.color)
                 .frame(height: 1)
                 .padding(.vertical, Tokens.Spacing.xxs)
 
@@ -179,10 +181,10 @@ struct GrammarExerciseView: View {
                 if exercise.history.isEmpty {
                     Text("未作答")
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
                 ForEach(exercise.history) { attempt in
-                    Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+                    AppHairline()
                     GrammarAttemptView(attempt: attempt, currentVersion: exercise.version)
                 }
             }
@@ -196,7 +198,7 @@ struct GrammarExerciseView: View {
         if exercise.type == "ORDER" {
             Text("按顺序点选词块，或直接编辑下方完整句子。")
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         }
 
         ForEach(Array(exercise.options.enumerated()), id: \.offset) { index, option in
@@ -208,7 +210,7 @@ struct GrammarExerciseView: View {
                 // 即使填空或改错将来带有提示选项，也完整展示，避免因题型不同丢失字段。
                 Text(option)
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .textSelection(.enabled)
             }
         }
@@ -217,7 +219,7 @@ struct GrammarExerciseView: View {
             // 清空是独立操作；在文本框中手工删字不会顺带取消已点选的词块索引。
             Button("清空词块与答案") { model.resetOrder(exerciseId: exercise.id) }
                 .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
-                .foregroundStyle(model.canEdit ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                .foregroundStyle(model.canEdit ? palette.accentText.color : palette.textSecondary.color)
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 .disabled(!model.canEdit)
         }
@@ -232,8 +234,8 @@ struct GrammarExerciseView: View {
             currentAnswer: answer.wrappedValue,
             latestResult: model.results[exercise.id]
         )
-        let backgroundColor = state.isHighlighted ? Tokens.Colors.primary : Tokens.Colors.surfaceBlue
-        let foregroundColor = state.isHighlighted ? Tokens.Colors.onPrimary : Tokens.Colors.primary
+        let backgroundColor = state.isHighlighted ? palette.accentText.color : palette.surfaceBlue.color
+        let foregroundColor = state.isHighlighted ? palette.onPrimary.color : palette.accentText.color
 
         return Button {
             model.updateAnswer(option, exerciseId: exercise.id)
@@ -253,13 +255,13 @@ struct GrammarExerciseView: View {
                 // 已提交且恰好对应本次选中的选项时，在右侧叠加清晰的对错徽章。
                 if state == .submittedCorrect {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Tokens.Colors.success)
-                        .background(Circle().fill(Tokens.Colors.onPrimary))
+                        .foregroundStyle(palette.success.color)
+                        .background(Circle().fill(palette.onPrimary.color))
                         .accessibilityLabel("回答正确")
                 } else if state == .submittedWrong {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(Tokens.Colors.error)
-                        .background(Circle().fill(Tokens.Colors.onPrimary))
+                        .foregroundStyle(palette.error.color)
+                        .background(Circle().fill(palette.onPrimary.color))
                         .accessibilityLabel("回答错误")
                 }
             }
@@ -283,24 +285,24 @@ struct GrammarExerciseView: View {
             HStack(spacing: Tokens.Spacing.sm) {
                 Text(option)
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .medium)
-                    .foregroundStyle(isUsed ? Tokens.Colors.textTertiary : Tokens.Colors.primary)
+                    .foregroundStyle(isUsed ? palette.textSecondary.color : palette.accentText.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if isUsed {
                     Image(systemName: "checkmark")
-                        .foregroundStyle(Tokens.Colors.success)
+                        .foregroundStyle(palette.success.color)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, Tokens.Spacing.sm)
             .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize, alignment: .leading)
             .background(
-                isUsed ? Tokens.Colors.background : Tokens.Colors.surfaceBlue,
+                isUsed ? palette.background.color : palette.surfaceBlue.color,
                 in: RoundedRectangle(cornerRadius: Tokens.Radius.button)
             )
             .overlay {
                 if isUsed {
                     RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                        .stroke(Tokens.Colors.border, lineWidth: 1)
+                        .stroke(palette.border.color, lineWidth: 1)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.button))
@@ -312,6 +314,8 @@ struct GrammarExerciseView: View {
 
 /// 回执和历史复用同一展示，答案、解析、正确与首答标记均来自服务端返回的这一条记录。
 struct GrammarAttemptView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let attempt: GrammarAttempt
     let currentVersion: Int
 
@@ -323,21 +327,21 @@ struct GrammarAttemptView: View {
                 systemImage: attempt.correct ? "checkmark.circle.fill" : "xmark.circle.fill"
             )
             .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
-            .foregroundStyle(attempt.correct ? Tokens.Colors.success : Tokens.Colors.error)
+            .foregroundStyle(attempt.correct ? palette.success.color : palette.error.color)
 
             Text("版本 \(attempt.exerciseVersion)\(attempt.exerciseVersion == currentVersion ? "（当前版本）" : "（旧版本）")")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
 
             if let date = attempt.date {
                 Text(date.formatted(date: .abbreviated, time: .standard))
                     .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             } else {
                 // 不可解析的时间仍保留原值，不能悄悄显示为当前时间或隐藏整条历史。
                 Text(attempt.createdAt)
                     .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
 
             Text("你的答案：\(attempt.answer)")
@@ -346,7 +350,7 @@ struct GrammarAttemptView: View {
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
             Text("解析：\(attempt.explanation ?? "未提供")")
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)

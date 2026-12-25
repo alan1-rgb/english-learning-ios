@@ -4,6 +4,8 @@ import SwiftUI
 /// 按原型采用：顶部四段筛选（全部 / 课文 / 单词 / 对话）+ “最近学习”单一分组卡片（或空态引导）。
 @MainActor
 struct LearningHistoryView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var history: LessonHistoryStore
     let service: LessonsService
     let showAllCourses: () -> Void
@@ -71,7 +73,7 @@ struct LearningHistoryView: View {
                                     }
                                 }
                             }
-                            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
                         }
                     }
 
@@ -79,7 +81,7 @@ struct LearningHistoryView: View {
                     if presentation.showsLessons(for: selectedFilter) {
                         Text("仅记录此账号在本机最近打开的 100 篇课文，最近在前。状态为打开时的快照。")
                             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, Tokens.Spacing.xxs)
                             .padding(.top, Tokens.Spacing.xxs)
@@ -90,9 +92,9 @@ struct LearningHistoryView: View {
             .padding(.vertical, Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle("学习历史")
         .navigationBarTitleDisplayMode(.inline)

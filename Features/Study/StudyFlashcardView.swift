@@ -6,6 +6,8 @@ import SwiftUI
 /// - 正面（`model.showsAnswer == false`）绝不创建释义视图，避免向 VoiceOver 泄露答案。
 @MainActor
 struct StudyFlashcardView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let card: StudyCard
     let word: StudyWord?
     @ObservedObject var model: StudyModel
@@ -60,7 +62,7 @@ struct StudyFlashcardView: View {
                 cardBody
             }
         )
-        .foregroundStyle(Tokens.Colors.textPrimary)
+        .foregroundStyle(palette.textPrimary.color)
         // 使用 simultaneousGesture：竖向拖动交给卡片内 ScrollView 阅读长释义，横向拖动达到阈值触发切词。
         .simultaneousGesture(cardDrag)
         .offset(x: CGFloat(drag.offset))
@@ -104,10 +106,10 @@ struct StudyFlashcardView: View {
             if !model.showsAnswer, let metaText = frontMetaText {
                 Text(metaText)
                     .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .padding(.horizontal, Tokens.Spacing.sm)
                     .padding(.vertical, 5)
-                    .background(Tokens.Colors.surfaceBlue, in: Capsule())
+                    .background(palette.surfaceBlue.color, in: Capsule())
                     .accessibilityIdentifier("study.front.meta")
             }
             wordTitle
@@ -122,7 +124,7 @@ struct StudyFlashcardView: View {
                 // 正面底部轻量回忆引导语：使用可读辅助色 textTertiary，帮助用户形成「先回忆再点翻面」的节奏。
                 Text("先在心里回忆释义，轻点卡片查看答案")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Tokens.Spacing.xs)
@@ -199,7 +201,7 @@ struct StudyFlashcardView: View {
                 .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
                 .background {
                     if !model.showsAnswer {
-                        Capsule().fill(Tokens.Colors.surfaceBlue)
+                        Capsule().fill(palette.surfaceBlue.color)
                     }
                 }
                 if let notice = pronunciation.notice {
@@ -212,7 +214,7 @@ struct StudyFlashcardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Tokens.Colors.primary)
+        .foregroundStyle(palette.accentText.color)
         .accessibilityLabel("\(word?.word ?? card.word)，播放单词发音")
         .accessibilityValue(pronunciation.notice ?? (pronunciation.isPlaying ? "播放中" : "听发音"))
         .studyMeasured("study.pronunciation")
@@ -244,21 +246,21 @@ struct StudyFlashcardView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(definition)
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                         .fixedSize(horizontal: false, vertical: true)
                     if let pos = extraPos {
                         Text(pos)
                             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .background(palette.background.color, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+                        .strokeBorder(palette.border.color, lineWidth: 1)
                 }
                 .studyMeasured("study.definition.block")
             }
@@ -276,7 +278,7 @@ struct StudyFlashcardView: View {
                 .font(.caption.weight(.semibold))
         }
         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .medium)
-        .foregroundStyle(Tokens.Colors.primary)
+        .foregroundStyle(palette.accentText.color)
         .padding(.horizontal, Tokens.Spacing.sm)
         .frame(minHeight: Tokens.TabBar.minimumTouchSize)
         .contentShape(Rectangle())
@@ -311,7 +313,7 @@ struct StudyFlashcardView: View {
         if model.isImmersive {
             Text("左右滑动切换单词")
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         } else {
@@ -325,7 +327,7 @@ struct StudyFlashcardView: View {
                     Text(model.isFlipped ? "翻回正面" : "点击翻面")
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .medium)
                 }
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .padding(.horizontal, Tokens.Spacing.sm)
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 .contentShape(Rectangle())

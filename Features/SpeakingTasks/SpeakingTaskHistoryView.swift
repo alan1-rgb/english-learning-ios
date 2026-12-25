@@ -3,6 +3,8 @@ import SwiftUI
 /// 从同一份账号历史筛选任务记录，详情和全局历史因此采用相同的时间倒序和自评口径。
 @MainActor
 struct SpeakingTaskHistoryView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: SpeakingTasksModel
     var taskId: String? = nil
 
@@ -19,7 +21,7 @@ struct SpeakingTaskHistoryView: View {
                     ? "自评由你本人填写，用于回顾每次口语练习；列表展示最近 100 条完成记录。"
                     : "自评由你本人填写，用于回顾每次口语练习。")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
 
                 // 加载态复用全站统一 AppStateView：首次空白时展示标准 230pt 卡片，已有记录刷新时切换为紧凑形态避免挤占列表。
                 if model.isLoadingHistory {
@@ -58,31 +60,31 @@ struct SpeakingTaskHistoryView: View {
                             // 展示完成时的标题，即使模板后来改名或已不在列表，也保留历史原貌。
                             Text(record.title)
                                 .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
-                                .foregroundStyle(Tokens.Colors.textPrimary)
+                                .foregroundStyle(palette.textPrimary.color)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                             Text("自评：\(record.selfRating)/5")
                                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .medium)
-                                .foregroundStyle(Tokens.Colors.primary)
+                                .foregroundStyle(palette.accentText.color)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .background(Tokens.Colors.surfaceBlue, in: Capsule())
+                                .background(palette.surfaceBlue.color, in: Capsule())
                         }
 
                         Text(record.reflectionText)
                             .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                             .textSelection(.enabled)
 
                         if let date = record.date {
                             // 时间戳统一使用小号 caption 字体和三级文字色，与 P7 卡片层级及 P11 色彩体系保持一致。
                             Text(date, format: .dateTime.year().month().day().hour().minute().second())
                                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                .foregroundStyle(Tokens.Colors.textTertiary)
+                                .foregroundStyle(palette.textSecondary.color)
                         } else {
                             Text(record.createdAt)
                                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                .foregroundStyle(Tokens.Colors.textTertiary)
+                                .foregroundStyle(palette.textSecondary.color)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -95,9 +97,9 @@ struct SpeakingTaskHistoryView: View {
             .padding(.horizontal, Tokens.Spacing.md)
             .padding(.bottom, 14)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle(taskId == nil ? "完成历史" : "本任务历史")
         .navigationBarTitleDisplayMode(.inline)

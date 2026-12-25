@@ -50,6 +50,8 @@ private enum SettingsSheet: Identifiable {
 
 @MainActor
 private struct SettingsContentView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     @ObservedObject var session: AuthSession
     @ObservedObject var model: SettingsModel
@@ -57,7 +59,6 @@ private struct SettingsContentView: View {
     @ObservedObject var displayPreferences: AppDisplayPreferences
     @ObservedObject var chatPreferences: ChatReplyPreferences
     let crashLogStore: CrashLogStore
-    @Environment(\.colorScheme) private var colorScheme
     @State private var activeSheet: SettingsSheet?
     /// 本机崩溃日志摘要列表与合并导出文件路径；每次进入设置页或清空日志时刷新。
     @State private var crashReports: [CrashLogReport] = []
@@ -81,9 +82,9 @@ private struct SettingsContentView: View {
             .padding(.bottom, Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -115,14 +116,19 @@ private struct SettingsContentView: View {
     private var displaySection: some View {
         SettingsSection(title: "显示") {
             SettingsGroupCard {
-                SettingsToggleRow(
-                    title: "深色模式",
-                    isOn: Binding(
-                        get: { displayPreferences.isDark(resolvedSystemScheme: colorScheme) },
-                        set: { displayPreferences.setDarkMode($0) }
-                    ),
-                    identifier: "settings.darkMode"
-                )
+                // 使用菜单而不是分段控件，四个选项在小屏和大字号下仍保有足够宽度。
+                Picker("主题", selection: Binding(
+                    get: { displayPreferences.themeOverride },
+                    set: { displayPreferences.setTheme($0) }
+                )) {
+                    Text("跟随系统").tag(nil as AppTheme?)
+                    Text("浅色").tag(AppTheme.light as AppTheme?)
+                    Text("纯黑 OLED").tag(AppTheme.darkOLED as AppTheme?)
+                    Text("深蓝着墨").tag(AppTheme.darkTinted as AppTheme?)
+                }
+                .pickerStyle(.menu)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                .accessibilityIdentifier("settings.theme")
                 SettingsDivider()
                 SettingsToggleRow(
                     title: "大字号",
@@ -221,7 +227,7 @@ private struct SettingsContentView: View {
                 // 词典与这里共享账号偏好，不另建一个仅在当前查词页生效的口音开关。
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     Text("单词发音")
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                     Picker("单词发音", selection: $readingPreferences.pronunciationAccent) {
                         ForEach(DictionaryAccent.allCases) { accent in
                             Text(accent.title).tag(accent)
@@ -268,7 +274,7 @@ private struct SettingsContentView: View {
                         // pending 信息始终来自同一份服务端快照，设备时钟到点也不会自行隐藏它。
                         Text(notice)
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.primary)
+                            .foregroundStyle(palette.accentText.color)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .speakerCard()
@@ -278,7 +284,7 @@ private struct SettingsContentView: View {
                     if model.needsRefresh {
                         Text("上方为上次读取的设置，请刷新确认后再保存。")
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                     }
 
                     if model.isBusy {
@@ -290,7 +296,7 @@ private struct SettingsContentView: View {
                     if model.conflictDetected {
                         Text("账号设置已被其他设备修改。请核对最新设置，重新选择时区后再保存。")
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.error)
+                            .foregroundStyle(palette.error.color)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .speakerCard()
                             .accessibilityIdentifier("settings.conflict")
@@ -299,7 +305,7 @@ private struct SettingsContentView: View {
                     if let message = model.errorMessage {
                         Text(message)
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.error)
+                            .foregroundStyle(palette.error.color)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .speakerCard()
                             .accessibilityIdentifier("settings.error")
@@ -308,7 +314,7 @@ private struct SettingsContentView: View {
                     if let message = model.statusMessage {
                         Text(message)
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.success)
+                            .foregroundStyle(palette.success.color)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .speakerCard()
                             .accessibilityIdentifier("settings.status")
@@ -377,10 +383,10 @@ private struct SettingsContentView: View {
             SettingsGroupCard {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("本机崩溃与卡死日志")
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                     Text(crashLogSummaryText)
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, Tokens.Spacing.sm)
@@ -397,11 +403,11 @@ private struct SettingsContentView: View {
                     ) {
                         HStack(spacing: Tokens.Spacing.sm) {
                             Text("导出崩溃日志")
-                                .foregroundStyle(Tokens.Colors.primary)
+                                .foregroundStyle(palette.accentText.color)
                             Spacer(minLength: Tokens.Spacing.xs)
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(Tokens.Colors.primary)
+                                .foregroundStyle(palette.accentText.color)
                                 .accessibilityHidden(true)
                         }
                         .padding(.vertical, Tokens.Spacing.xs)
@@ -418,7 +424,7 @@ private struct SettingsContentView: View {
                     } label: {
                         HStack(spacing: Tokens.Spacing.sm) {
                             Text("清空崩溃日志")
-                                .foregroundStyle(Tokens.Colors.error)
+                                .foregroundStyle(palette.error.color)
                             Spacer(minLength: Tokens.Spacing.xs)
                         }
                         .padding(.vertical, Tokens.Spacing.xs)
@@ -465,20 +471,20 @@ private struct SettingsContentView: View {
             HStack(spacing: Tokens.Spacing.sm) {
                 if session.isSigningOut {
                     ProgressView()
-                        .progressViewStyle(AppProgressViewStyle(tint: Tokens.Colors.error))
+                        .progressViewStyle(AppProgressViewStyle(tint: palette.error.color))
                 }
                 Text(session.isSigningOut ? "正在退出…" : "退出登录")
                     .designFont(Tokens.Typography.labelLarge.size, relativeTo: .body, weight: .semibold)
             }
-            .foregroundStyle(session.isSigningOut ? Tokens.Colors.textTertiary : Tokens.Colors.error)
+            .foregroundStyle(session.isSigningOut ? palette.textSecondary.color : palette.error.color)
             .frame(maxWidth: .infinity, minHeight: 48)
             .padding(.horizontal, Tokens.Spacing.lg)
             .padding(.vertical, Tokens.Spacing.sm)
-            .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+            .background(palette.background.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
             .overlay {
                 RoundedRectangle(cornerRadius: Tokens.Radius.button)
                     .strokeBorder(
-                        session.isSigningOut ? Tokens.Colors.border : Tokens.Colors.error,
+                        session.isSigningOut ? palette.border.color : palette.error.color,
                         lineWidth: 1
                     )
             }
@@ -494,9 +500,9 @@ private struct SettingsContentView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             Text(title)
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
             Text(value)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -511,6 +517,8 @@ private struct SettingsContentView: View {
 
 /// 分节容器（对应原型 `.section`）：上方 45pt 最小高度的加粗小标题 + 主体内容 + 可选脚注文案。
 private struct SettingsSection<Content: View>: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     var footer: String? = nil
     @ViewBuilder let content: () -> Content
@@ -519,7 +527,7 @@ private struct SettingsSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title)
                 .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
                 .padding(.top, 9)
                 .padding(.horizontal, 2)
@@ -530,7 +538,7 @@ private struct SettingsSection<Content: View>: View {
             if let footer {
                 Text(footer)
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Tokens.Spacing.xs)
                     .padding(.horizontal, 4)
@@ -541,6 +549,8 @@ private struct SettingsSection<Content: View>: View {
 
 /// 分组卡片容器（对应原型 `.card.group`）：Speaker 灰卡背景 + 16pt 圆角 + 左右 14pt 内边距。
 private struct SettingsGroupCard<Content: View>: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -549,21 +559,25 @@ private struct SettingsGroupCard<Content: View>: View {
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
     }
 }
 
 /// 分组卡片行间 1pt 细分隔线，统一取 Speaker border 令牌。
 private struct SettingsDivider: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     var body: some View {
         Rectangle()
-            .fill(Tokens.Colors.border)
+            .fill(palette.border.color)
             .frame(height: 1)
     }
 }
 
 /// 设置页开关行（对应原型 `.item` 60pt 最小高度）：左侧主标题与可选副标题，右侧复用 Speaker AppToggleStyle。
 private struct SettingsToggleRow: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     var subtitle: String? = nil
     @Binding var isOn: Bool
@@ -573,11 +587,11 @@ private struct SettingsToggleRow: View {
         Toggle(isOn: $isOn) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                 if let subtitle {
                     Text(subtitle)
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
             }
         }
@@ -590,6 +604,8 @@ private struct SettingsToggleRow: View {
 
 /// 设置页跳转/弹层选择行（对应原型 `.item`）：左侧标题与可选副标题，右侧当前值 + 推进箭头。
 private struct SettingsNavigationRow: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     var subtitle: String? = nil
     var detail: String? = nil
@@ -602,21 +618,21 @@ private struct SettingsNavigationRow: View {
             HStack(spacing: Tokens.Spacing.sm) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .foregroundStyle(isDisabled ? Tokens.Colors.textTertiary : Tokens.Colors.textPrimary)
+                        .foregroundStyle(isDisabled ? palette.textSecondary.color : palette.textPrimary.color)
                     if let subtitle {
                         Text(subtitle)
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                     }
                 }
                 Spacer(minLength: Tokens.Spacing.xs)
                 if let detail {
                     Text(detail)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .accessibilityHidden(true)
             }
             .padding(.vertical, Tokens.Spacing.xs)
@@ -631,6 +647,8 @@ private struct SettingsNavigationRow: View {
 
 /// 朗读倍速底部选择面板（对应原型 5 档倍速 sheet：0.75× / 1× / 1.25× / 1.5× / 2×）。
 private struct SettingsReadingSpeedSheet: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @Binding var selection: Float
     @Environment(\.dismiss) private var dismiss
 
@@ -645,12 +663,12 @@ private struct SettingsReadingSpeedSheet: View {
                         } label: {
                             HStack {
                                 Text("\(rate.formatted())×")
-                                    .foregroundStyle(Tokens.Colors.textPrimary)
+                                    .foregroundStyle(palette.textPrimary.color)
                                 Spacer()
                                 if selection == rate {
                                     Image(systemName: "checkmark")
                                         .font(.body.weight(.semibold))
-                                        .foregroundStyle(Tokens.Colors.primary)
+                                        .foregroundStyle(palette.accentText.color)
                                         .accessibilityHidden(true)
                                 }
                             }
@@ -669,7 +687,7 @@ private struct SettingsReadingSpeedSheet: View {
                 }
                 .padding(Tokens.Spacing.md)
             }
-            .background(Tokens.Colors.background)
+            .background(palette.background.color)
             .navigationTitle("朗读倍速")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -678,7 +696,7 @@ private struct SettingsReadingSpeedSheet: View {
                 }
             }
         }
-        .tint(Tokens.Colors.primary)
+        .tint(palette.accentText.color)
         .presentationDetents([.medium])
     }
 }

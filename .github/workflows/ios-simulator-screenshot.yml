@@ -32,7 +32,7 @@ on:
           - light
           - dark
       routes:
-        description: '截图路由（all = 全部 29 页，或逗号分隔如 home,study-flashcard,lessons）'
+        description: '截图路由（all = 全部 35 页，或逗号分隔如 home,study-flashcard,lessons）'
         required: false
         default: all
         type: string

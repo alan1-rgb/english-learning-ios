@@ -20,6 +20,8 @@ enum StatisticsTab: String, CaseIterable, Identifiable {
 /// 页面独立持有统计状态，返回时保留原学习卡片；不改动 StatisticsModel 与 StatisticsService 业务口径。
 @MainActor
 struct StatisticsView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: StatisticsModel
     @State private var refreshID = 0
     @State private var selectedTab: StatisticsTab = .overview
@@ -67,9 +69,9 @@ struct StatisticsView: View {
             .padding(.vertical, Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle("学习统计")
         .navigationBarTitleDisplayMode(.inline)
@@ -137,7 +139,7 @@ struct StatisticsView: View {
             }
 
             Rectangle()
-                .fill(Tokens.Colors.border)
+                .fill(palette.border.color)
                 .frame(height: 1)
 
             VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
@@ -155,16 +157,16 @@ struct StatisticsView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             Text(spelling.accuracyText)
                 .designFont(Tokens.Typography.titleSize, relativeTo: .title2, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("statistics.spelling.accuracy")
             Text("拼写首次正确率")
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
             Text("\(spelling.correct) 次正确 / \(spelling.total) 次首次作答")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -196,7 +198,7 @@ struct StatisticsView: View {
                     )
                 }
             }
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
             .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
             .accessibilityIdentifier("statistics.ratings")
 
@@ -232,7 +234,7 @@ struct StatisticsView: View {
             }
 
             Rectangle()
-                .fill(Tokens.Colors.border)
+                .fill(palette.border.color)
                 .frame(height: 1)
 
             note("仅包含当前已存在、未暂停且未标记掌握的已学卡片，不含未来新词或失败重学。积压单独计数，不并入每日预报。")
@@ -270,7 +272,7 @@ struct StatisticsView: View {
                         .accessibilityIdentifier("statistics.forecast.\(row.id)")
                     }
                 }
-                .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
                 .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
             }
 
@@ -288,16 +290,16 @@ struct StatisticsView: View {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xxs) {
                 Text(value)
                     .designFont(Tokens.Typography.titleSize, relativeTo: .title2, weight: .bold)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
                 Text(unit)
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .medium)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
             Text(label)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -315,12 +317,12 @@ struct StatisticsView: View {
                     .multilineTextAlignment(.trailing)
             }
             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
-            .foregroundStyle(Tokens.Colors.textTertiary)
+            .foregroundStyle(palette.textSecondary.color)
             .padding(.horizontal, Tokens.Spacing.md)
             .padding(.vertical, Tokens.Spacing.sm)
 
             Rectangle()
-                .fill(Tokens.Colors.border)
+                .fill(palette.border.color)
                 .frame(height: 1)
         }
     }
@@ -332,21 +334,21 @@ struct StatisticsView: View {
                 HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.sm) {
                     Text(left)
                         .fontWeight(isHighlighted ? .semibold : .regular)
-                        .foregroundStyle(isHighlighted ? Tokens.Colors.primary : Tokens.Colors.textPrimary)
+                        .foregroundStyle(isHighlighted ? palette.accentText.color : palette.textPrimary.color)
                         .fixedSize()
                     Spacer(minLength: Tokens.Spacing.sm)
                     Text(right)
                         .fontWeight(.semibold)
-                        .foregroundStyle(isHighlighted ? Tokens.Colors.primary : Tokens.Colors.textPrimary)
+                        .foregroundStyle(isHighlighted ? palette.accentText.color : palette.textPrimary.color)
                         .fixedSize()
                 }
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                     Text(left)
                         .fontWeight(isHighlighted ? .semibold : .regular)
-                        .foregroundStyle(isHighlighted ? Tokens.Colors.primary : Tokens.Colors.textPrimary)
+                        .foregroundStyle(isHighlighted ? palette.accentText.color : palette.textPrimary.color)
                     Text(right)
                         .fontWeight(.semibold)
-                        .foregroundStyle(isHighlighted ? Tokens.Colors.primary : Tokens.Colors.textPrimary)
+                        .foregroundStyle(isHighlighted ? palette.accentText.color : palette.textPrimary.color)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -355,11 +357,11 @@ struct StatisticsView: View {
             .padding(.horizontal, Tokens.Spacing.md)
             .padding(.vertical, Tokens.Spacing.sm)
             .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-            .background(isHighlighted ? Tokens.Colors.surfaceBlue : Color.clear)
+            .background(isHighlighted ? palette.surfaceBlue.color : Color.clear)
 
             if !isLast {
                 Rectangle()
-                    .fill(Tokens.Colors.border)
+                    .fill(palette.border.color)
                     .frame(height: 1)
                     .padding(.horizontal, Tokens.Spacing.md)
             }
@@ -375,7 +377,7 @@ struct StatisticsView: View {
     private func note(_ text: String) -> some View {
         Text(text)
             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-            .foregroundStyle(Tokens.Colors.textTertiary)
+            .foregroundStyle(palette.textSecondary.color)
             .fixedSize(horizontal: false, vertical: true)
     }
 

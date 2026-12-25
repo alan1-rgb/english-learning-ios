@@ -4,6 +4,8 @@ import SwiftUI
 /// 保留笔记本原有入口，避免为了复用卡片而把本地练习接入 FSRS 排期。
 @MainActor
 struct FlashcardView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let card: StudyCard
     let word: StudyWord?
     let isFlipped: Bool
@@ -39,12 +41,12 @@ struct FlashcardView: View {
     private func face(isBack: Bool) -> some View {
         // 共用文字布局，背景和边框仍由入口决定，保留笔记本的大白卡外观。
         FlashcardFace(card: card, word: word, width: width, isBack: isBack)
-            .foregroundStyle(isBack && !usesPlainSurface ? Tokens.Colors.onPrimary : Tokens.Colors.textPrimary)
-            .background(usesPlainSurface ? Tokens.Colors.background : (isBack ? Tokens.Colors.primary : Tokens.Colors.card),
+            .foregroundStyle(isBack && !usesPlainSurface ? palette.onPrimary.color : palette.textPrimary.color)
+            .background(usesPlainSurface ? palette.background.color : (isBack ? palette.accentText.color : palette.card.color),
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
             .overlay {
                 RoundedRectangle(cornerRadius: Tokens.Radius.card)
-                    .strokeBorder(Tokens.Colors.primary.opacity(0.15), lineWidth: 1)
+                    .strokeBorder(palette.accentText.color.opacity(0.15), lineWidth: 1)
             }
     }
 }

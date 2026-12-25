@@ -6,6 +6,8 @@ import SwiftUI
 /// - 判定后卡内展示对错反馈（首答错误同时提供可选纠错框），最终评分/下一词按钮统一移至 `StudyView` 卡外下方。
 @MainActor
 struct SpellingCardView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: StudyModel
     var dismissKeyboardSignal: Int
     var navigate: (StudySwipeDirection) -> Void
@@ -52,7 +54,7 @@ struct SpellingCardView: View {
                 centerControl: {
                     Text("左右滑动切换单词")
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 },
@@ -65,8 +67,8 @@ struct SpellingCardView: View {
             .offset(x: CGFloat(drag.offset))
             .transaction { if reduceMotion { $0.animation = nil } }
         }
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .studyMeasured("study.spelling.card")
         .onChange(of: focusedField) { field in
             // 进入输入框编辑态时立即清理残留拖动偏移，避免干扰键盘输入与光标拖动。
@@ -145,12 +147,12 @@ struct SpellingCardView: View {
         VStack(spacing: Tokens.Spacing.sm) {
             Label("当前离线，拼写练习需要联网校验答案与播放发音", systemImage: "wifi.slash")
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .semibold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Text("可切换闪卡模式继续离线练习已缓存单词，评分会在联网后自动补传。")
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button("切换闪卡离线练习") {
@@ -163,7 +165,7 @@ struct SpellingCardView: View {
         }
         .padding(Tokens.Spacing.md)
         .frame(maxWidth: .infinity)
-        .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
+        .background(palette.background.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
         .accessibilityIdentifier("study.spelling.offlineNotice")
     }
 
@@ -204,10 +206,10 @@ struct SpellingCardView: View {
                 .padding(.vertical, 13)
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .background(Tokens.Colors.background, in: shape)
+                .background(palette.background.color, in: shape)
                 .overlay {
                     shape.strokeBorder(
-                        focusedField == .answer ? Tokens.Colors.primary : Tokens.Colors.border,
+                        focusedField == .answer ? palette.accentText.color : palette.border.color,
                         lineWidth: 1
                     )
                 }
@@ -218,7 +220,7 @@ struct SpellingCardView: View {
             if model.answer.utf16.count > 255 {
                 Text("答案过长，请缩短后检查。")
                     .font(.caption)
-                    .foregroundStyle(Tokens.Colors.error)
+                    .foregroundStyle(palette.error.color)
             }
 
             Button(action: checkAnswer) {
@@ -242,7 +244,7 @@ struct SpellingCardView: View {
             if correct {
                 Label("拼写正确", systemImage: "checkmark.circle.fill")
                     .designFont(Tokens.Typography.labelMedium.size, relativeTo: .body, weight: .bold)
-                    .foregroundStyle(Tokens.Colors.success)
+                    .foregroundStyle(palette.success.color)
                 if let word = model.word {
                     Text(word.word)
                         .designFont(Tokens.Typography.titleLarge.size, relativeTo: .title2, weight: .bold)
@@ -253,16 +255,16 @@ struct SpellingCardView: View {
                 }
                 Text("请在下方选择回忆难度")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             } else {
                 if let word = model.word {
                     VStack(spacing: Tokens.Spacing.xxs) {
                         Label("正确拼写为", systemImage: "xmark.circle.fill")
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .semibold)
-                            .foregroundStyle(Tokens.Colors.error)
+                            .foregroundStyle(palette.error.color)
                         Text(word.word)
                             .designFont(Tokens.Typography.titleLarge.size, relativeTo: .title2, weight: .bold)
-                            .foregroundStyle(Tokens.Colors.error)
+                            .foregroundStyle(palette.error.color)
                             .lineLimit(2)
                             .minimumScaleFactor(0.65)
                             .multilineTextAlignment(.center)
@@ -271,7 +273,7 @@ struct SpellingCardView: View {
                 } else {
                     Label("拼写有误 · 将按重来记录", systemImage: "xmark.circle.fill")
                         .designFont(Tokens.Typography.labelMedium.size, relativeTo: .body, weight: .semibold)
-                        .foregroundStyle(Tokens.Colors.error)
+                        .foregroundStyle(palette.error.color)
                 }
             }
         }
@@ -296,10 +298,10 @@ struct SpellingCardView: View {
                     .padding(.vertical, 10)
                     .padding(.horizontal, 12)
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
-                    .background(Tokens.Colors.background, in: shape)
+                    .background(palette.background.color, in: shape)
                     .overlay {
                         shape.strokeBorder(
-                            focusedField == .correction ? Tokens.Colors.primary : Tokens.Colors.border,
+                            focusedField == .correction ? palette.accentText.color : palette.border.color,
                             lineWidth: 1
                         )
                     }
@@ -308,10 +310,10 @@ struct SpellingCardView: View {
 
                 Button("检查", action: checkCorrection)
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .padding(.horizontal, Tokens.Spacing.sm)
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
-                    .background(Tokens.Colors.surfaceBlue, in: shape)
+                    .background(palette.surfaceBlue.color, in: shape)
                     .disabled(!model.canCorrectSpelling)
                     .opacity(model.canCorrectSpelling ? 1 : 0.45)
                     .accessibilityIdentifier("study.spelling.correct")
@@ -320,11 +322,11 @@ struct SpellingCardView: View {
             if model.correction.utf16.count > 255 {
                 Text("纠错答案过长，请缩短后检查。")
                     .font(.caption)
-                    .foregroundStyle(Tokens.Colors.error)
+                    .foregroundStyle(palette.error.color)
             } else if let check = model.correctionCheck {
                 Text(check.correct ? "纠错正确，首次成绩不变" : "还不正确，请对照答案再试")
                     .font(.caption)
-                    .foregroundStyle(check.correct ? Tokens.Colors.success : Tokens.Colors.error)
+                    .foregroundStyle(check.correct ? palette.success.color : palette.error.color)
             }
         }
     }
@@ -396,6 +398,8 @@ struct SpellingCardView: View {
 /// 单独观察账号口音设置；切换口音立即停播，下一次点击才按新偏好发音，不自动揭题。
 @MainActor
 private struct SpellingPronunciationButton: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let word: StudyWord?
     @ObservedObject var model: DictionaryPronunciationModel
     @ObservedObject var preferences: TTSReadingPreferences
@@ -420,7 +424,7 @@ private struct SpellingPronunciationButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Tokens.Colors.primary)
+        .foregroundStyle(palette.accentText.color)
         .disabled(word == nil)
         .accessibilityLabel(model.isBusy ? "停止播放" : "听发音")
         .accessibilityValue(model.notice ?? (model.isPlaying ? "播放中" : model.isBusy ? "加载中" : "未播放"))

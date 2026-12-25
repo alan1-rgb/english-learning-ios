@@ -53,7 +53,8 @@ struct AuthRootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Tokens.Colors.background)
+        .appPageCanvas()
+        .environment(\.appThemeOverride, displayPreferences.themeOverride)
         .preferredColorScheme(displayPreferences.preferredColorScheme)
         .task { await session.restore() }
         // 网络回调可能在后台线程发出；接收后交给 MainActor 的会话对象更新 UI。

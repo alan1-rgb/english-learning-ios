@@ -19,6 +19,8 @@ enum HomePage: Hashable {
 
 @MainActor
 struct HomeView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: TodayModel
     @ObservedObject var history: LessonHistoryStore
     /// 集中管理首页导航路径、强类型镜像栈、底栏高亮与 NavigationStack 身份标识。
@@ -99,8 +101,8 @@ struct HomeView: View {
                     }
                 }
                 .buttonStyle(LearningPressStyle())
-                .background(Tokens.Colors.background)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .appPageCanvas(grouped: true)
+                .foregroundStyle(palette.textPrimary.color)
                 .toolbar(.hidden, for: .navigationBar)
                 // 根页出现时带着所属逻辑代次快照上报：仅代次匹配且栈为空时将底栏高亮同步回 `.home`。
                 .onAppear {
@@ -139,7 +141,7 @@ struct HomeView: View {
                 navigation.pushLessonReaderDestination(destination)
             }
         }
-        .tint(Tokens.Colors.primary)
+        .tint(palette.accentText.color)
         // 首次加载任务挂在 NavigationStack 外层：清空 path 回首页根页时，
         // 不会重复触发全量接口刷新或导致课程列表闪烁；下拉刷新仍由内部 `.refreshable` 负责。
         .task { await model.refresh() }
@@ -164,14 +166,14 @@ struct HomeView: View {
                     // 使用 designFont 关联系统 .caption 文字样式，让连续天数胶囊跟随系统动态字号缩放。
                     Text("连续 \(days) 天").designFont(12.8, relativeTo: .caption, weight: .semibold)
                 }
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Tokens.Colors.surfaceBlue, in: Capsule())
+                .background(palette.surfaceBlue.color, in: Capsule())
                 .accessibilityIdentifier("home.streak")
             }
             Button { navigation.push(.app(.settings)) } label: {
                 Image(systemName: "gearshape").font(.system(size: 22))
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("偏好设置").accessibilityIdentifier("home.settings")
@@ -191,7 +193,7 @@ struct HomeView: View {
             .foregroundStyle(LearningPalette.secondaryText)
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: 14))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: 14))
             .contentShape(Rectangle())
         }
         .accessibilityLabel("查词").accessibilityHint("打开词典，可查词或按标签浏览词库")
@@ -359,7 +361,7 @@ struct HomeView: View {
                     message: "请返回首页刷新课程列表后重试。"
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Tokens.Colors.background)
+                .background(palette.background.color)
                 .toolbar(.visible, for: .navigationBar)
             }
         case let .reader(id, course, title, blind):

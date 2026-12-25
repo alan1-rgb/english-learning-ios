@@ -6,6 +6,8 @@ import SwiftUI
 /// 3) 底部固定切词行：左 44×44 上一词 + 中提示/翻面插槽 + 右 44×44 下一词。
 @MainActor
 struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let scopeTitle: String
     let positionText: String
     let wordID: String
@@ -24,10 +26,10 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
             bottomBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.Colors.card, in: shape)
+        .background(palette.card.color, in: shape)
         .overlay {
             // 1pt Speaker 边框在浅色和深色模式下都勾勒出清晰的卡片边界，不依赖原型投影色。
-            shape.strokeBorder(Tokens.Colors.border, lineWidth: 1)
+            shape.strokeBorder(palette.border.color, lineWidth: 1)
         }
         .clipShape(shape)
     }
@@ -38,7 +40,7 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
         HStack(spacing: Tokens.Spacing.xs) {
             Text(scopeTitle)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .medium)
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -47,7 +49,7 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
             Text(positionText)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .medium)
                 .monospacedDigit()
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .lineLimit(1)
                 .studyMeasured("study.card.index")
 
@@ -111,7 +113,7 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Tokens.Colors.primary)
+        .foregroundStyle(palette.accentText.color)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.25)
         .accessibilityLabel(direction == .previous ? "上一词" : "下一词")
@@ -125,6 +127,8 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
 /// 任何网络失败只影响本按钮，绝不阻塞闪卡翻面、拼写判分或 FSRS 评分。
 @MainActor
 struct StudyCardFavoriteButton: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let wordID: String
     @StateObject private var notebookState: DictionaryNotebookStateModel
     /// 显式保存当前读取生词本状态的异步任务引用：
@@ -158,7 +162,7 @@ struct StudyCardFavoriteButton: View {
                 }
             }
             .foregroundStyle(notebookState.errorMessage != nil && !notebookState.hasLoaded
-                             ? Tokens.Colors.error : Tokens.Colors.primary)
+                             ? palette.error.color : palette.accentText.color)
             .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
             .contentShape(Rectangle())
         }

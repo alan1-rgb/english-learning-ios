@@ -17,6 +17,9 @@ final class AppDisplayPreferences: ObservableObject {
     /// - true：强制深色模式；
     /// - false：强制浅色模式。
     @Published private(set) var darkModeOverride: Bool?
+    /// 新键保存三主题；旧版布尔键仍能迁移，且不覆盖新选择。
+    static let themeStorageKey = "english-learning:display:theme"
+    @Published private(set) var themeOverride: AppTheme?
 
     /// 用于以 JSON 格式安全读写 Bool 的轻量结构。
     /// 相比直接读 UserDefaults 的 object(forKey:)，JSON 解码能严格区分真正的布尔值与字符串 "true"、数字 1 或损坏数据。
@@ -29,7 +32,10 @@ final class AppDisplayPreferences: ObservableObject {
     /// 支持在单元测试中注入隔离的 UserDefaults suite，避免污染开发者或真实用户的标准配置。
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        darkModeOverride = Self.readStoredDarkMode(from: defaults)
+        let legacy = Self.readStoredDarkMode(from: defaults)
+        themeOverride = defaults.string(forKey: Self.themeStorageKey).flatMap(AppTheme.init(rawValue:))
+            ?? legacy.map { $0 ? .darkOLED : .light }
+        darkModeOverride = themeOverride?.isDark
     }
 
     /// 供 SwiftUI `.preferredColorScheme(_:)` 直接消费的颜色方案：nil 表示继续跟随系统。
@@ -46,16 +52,20 @@ final class AppDisplayPreferences: ObservableObject {
 
     /// 用户手动切换「深色模式」开关时调用，立即更新内存状态并持久化到本机 UserDefaults。
     func setDarkMode(_ enabled: Bool) {
-        darkModeOverride = enabled
-        if let data = try? JSONEncoder().encode(StoredPreference(darkMode: enabled)) {
-            defaults.set(data, forKey: Self.darkModeStorageKey)
-        }
+        setTheme(enabled ? .darkOLED : .light)
+    }
+
+    /// 选择 nil 恢复跟随系统，同时清除旧键，避免下次启动误恢复旧主题。
+    func setTheme(_ theme: AppTheme?) {
+        themeOverride = theme
+        darkModeOverride = theme?.isDark
+        defaults.set(theme?.rawValue, forKey: Self.themeStorageKey)
+        defaults.removeObject(forKey: Self.darkModeStorageKey)
     }
 
     /// 清除本机手动覆盖，恢复跟随系统外观（主要用于测试或未来重置入口）。
     func resetToSystem() {
-        darkModeOverride = nil
-        defaults.removeObject(forKey: Self.darkModeStorageKey)
+        setTheme(nil)
     }
 
     /// 从 UserDefaults 读取并校验已保存的深色模式配置；任何损坏或非布尔值都安全回退为 nil。

@@ -5,6 +5,8 @@ import UIKit
 /// 顶部固定四区工具栏，中间为消息与吸底待发图片滚动区，底部固定输入栏。
 @MainActor
 struct ChatHistoryView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: ChatHistoryModel
     @StateObject private var camera = ChatCameraModel()
     @Environment(\.scenePhase) private var scenePhase
@@ -68,7 +70,7 @@ struct ChatHistoryView: View {
                                 // 顶部居中会话时间与情景提示行，对应原型 `今天 09:41 · 情景练习`。
                                 Text("\(ChatTimestamp.text(conversation.createdAt)) · 情景练习")
                                     .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                    .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                    .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                                     .frame(maxWidth: .infinity, alignment: .center)
                                     .padding(.top, 2)
                                     .padding(.bottom, 3)
@@ -189,9 +191,9 @@ struct ChatHistoryView: View {
                 .padding(.top, 52)
             }
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas()
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         // 向根层 AppUndoToastHost 上报底部输入栏避让高度，确保轻提示悬浮在输入栏上方不遮挡操作。
         .preference(key: AppUndoToastBottomInsetKey.self, value: isVisible ? 72 : 0)
@@ -292,7 +294,7 @@ struct ChatHistoryView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .foregroundStyle(Tokens.Colors.primary)
+            .foregroundStyle(palette.accentText.color)
             .accessibilityLabel("返回")
             .accessibilityIdentifier("chat.back")
 
@@ -300,11 +302,11 @@ struct ChatHistoryView: View {
                 HStack(spacing: 4) {
                     Text(model.conversation?.title ?? "AI 聊天")
                         .designFont(17, relativeTo: .headline, weight: .bold)
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                 }
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -324,7 +326,7 @@ struct ChatHistoryView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .foregroundStyle(Tokens.Colors.primary)
+            .foregroundStyle(palette.accentText.color)
             .accessibilityLabel("自动朗读回复")
             .accessibilityValue(model.replyPreferences.autoReadReplies ? "已开启" : "已关闭")
             .accessibilityIdentifier("chat.autoReadReplies")
@@ -338,16 +340,16 @@ struct ChatHistoryView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .foregroundStyle(Tokens.Colors.primary)
+            .foregroundStyle(palette.accentText.color)
             .accessibilityLabel("对话选项")
             .accessibilityIdentifier("chat.options")
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 9)
         .frame(minHeight: 48)
-        .background(Tokens.Colors.background)
+        .background(palette.background.color)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+            AppHairline()
         }
     }
 
@@ -375,8 +377,8 @@ struct ChatHistoryView: View {
                 Image(systemName: model.voice.usesVoice ? "keyboard" : "mic.fill")
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(canToggleMode
-                                     ? Tokens.Colors.textPrimary
-                                     : Tokens.Colors.textPrimary.opacity(0.35))
+                                     ? palette.textPrimary.color
+                                     : palette.textPrimary.color.opacity(0.35))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -398,17 +400,17 @@ struct ChatHistoryView: View {
                         if model.draft.isEmpty {
                             Text("用英语聊一聊…")
                                 .designFont(Tokens.Typography.bodyTextLarge.size, relativeTo: .body)
-                                .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.45))
+                                .foregroundStyle(palette.textPrimary.color.opacity(0.45))
                                 .padding(.horizontal, 13)
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
                         }
                     }
-                    .background(Tokens.Colors.card,
+                    .background(palette.card.color,
                                 in: RoundedRectangle(cornerRadius: ChatCompactLayout.composerRadius, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: ChatCompactLayout.composerRadius, style: .continuous)
-                            .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+                            .strokeBorder(palette.border.color, lineWidth: 1)
                     }
             }
 
@@ -420,9 +422,9 @@ struct ChatHistoryView: View {
             } label: {
                 Image(systemName: "photo")
                     .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(Tokens.Colors.primary.opacity(canOpenImages ? 1 : 0.4))
+                    .foregroundStyle(palette.accentText.color.opacity(canOpenImages ? 1 : 0.4))
                     .frame(width: 44, height: 44)
-                    .background(Tokens.Colors.surfaceBlue.opacity(canOpenImages ? 1 : 0.55),
+                    .background(palette.surfaceBlue.color.opacity(canOpenImages ? 1 : 0.55),
                                 in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .contentShape(Rectangle())
             }
@@ -435,10 +437,10 @@ struct ChatHistoryView: View {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(canSubmit
-                                     ? Tokens.Colors.onPrimary
-                                     : Tokens.Colors.textPrimary.opacity(0.35))
+                                     ? palette.onPrimary.color
+                                     : palette.textPrimary.color.opacity(0.35))
                     .frame(width: 44, height: 44)
-                    .background(canSubmit ? Tokens.Colors.primary : Tokens.Colors.card, in: Circle())
+                    .background(canSubmit ? palette.accentText.color : palette.card.color, in: Circle())
                     .contentShape(Circle())
             }
             .disabled(!canSubmit)
@@ -449,12 +451,12 @@ struct ChatHistoryView: View {
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(Tokens.Colors.background)
+        .background(palette.background.color)
         .overlay(alignment: .top) {
-            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+            AppHairline()
         }
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+            AppHairline()
         }
     }
 
@@ -509,6 +511,8 @@ struct ChatHistoryView: View {
 /// AI 回复严格按原型使用左对齐 90% 最大宽度的非对称圆角卡片气泡，内部依次排布正文、操作行与展开建议区。
 @MainActor
 private struct ChatTurnView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let turn: ChatTurnState
     @ObservedObject var model: ChatHistoryModel
     let service: ChatService
@@ -530,7 +534,7 @@ private struct ChatTurnView: View {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                         if turn.hidesUserMessage {
                             Text("历史中已有相同内容的新消息，原发送结果仍待确认。")
-                                .foregroundStyle(Tokens.Colors.textPrimary)
+                                .foregroundStyle(palette.textPrimary.color)
                         }
                         if turn.status == .pending && model.isSending {
                             ChatWaitingView()
@@ -545,24 +549,24 @@ private struct ChatTurnView: View {
                         if turn.status == .streaming {
                             Text("正在生成…")
                                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                                .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                         }
                         if turn.status == .failed {
                             Text(turn.failureMessage ?? "此轮 AI 回复失败，原消息已保留。")
-                                .foregroundStyle(Tokens.Colors.error)
+                                .foregroundStyle(palette.error.color)
                         }
                         // 「显示回复翻译」开启时的译文占位区：后端无独立译文字段，绝不编造译文（未验收）。
                         if model.replyPreferences.showReplyTranslation && !turn.reply.isEmpty {
                             Text("当前服务暂未返回独立译文（未验收）")
                                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                                .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                                 .padding(.top, 2)
                         }
                         if isReading {
                             // 朗读状态放在对应回复气泡内，避免页面底部输入区因状态按钮额外增高。
                             Label("正在朗读", systemImage: "waveform")
                                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                .foregroundStyle(Tokens.Colors.primary)
+                                .foregroundStyle(palette.accentText.color)
                         }
                         if !model.isSending && (turn.status == .failed || turn.status == .pending) {
                             Button(turn.idempotencyKey != nil ? "确认原发送结果" : "检查并重试") {
@@ -582,7 +586,7 @@ private struct ChatTurnView: View {
                         if !turn.suggestions.isEmpty && turn.showsSuggestions {
                             VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                                 Rectangle()
-                                    .fill(Tokens.Colors.border)
+                                    .fill(palette.border.color)
                                     .frame(height: 1)
                                     .padding(.top, 7)
 
@@ -592,7 +596,7 @@ private struct ChatTurnView: View {
                                 if turn.audioID != nil {
                                     Text("AI 根据语音及对话生成的建议，仅供参考。")
                                         .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                                 }
 
                                 // 底部「填入输入框 →」占位按钮（后端无独立示范句字段，仅做原型位置，未验收）。
@@ -603,7 +607,7 @@ private struct ChatTurnView: View {
                                             .font(.system(size: 13, weight: .semibold))
                                     }
                                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
-                                    .foregroundStyle(Tokens.Colors.primary.opacity(0.6))
+                                    .foregroundStyle(palette.accentText.color.opacity(0.6))
                                     .frame(minHeight: 44)
                                     .contentShape(Rectangle())
                                 }
@@ -613,10 +617,10 @@ private struct ChatTurnView: View {
                             }
                         }
                     }
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                     .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
                     .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
-                    .background(Tokens.Colors.card, in: ChatBubbleShape(isUser: false))
+                    .background(palette.incomingBubble.color, in: ChatBubbleShape(isUser: false))
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("AI 消息")
@@ -674,7 +678,7 @@ private struct ChatTurnView: View {
                         Image(systemName: turn.showsSuggestions ? "xmark" : "chevron.down")
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .padding(.horizontal, 6)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -684,7 +688,7 @@ private struct ChatTurnView: View {
                 .accessibilityIdentifier("chat.suggestions.\(turn.id)")
             }
         }
-        .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
         .buttonStyle(.plain)
         // 对齐原型 `margin: 2px -5px -8px`：在保留 44pt 触摸高度的同时让操作行视觉贴合气泡底部。
         .padding(.top, 2)
@@ -697,6 +701,8 @@ private struct ChatTurnView: View {
 /// 对齐原型 `.mine`：右对齐、最大宽 80%、内边距 15×13、非对称圆角（右下 5pt）、已发图片 80×80 自动换行网格。
 @MainActor
 private struct ChatUserBubble: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let turn: ChatTurnState
     private var message: ChatUserMessage { turn.userMessage }
     private var failed: Bool { turn.status == .failed || (turn.isTranscribing && model.voice.phase == .failed) }
@@ -732,7 +738,7 @@ private struct ChatUserBubble: View {
                         .accessibilityLabel("播放或暂停本机录音")
                         Text("\((turn.recording?.durationMs ?? 0) / 1_000)″").font(.system(size: 11))
                         Image(systemName: "square.and.pencil").font(.system(size: 12))
-                            .foregroundStyle((failed ? Tokens.Colors.textPrimary : Tokens.Colors.onPrimary).opacity(0.65))
+                            .foregroundStyle((failed ? palette.textPrimary.color : palette.onPrimary.color).opacity(0.65))
                             .accessibilityLabel("转写完成后可编辑")
                     }
                     if !failed { Text("正在转写…").font(.system(size: 14)) }
@@ -742,7 +748,7 @@ private struct ChatUserBubble: View {
                 } else if let audioId = message.audioId {
                     HStack(spacing: 8) {
                         ChatHistoryAudioButton(audioId: audioId, model: model,
-                                               foreground: failed ? Tokens.Colors.textPrimary : Tokens.Colors.onPrimary)
+                                               foreground: failed ? palette.textPrimary.color : palette.onPrimary.color)
                         // 图标只回填草稿；用户确认发送后才新增轮次，不修改原历史。
                         Button(action: editResend) {
                             Image(systemName: "square.and.pencil")
@@ -758,7 +764,7 @@ private struct ChatUserBubble: View {
                 }
                 if !turn.isTranscribing {
                     ChatInlineTimestampText(text: message.text, timestamp: message.createdAt,
-                                            color: failed ? Tokens.Colors.textPrimary : Tokens.Colors.onPrimary)
+                                            color: failed ? palette.textPrimary.color : palette.onPrimary.color)
                 }
                 if failed {
                     // 失败属于原消息，提示与操作留在气泡内，绝不改变输入栏高度。
@@ -781,17 +787,17 @@ private struct ChatUserBubble: View {
                 }
             }
             // Speaker 的蓝色消息面与白色前景映射到发送方；失败态切换为浅红提示底和深色前景。
-            .foregroundStyle(failed ? Tokens.Colors.textPrimary : Tokens.Colors.onPrimary)
-            .tint(failed ? Tokens.Colors.error : Tokens.Colors.onPrimary)
-            .progressViewStyle(AppProgressViewStyle(tint: failed ? Tokens.Colors.error : Tokens.Colors.onPrimary))
+            .foregroundStyle(failed ? palette.textPrimary.color : palette.onPrimary.color)
+            .tint(failed ? palette.error.color : palette.onPrimary.color)
+            .progressViewStyle(AppProgressViewStyle(tint: failed ? palette.error.color : palette.onPrimary.color))
             .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
             .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
-            .background(failed ? Tokens.Colors.error.opacity(0.10) : Tokens.Colors.primary,
+            .background(failed ? palette.error.color.opacity(0.10) : palette.outgoingBubbleEnd.color,
                         in: ChatBubbleShape(isUser: true))
             .overlay {
                 if failed {
                     ChatBubbleShape(isUser: true)
-                        .strokeBorder(Tokens.Colors.error.opacity(0.35), lineWidth: 1)
+                        .strokeBorder(palette.error.color.opacity(0.35), lineWidth: 1)
                 }
             }
         }
@@ -801,6 +807,8 @@ private struct ChatUserBubble: View {
 }
 
 private struct ChatSuggestionContent: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let suggestions: ChatSuggestions
 
     var body: some View {
@@ -808,31 +816,31 @@ private struct ChatSuggestionContent: View {
             if let language = suggestions.language {
                 Text("语言建议")
                     .fontWeight(.semibold)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                 Text(language)
             }
             if let pronunciation = suggestions.pronunciation {
                 Text("发音建议")
                     .fontWeight(.semibold)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                 Text(pronunciation)
             }
             if !suggestions.issues.isEmpty {
                 Text("逐词建议")
                     .fontWeight(.semibold)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                 // 相同单词可以有多条问题，用数组位置标识静态条目，不能把单词当作唯一 ID。
                 ForEach(Array(suggestions.issues.enumerated()), id: \.offset) { item in
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                         Text(item.element.word).fontWeight(.semibold)
                         Text(item.element.issue)
-                            .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                            .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                     }
                 }
             }
         }
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-        .foregroundStyle(Tokens.Colors.textPrimary)
+        .foregroundStyle(palette.textPrimary.color)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
     }

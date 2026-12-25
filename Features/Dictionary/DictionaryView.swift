@@ -17,6 +17,8 @@ struct DictionaryView: View {
 /// 课文通过 initialQuery 传入单词，并固定 lessonSource，让详情收藏保留点词时的句子来源。
 @MainActor
 struct DictionaryLookupView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     /// 查词页内部二级跳转目的：统一管理「单词详情」与「快捷标签浏览」，
     /// 避免在 iOS 16 上同级叠加多个 `navigationDestination(isPresented:)` 造成跳转冲突。
     private enum LookupDestination: Equatable {
@@ -71,12 +73,12 @@ struct DictionaryLookupView: View {
                         inCard: false
                     )
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             case .waiting, .loading:
                 Section {
                     AppStateView.loading(message: "正在查词…", inCard: false)
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             case .empty:
                 Section {
                     AppStateView.empty(
@@ -90,7 +92,7 @@ struct DictionaryLookupView: View {
                     }
                     .accessibilityIdentifier("dictionary.empty")
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             case .failed:
                 Section {
                     AppStateView.error(
@@ -103,23 +105,23 @@ struct DictionaryLookupView: View {
                     }
                     .accessibilityIdentifier("dictionary.error")
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             case .results:
                 // 与原型一致：结果区带“搜索结果”分节标题，并在每行右侧提供独立的 44×44 发音按钮。
                 Section {
                     if let notice = pronunciation.notice {
                         Text(notice)
                             .font(.footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                     }
                     ForEach(model.results) { word in
                         resultRow(word)
                     }
                 } header: {
                     Text("搜索结果")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             }
 
             // 按标签浏览词库收拢到查词页底部次要区域，升级为全站统一图标卡片入口 + 快捷热门标签胶囊网格，
@@ -132,10 +134,10 @@ struct DictionaryLookupView: View {
                         HStack(spacing: Tokens.Spacing.sm) {
                             Image(systemName: "tag")
                                 .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(Tokens.Colors.primary)
+                                .foregroundStyle(palette.accentText.color)
                                 .frame(width: 40, height: 40)
                                 .background(
-                                    Tokens.Colors.surfaceBlue,
+                                    palette.surfaceBlue.color,
                                     in: RoundedRectangle(cornerRadius: 13, style: .continuous)
                                 )
                                 .accessibilityHidden(true)
@@ -143,10 +145,10 @@ struct DictionaryLookupView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("按标签浏览词库")
                                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-                                    .foregroundStyle(Tokens.Colors.textPrimary)
+                                    .foregroundStyle(palette.textPrimary.color)
                                 Text("按四六级、雅思、托福、考研等标签浏览")
                                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                                    .foregroundStyle(Tokens.Colors.textTertiary)
+                                    .foregroundStyle(palette.textSecondary.color)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 0)
@@ -165,20 +167,20 @@ struct DictionaryLookupView: View {
                     }
                 } header: {
                     Text("分类浏览")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 } footer: {
                     // 底部预留清晰呼吸边距，防止滑到底部时分类卡片紧贴底部 Tab 栏。
                     Color.clear.frame(height: Tokens.Spacing.md)
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas()
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         // 同时保留可定制的 title 参数与 P2 要求的小标题样式（.inline），避免标题栏过高挤占搜索区。
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -231,14 +233,14 @@ struct DictionaryLookupView: View {
     private var searchBar: some View {
         HStack(spacing: Tokens.Spacing.xs) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .accessibilityHidden(true)
 
             TextField("输入英文单词", text: $query)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 .accessibilityLabel("搜索英文单词")
                 .accessibilityIdentifier("dictionary.query")
@@ -250,7 +252,7 @@ struct DictionaryLookupView: View {
                     speakingWordID = nil
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
                 }
                 .buttonStyle(.plain)
@@ -260,14 +262,14 @@ struct DictionaryLookupView: View {
         }
         .padding(.leading, Tokens.Spacing.sm)
         .padding(.trailing, query.isEmpty ? Tokens.Spacing.sm : Tokens.Spacing.xxs)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
         .overlay(
             RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                .stroke(Tokens.Colors.border, lineWidth: 1)
+                .stroke(palette.border.color, lineWidth: 1)
         )
         .padding(.horizontal, Tokens.Spacing.md)
         .padding(.vertical, Tokens.Spacing.xs)
-        .background(Tokens.Colors.background)
+        .background(palette.background.color)
     }
 
     /// 单条查词结果行：左侧整块文字跳转详情页，右侧 44×44 图标按钮独立播报/停止发音。
@@ -324,21 +326,21 @@ struct DictionaryLookupView: View {
                     HStack(spacing: Tokens.Spacing.xs) {
                         Text(item.tag)
                             .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .semibold)
-                            .foregroundStyle(Tokens.Colors.primary)
+                            .foregroundStyle(palette.accentText.color)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Spacer(minLength: Tokens.Spacing.xxs)
                         Text("\(item.wordCount) 词")
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
                             .monospacedDigit()
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, Tokens.Spacing.sm)
                     .padding(.vertical, Tokens.Spacing.xs)
                     .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize, alignment: .leading)
                     .background(
-                        Tokens.Colors.surfaceBlue,
+                        palette.surfaceBlue.color,
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
                     )
                     .contentShape(Rectangle())
@@ -362,7 +364,7 @@ struct DictionaryLookupView: View {
         } label: {
             Image(systemName: isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
                 .font(.body)
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
                 .contentShape(Rectangle())
         }
@@ -381,6 +383,8 @@ struct DictionaryLookupView: View {
 /// 搜索结果组件只展示服务端返回的词头；有道缓存命中仍然显示来源。
 /// 常规字号下词头与音标同行排布，长词或辅助大字号自动折行，避免截断。
 struct DictionaryResultRow: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let word: DictionaryWord
 
     var body: some View {
@@ -390,37 +394,37 @@ struct DictionaryResultRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
                         Text(word.word)
                             .font(.headline)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                             .fixedSize()
                         Text(phonetic)
                             .font(.subheadline)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                             .fixedSize()
                     }
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                         Text(word.word)
                             .font(.headline)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                         Text(phonetic)
                             .font(.subheadline)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                     }
                 }
             } else {
                 Text(word.word)
                     .font(.headline)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
             }
 
             Text(word.summary)
                 .font(.subheadline)
                 .lineLimit(2)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
 
             if word.isYoudao {
                 Text("来源：有道词典")
                     .font(.caption)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
         }
         .padding(.vertical, Tokens.Spacing.xxs)

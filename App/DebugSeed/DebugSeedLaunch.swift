@@ -2,7 +2,7 @@
 import Foundation
 import SwiftUI
 
-/// 调试截图模式下支持的全部 29 个页面路由。
+/// 调试截图模式下支持的全部 35 个页面路由。
 /// 每个 rawValue 都与 CI 脚本 `Scripts/capture_simulator_screenshots.py` 中的 `--debug-route` 参数一一对应。
 enum DebugSeedRoute: String, CaseIterable, Equatable {
     /// 01 登录页（未登录态）
@@ -63,6 +63,13 @@ enum DebugSeedRoute: String, CaseIterable, Equatable {
     case statistics = "statistics"
     /// 29 偏好设置
     case settings = "settings"
+    // 30–35：补齐独立二级页面和新建聊天抽屉，继续使用同一套隔离数据。
+    case chatCreation = "chat-creation"
+    case dictionaryBrowse = "dictionary-browse"
+    case notebookWordDetail = "notebook-word-detail"
+    case notebookPractice = "notebook-practice"
+    case speakingTaskHistory = "speaking-task-history"
+    case offlineContent = "offline-content"
 
     /// 决定该页面在底部胶囊导航栏中的高亮 Tab（如果该页本身隐藏底栏，这个值仅作兜底）。
     var highlightedTab: AppTab {
@@ -70,13 +77,13 @@ enum DebugSeedRoute: String, CaseIterable, Equatable {
         case .login, .home, .practiceCenter, .grammar, .grammarDetail, .matching:
             return .home
         case .wordsCenter, .dictionary, .dictionaryTags, .wordDetail,
-             .studyFlashcard, .studyFlashcardBack, .studySpelling, .notebook:
+             .studyFlashcard, .studyFlashcardBack, .studySpelling, .notebook, .dictionaryBrowse, .notebookWordDetail, .notebookPractice:
             return .study
-        case .chatList, .chatDetail, .speakingTasks, .speakingTaskDetail:
+        case .chatList, .chatDetail, .speakingTasks, .speakingTaskDetail, .chatCreation, .speakingTaskHistory:
             return .chat
         case .lessons, .courseLessons, .lessonReader, .lessonListening, .dictation:
             return .lessons
-        case .wordbook, .wordbookWords, .me, .learningHistory, .statistics, .settings:
+        case .wordbook, .wordbookWords, .me, .learningHistory, .statistics, .settings, .offlineContent:
             return .me
         }
     }

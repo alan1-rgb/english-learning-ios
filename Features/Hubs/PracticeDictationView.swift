@@ -33,6 +33,8 @@ final class PracticeDictationSession: ObservableObject {
 /// 直接加载当前句，不必先创建阅读器。只读正文不会触发自动播放或写入新的浏览记录。
 @MainActor
 struct PracticeDictationView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let id: String
     let service: LessonsService
     let session: PracticeDictationSession
@@ -48,7 +50,7 @@ struct PracticeDictationView: View {
             } else if failed {
                 VStack {
                     Text("当前课文或句子暂时无法听写。")
-                        .foregroundStyle(Tokens.Colors.error)
+                        .foregroundStyle(palette.error.color)
                     Button("重试加载") { failed = false; retry += 1 }
                 }
             } else {

@@ -3,6 +3,8 @@ import SwiftUI
 /// 整类闪卡复用 Study 卡片与四档按钮；轻松交给生词本状态接口，其余档仅推进本轮。
 @MainActor
 struct NotebookPracticeView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: NotebookPracticeModel
     @StateObject private var pronunciation: DictionaryPronunciationModel
     @EnvironmentObject private var session: AuthSession
@@ -30,7 +32,7 @@ struct NotebookPracticeView: View {
                     .disabled(model.isSaving)
                     .accessibilityIdentifier("notebook.practice.source")
                     Text("练习本类全部单词，选择轻松后移入已掌握。")
-                        .font(.subheadline).foregroundStyle(Tokens.Colors.textTertiary)
+                        .font(.subheadline).foregroundStyle(palette.textSecondary.color)
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                         Text("已完成 \(model.completedCount) / 已加载 \(model.totalCount) 词")
                             .monospacedDigit()
@@ -50,7 +52,7 @@ struct NotebookPracticeView: View {
                     } else if model.isComplete {
                         VStack(spacing: Tokens.Spacing.md) {
                             Image(systemName: "checkmark.circle").font(.largeTitle)
-                                .foregroundStyle(Tokens.Colors.primary)
+                                .foregroundStyle(palette.accentText.color)
                             Text(model.totalCount == 0 ? "这个来源暂无单词" : "本轮练习完成")
                                 .font(.title2)
                             Text("学习排期保持不变。")
@@ -64,12 +66,12 @@ struct NotebookPracticeView: View {
                         ProgressView("正在标记掌握…")
                     }
                     if let message = model.masteryError {
-                        Text(message).foregroundStyle(Tokens.Colors.error)
+                        Text(message).foregroundStyle(palette.error.color)
                         Button("刷新本类闪卡") { Task { await model.restart(source: model.source) } }
                             .accessibilityIdentifier("notebook.practice.refreshMastery")
                     }
                     if let message = model.errorMessage {
-                        Text(message).foregroundStyle(Tokens.Colors.error)
+                        Text(message).foregroundStyle(palette.error.color)
                         Button("重试加载练习词条") { Task { await model.loadMore() } }
                     } else if model.isLoading {
                         ProgressView("正在读取练习词条…")
@@ -83,14 +85,14 @@ struct NotebookPracticeView: View {
             }
         }
         // 卡片用 Speaker 的白色 background；外层用 card 衬底，在深色模式也保持层次。
-        .background(Tokens.Colors.card)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.currentWord != nil {
                 VStack(spacing: Tokens.Spacing.xs) {
                     Text(model.isFlipped ? "间隔仅适用于本轮练习" : "翻面后选择回忆难度")
-                        .font(.caption).foregroundStyle(Tokens.Colors.textTertiary)
+                        .font(.caption).foregroundStyle(palette.textSecondary.color)
                     StudyRatingButtons(
                         canRate: model.canRate, intervalText: model.intervalText,
                         identifierPrefix: "notebook.practice"
@@ -100,7 +102,7 @@ struct NotebookPracticeView: View {
                     }
                 }
                 .padding(Tokens.Spacing.md)
-                .background(Tokens.Colors.background)
+                .background(palette.background.color)
             }
         }
         .navigationTitle("闪卡学习")

@@ -3,6 +3,8 @@ import SwiftUI
 /// Speaker Button（41:13）的主按钮与 Outline 次按钮，共享尺寸和排版。
 /// ButtonStyle 只包装 label：点击动作、加载状态和 disabled 条件仍由业务页面决定。
 struct AppButtonStyle: ButtonStyle {
+    // 从所在页面读取主题，切换外观时不用重建按钮、输入框或卡片。
+    @Environment(\.appPalette) private var palette
     enum Variant {
         case primary, secondary
     }
@@ -16,12 +18,12 @@ struct AppButtonStyle: ButtonStyle {
         // 语义色保持与 Speaker 实测一致；按压微缩放（0.97）配合方案 B snappy 弹簧提供轻盈物理反馈，
         // 开启系统「减弱动态效果」时自动关闭缩放与弹簧动画，仅保留颜色态切换。
         let foreground = isEnabled
-            ? (variant == .primary && !configuration.isPressed ? Tokens.Colors.onPrimary : Tokens.Colors.primary)
-            : Tokens.Colors.textSecondary
-        let background = !isEnabled ? Tokens.Colors.card
-            : configuration.isPressed ? Tokens.Colors.surfaceBlue
-            : variant == .primary ? Tokens.Colors.primary : Tokens.Colors.background
-        let outline = isEnabled ? Tokens.Colors.primary : Tokens.Colors.border
+            ? (variant == .primary && !configuration.isPressed ? palette.onPrimary.color : palette.accentText.color)
+            : palette.textDisabled.color
+        let background = !isEnabled ? palette.card.color
+            : configuration.isPressed ? palette.surfaceBlue.color
+            : variant == .primary ? palette.primaryFill.color : palette.background.color
+        let outline = isEnabled ? palette.primaryFill.color : palette.border.color
         let shape = RoundedRectangle(cornerRadius: Tokens.Radius.button, style: Tokens.Radius.cornerStyle)
         let pressScale = AppMotionPolicy.pressScale(
             isPressed: isEnabled && configuration.isPressed,

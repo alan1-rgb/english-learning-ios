@@ -2,6 +2,8 @@ import SwiftUI
 
 /// 两张卡片的进度都用同一条轨道。服务端的原始计数仍显示在文字中，只有绘制宽度会被限制。
 struct HomeTrack: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let fraction: Double
     let title: String
     // 允许调用方按背景明暗传入不同底轨色（例如 Hero 蓝面卡需要更醒目的浅色轨道），其余卡片沿用默认淡蓝轨。
@@ -11,7 +13,7 @@ struct HomeTrack: View {
         GeometryReader { bounds in
             Capsule().fill(trackColor)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(Tokens.Colors.primary)
+                    Capsule().fill(palette.primaryFill.color)
                         .frame(width: bounds.size.width * CGFloat(min(1, max(0, fraction))))
                 }
         }
@@ -23,6 +25,8 @@ struct HomeTrack: View {
 }
 
 struct TodayStudyCard: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let queue: StudyQueue
     let due: String
     let start: () -> Void
@@ -32,7 +36,7 @@ struct TodayStudyCard: View {
 
     /// 叠加在蓝面卡片上的底轨颜色：浅色模式用半透明白保持轻盈，深色模式用低透明度白确保在深蓝底上清晰可辨。
     private var heroTrackColor: Color {
-        colorScheme == .dark ? Tokens.Colors.onPrimary.opacity(0.22) : Tokens.Colors.background.opacity(0.72)
+        colorScheme == .dark ? palette.onPrimary.color.opacity(0.22) : palette.background.color.opacity(0.72)
     }
 
     var body: some View {
@@ -60,8 +64,8 @@ struct TodayStudyCard: View {
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .background(Tokens.Colors.primary, in: RoundedRectangle(cornerRadius: 15))
-                .foregroundStyle(Tokens.Colors.onPrimary)
+                .background(palette.primaryFill.color, in: RoundedRectangle(cornerRadius: 15))
+                .foregroundStyle(palette.onPrimary.color)
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("home.startStudy")
@@ -81,7 +85,7 @@ struct TodayStudyCard: View {
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: colorScheme == .dark ? 0.55 : 0.66),
-                        .init(color: Tokens.Colors.surfaceBlue, location: colorScheme == .dark ? 0.86 : 0.87)
+                        .init(color: palette.surfaceBlue.color, location: colorScheme == .dark ? 0.86 : 0.87)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -89,7 +93,7 @@ struct TodayStudyCard: View {
             }
             .allowsHitTesting(false)
         }
-        .background(Tokens.Colors.surfaceBlue)
+        .background(palette.surfaceBlue.color)
         .clipShape(RoundedRectangle(cornerRadius: 23))
         // 搜索框到今日学习卡的间距由 14pt 收紧至 8pt，避免首屏上半部留白过松。
         .padding(.top, 8)
@@ -114,6 +118,8 @@ struct TodayStudyCard: View {
 
 /// 课次和进度读取失败时仍能从本机快照进入正文。右侧播放图形只是提示，整张卡只有一个操作。
 struct ResumeLessonCard: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     let courseTitle: String?
     let number: Int?
@@ -128,7 +134,7 @@ struct ResumeLessonCard: View {
                 // 封面高度由 75pt 调整为 64pt、外层内边距由 12pt 调整为 10pt，
                 // 保持整张继续学习卡高度精简（共省 15pt），让下方「我的课程」首条在首屏完整露出。
                 HomeScene(type: scene).frame(width: typeSize >= .xxLarge ? 58 : 77, height: 64)
-                    .background(Tokens.Colors.surfaceBlue)
+                    .background(palette.surfaceBlue.color)
                     .clipShape(RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 2) {
                     if let courseTitle {
@@ -149,10 +155,10 @@ struct ResumeLessonCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "play.fill").font(.system(size: 18))
-                    .foregroundStyle(Tokens.Colors.primary).frame(width: 40, height: 40)
-                    .background(Tokens.Colors.surfaceBlue, in: Circle()).accessibilityHidden(true)
+                    .foregroundStyle(palette.accentText.color).frame(width: 40, height: 40)
+                    .background(palette.surfaceBlue.color, in: Circle()).accessibilityHidden(true)
             }
-            .padding(10).background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: 19))
+            .padding(10).background(palette.card.color, in: RoundedRectangle(cornerRadius: 19))
             .contentShape(Rectangle())
         }
         .accessibilityIdentifier("home.continueLesson")
