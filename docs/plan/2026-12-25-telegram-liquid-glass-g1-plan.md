@@ -4,7 +4,7 @@
 
 2026-12-25，`english-learning-ios`，本地 `feat/telegram-theme-b`，`511b0cc`，核查时工作区干净。B2 已完成悬浮底栏，但兼容档仅有系统材质与渐变细线，不能证明真实折射，也没有纯黑边光下限。G1 只升级这条路径：用 UIKit `GlassSurfaceView` 处理背景采样、折射和独立高光，SwiftUI 保持布局、导航与交互。
 
-**状态：实现已提交审查；真机准入未完成。** 本计划随 G1 PR 归档。源码、测试与对照开关已实现；由于当前执行环境为 Linux，不能运行 iOS XCTest、模拟器或 Instruments，也不能核验真实 Tab 容器坐标、OLED 黑底像素与低亮度观感。按第 6.1 节准入边界，局部采样默认关闭（仅 DEBUG `-G1Sample` 手动 A/B），不能把这次交付标为真实折射通过。未构建或导出 IPA。
+**状态：实现与 macOS 模拟器 XCTest 已通过；真机视觉/能耗准入未完成。** 本计划随 G1 PR 归档。最新 PR CI 使用 XcodeGen 生成工程并创建干净 iPhone Simulator，`EnglishLearningTests` 共运行 1303 项、0 失败。CI 通过不替代真实 Tab/DEBUG 导航宿主的采样坐标核验、OLED 黑底像素与低亮度观感、Instruments 资源预算以及 iOS 16 旧 SDK 分支验证。按第 6.1 节准入边界，局部采样默认关闭（仅 DEBUG `-G1Sample` 手动 A/B），不能把这次交付标为真实折射通过。未构建或导出 IPA。
 
 ## 1. 本地依据与现状
 
@@ -55,8 +55,9 @@
 - **已实现**：折射法线/位移曲线、Core Image 位移图校准、模糊/主题压制、独立物理像素 Fresnel 边光；`-G1NoDisplacement`、`-G1NoRim` 与 `-G1Legacy` 供离线对照。
 - **已实现**：玻璃几何、黑底边光与三主题选中态对比度、30→15→停采样预算的 XCTest；旧测试目标清单原已包含 `GlassTabBarBehaviorTests.swift`，没有新增测试文件。
 - **已通过**：新增与修改 Swift 文件的 tree-sitter Swift 语法解析；`Scripts/validate_scaffold.py .`；`Scripts/test_select_xctest_targets.py`（25 项通过）；`git diff --check`。
-- **未执行（环境不具备）**：XcodeGen 工程生成、Debug 模拟器编译/XCTest、iOS 16/26 编译分支、真实 Tab 与 DEBUG 导航宿主采样可行性、截图位移网格标定、OLED 像素阈值、VoiceOver/键盘/阅读页真机回归、Instruments 60 秒功耗与内存测试。
-- **处理方式**：由于第 1 项来源隔离及性能准入尚无设备证据，默认不打开 `-G1Sample`，不将合成/静态边光或系统材质写成“折射通过”。macOS/Xcode 与目标真机完成上述未执行项目后，再按结果决定是否移除 DEBUG 门控并默认启用。
+- **已通过（PR CI）**：GitHub Actions `iOS XCTest` run `51798833843` 在 macOS 上成功执行 XcodeGen 工程生成、干净 iPhone Simulator 创建与 `EnglishLearningTests`，共 1303 项、0 失败（`** TEST SUCCEEDED **`）。本地仍通过 tree-sitter Swift 语法解析、`Scripts/validate_scaffold.py .`、`Scripts/test_select_xctest_targets.py`（25 项）与 `git diff --check`。
+- **未执行/未覆盖**：iOS 16 旧版 Xcode SDK 编译、真实 Tab 与 DEBUG 导航宿主采样可行性、真机截图位移网格标定、OLED 像素阈值与低亮度观感、VoiceOver/键盘/阅读页真机回归、Instruments 60 秒功耗与内存测试。
+- **处理方式**：由于真实来源隔离与真机性能准入尚无设备证据，默认不打开 `-G1Sample`，不将合成/静态边光或系统材质写成“折射通过”。目标真机完成上述未测项目后，再按结果决定是否移除 DEBUG 门控并默认启用。
 
 1. **基线与采样可行性**：在 `Tests/GlassTabBarBehaviorTests.swift`、`Tests/RootTabLayoutTests.swift` 增加纯黑、彩条、滚动、异色浮层夹具；拟新增 `Core/DesignSystem/GlassBackdropSource.swift`，在 `App/RootTabLayout.swift` 暴露受限源。先验证真实 Tab 与 DEBUG 导航宿主坐标、无自采样、源撤销和耗时。若主路径无法隔离或达标，停止默认启用并报告，不以渐变冒充折射。
 2. **光学与资源**：拟新增 `Core/DesignSystem/GlassSurfaceView.swift`、`Core/DesignSystem/GlassOptics.swift`；扩充 `Tests/GlassTabBarBehaviorTests.swift`，测中性位移、中心零位移、曲面连续、倍率、黑底像素、失败切档、迟到帧及停表。复用现有测试文件；若拆新测试须同步 `Scripts/select_xctest_targets.py:342` 的 `CORE_APP_TEST_FILES`。
