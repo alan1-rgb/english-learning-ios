@@ -172,10 +172,11 @@ struct RootTabView: View {
             .toolbar(.hidden, for: .tabBar)
             // iOS 26+ 双守卫启用系统原生底部滚动渐隐，低版本与“降低透明度”下安全退化。
             .appBottomScrollEdgeEffect(for: .bottom)
-            // 将 AppUndoToastHost 挂在 RootTabLayout 内容区之上（遵循 B2 的 .safeAreaInset 自动停靠在 65pt 悬浮液态玻璃底栏上方，
-            // 键盘弹出或阅读页隐藏底栏时自动贴合可用区底部，且位于最外层 ChatRecordingOverlay 之下）。
+            // 将 AppUndoToastHost 挂在 RootTabLayout 内容区之上（位于最外层 ChatRecordingOverlay 之下），
+            // 通过 RootTabUndoToastOverlay 自动叠加当前有效底栏高度与子页避让高度（如聊天输入栏），
+            // 键盘弹出或阅读页隐藏底栏时底栏高度自动归零，确保吐司始终贴合可用区底部且不遮挡底栏。
             .overlay(alignment: .bottom) {
-                AppUndoToastHost(store: undoToast, bottomInset: undoToastBottomInset)
+                RootTabUndoToastOverlay(store: undoToast, extraBottomInset: undoToastBottomInset)
             }
         } bar: {
             // 全站五个 Tab 共用统一悬浮液态玻璃胶囊外壳 RootTabBarDock（62pt 胶囊 + 3pt 顶距 = 65pt 总占高），
@@ -335,6 +336,24 @@ struct RootTabView: View {
             // 先准备好本次闪卡，再让学习页读取队列。正在确认的答案由模型保护。
             study.startToday()
         }
+    }
+}
+
+/// 根层全局撤销吐司包装器：
+/// 从 `RootTabLayout` 注入的 `@Environment(\.rootTabBarBottomInset)` 读取当前有效底栏占高，
+/// 与子页上报的额外底部避让（如聊天详情页输入栏）相加后传给 `AppUndoToastHost`，
+/// 既保持 `Core/DesignSystem` 零耦合 `App/` 根布局，又确保吐司在底栏显示/隐藏与键盘弹出时自动精准停靠。
+@MainActor
+private struct RootTabUndoToastOverlay: View {
+    @ObservedObject var store: AppUndoToastStore
+    let extraBottomInset: CGFloat
+    @Environment(\.rootTabBarBottomInset) private var rootTabBarBottomInset
+
+    var body: some View {
+        AppUndoToastHost(
+            store: store,
+            bottomInset: rootTabBarBottomInset + max(0, extraBottomInset)
+        )
     }
 }
 

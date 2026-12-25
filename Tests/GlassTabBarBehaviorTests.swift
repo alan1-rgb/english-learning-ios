@@ -387,6 +387,14 @@ final class GlassTabBarBehaviorTests: XCTestCase {
             if matches() { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
+        let safeBottom = window.rootViewController.map { safeAreaMaxY(of: $0, in: window) }
+        // 超时失败前输出当前窗口、安全区、底栏与页脚的实际坐标，便于 CI 日志快速定位布局偏差，不改变任何断言条件。
+        print(
+            "悬浮底栏布局诊断 stage=\(stage) attempts=\(attempts) window=\(window.bounds) " +
+            "safeBottom=\(String(describing: safeBottom)) dock=\(String(describing: optionalFrame("glass.dock", in: window))) " +
+            "footer=\(String(describing: optionalFrame("glass.footer", in: window))) " +
+            "capsule=\(String(describing: optionalFrame("glass.capsule", in: window)))"
+        )
         XCTFail("悬浮底栏布局测试未在时限内收敛（阶段：\(stage)）")
         throw CancellationError()
     }
