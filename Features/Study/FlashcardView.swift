@@ -2,6 +2,7 @@ import SwiftUI
 
 /// 自由练习只接收展示数据和翻面闭包，不依赖 StudyModel 或正式学习的评分服务。
 /// 保留笔记本原有入口，避免为了复用卡片而把本地练习接入 FSRS 排期。
+@MainActor
 struct FlashcardView: View {
     let card: StudyCard
     let word: StudyWord?
@@ -23,9 +24,12 @@ struct FlashcardView: View {
                                            reduceMotion: reduceMotion))
                 .accessibilityHidden(!isFlipped)
         }
-        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: isFlipped)
-        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
-        .onTapGesture(perform: flip)
+        .appAnimation(Tokens.Motion.flashcard, value: isFlipped, reduceMotion: reduceMotion)
+        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.card, style: Tokens.Radius.cornerStyle))
+        .onTapGesture {
+            AppHaptics.light()
+            flip()
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(named: Text(isFlipped ? "查看单词" : "翻面看释义"), flip)

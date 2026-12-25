@@ -1,8 +1,17 @@
 import SwiftUI
 import UIKit
 
-/// 根布局把页面和底栏作为上下两个兄弟视图：底栏先占据真实高度，TabView 只获得剩余空间。
-/// 这样 NavigationStack 内的页面无需知道底栏尺寸，也不会把底部按钮画到底栏后面。
+/// 根布局采用「全屏透底内容 + 悬浮底栏 + 跨 UIKit/SwiftUI 安全区同步」架构：
+/// 1. 滚动页面（`ScrollView` / `List`）保持完整全屏 frame，内容可自然延伸并流经悬浮液态玻璃/毛玻璃底栏背后，
+///    同时通过向顶层 UIKit 容器（`UITabBarController` / `UINavigationController`）同步写入
+///    `additionalSafeAreaInsets.bottom`，让系统自动追加与底栏等高的底部 `contentInset`，滑到底部时末项不被遮挡；
+///    （说明：在 iOS 16–18 上，SwiftUI 外层 `.safeAreaInset` 会被 `TabView`/`NavigationStack` 底层 UIKit 容器吞掉，
+///    因此必须通过公开的 `UIViewController.additionalSafeAreaInsets` 把底栏占高透传进 UIKit 导航与标签容器，
+///    纯 SwiftUI 内容则由外层 `.safeAreaInset` 兜底，两套机制互斥，避免双重叠加。）
+/// 2. 自带底部输入栏或操作区的页面（如聊天输入栏、闪卡评分条、二级页页脚、页面内 `.safeAreaInset`）
+///    自动遵守注入的底部安全区，精准对齐底栏上沿，不需要各业务页手写或硬编码底栏高度；
+/// 3. 软件键盘弹出或课文阅读/听写页通过 `RootTabBarHiddenKey` 隐藏底栏时移除 `bar`，
+///    同时将额外底部安全区增量立刻归零，确保键盘安全区与底栏高度绝不双重叠加。
 struct RootTabLayout<Content: View, Bar: View>: View {
     let content: Content
     let bar: Bar
@@ -15,6 +24,25 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     /// 如果瞬间把底栏恢复又立刻隐藏，会触发整棵根容器尺寸与 Environment 震荡；
     /// 延迟 50ms 确认无新页面请求隐藏后再恢复显示，既消除转场抖动，又保证正常返回目录时无感知恢复底栏。
     @State private var restoreBarTask: Task<Void, Never>?
+    /// 实时测得的底栏本体高度（单位 pt）：
+    /// - 支持常规 65pt 悬浮底栏、测试夹具自定义高度（如 58pt / 62pt）以及 Dynamic Type 辅助大字号自动撑高；
+    /// - 底栏因键盘或阅读页暂时隐藏时保留最近测量值，恢复显示首帧即可零延迟同步底部安全区。
+    @State private var measuredBarHeight: CGFloat = 0
+    /// 标记当前 `content` 子树中是否已由 UIKit 容器桥接接管底部安全区：
+    /// - `true`：由 `RootTabSafeAreaInsetBridge` 写入顶层 `UITabBarController`/`UINavigationController` 的
+    ///   `additionalSafeAreaInsets.bottom`，外层不再重复叠加 `.safeAreaInset`；
+    /// - `false`：说明 `content` 是纯 SwiftUI 视图，无 UIKit 导航/标签容器，改由外层 `.safeAreaInset` 提供等价避让。
+    @State private var usesUIKitSafeAreaBridge = false
+
+    /// 当前是否应当展示底部栏。
+    private var showsBar: Bool {
+        !keyboardVisible && !pageHidesBar
+    }
+
+    /// 当前应当注入给内容区的有效底部避让高度：底栏展示时取实测高度，隐藏时立刻归零。
+    private var activeBarInset: CGFloat {
+        showsBar ? measuredBarHeight : 0
+    }
 
     init(@ViewBuilder content: () -> Content, @ViewBuilder bar: () -> Bar) {
         self.notificationCenter = .default
@@ -34,21 +62,60 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 软件键盘出现时移除底栏及其占位，避免底栏随可用区域缩小而升到键盘上方。
-            // 页面仍遵守系统键盘安全区，所以聊天输入栏直接贴住键盘，不需要手算键盘高度。
-            // 阅读页通过偏好向根层申请隐藏；移除整个栏而非设为透明，正文才能获得释放的高度。
-            if !keyboardVisible && !pageHidesBar {
+                // 把当前生效的底栏高度通过 Environment 透传给挂在 UIKit 容器外侧的根层浮层（例如 AppUndoToastHost）。
+                .environment(\.rootTabBarBottomInset, activeBarInset)
+                // 仅当 content 不含 UIKit 导航/标签容器时，用不可点击的透明安全区插槽提供避让，
+                // 避免与下方 UIKit 容器桥接同时生效导致底部安全区重复叠加。
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !usesUIKitSafeAreaBridge && activeBarInset > 0 {
+                        Color.clear
+                            .frame(height: activeBarInset)
+                            .allowsHitTesting(false)
+                    }
+                }
+                // 放在 .background 中的透明 UIKit 桥接视图不会改变布局尺寸、不拦截触摸，
+                // 也不会打断 SwiftUI PreferenceKey（如 RootTabBarHiddenKey）向上冒泡。
+                .background {
+                    RootTabSafeAreaInsetBridge(
+                        bottomInset: activeBarInset,
+                        onBridgeStatusChange: { hasUIKitContainer in
+                            if usesUIKitSafeAreaBridge != hasUIKitContainer {
+                                usesUIKitSafeAreaBridge = hasUIKitContainer
+                            }
+                        }
+                    )
+                }
+
+            // 软件键盘出现或阅读/听写页隐藏底栏时移除 bar 本身并立刻归零 activeBarInset：
+            // 页面继续遵守系统键盘安全区，聊天输入栏与阅读页播放器直接贴住可用区下沿，不会与底栏高度双重叠加。
+            if showsBar {
                 bar
+                    .background {
+                        // 在不影响 bar 自身布局尺寸的前提下实时读取底栏高度（含大字号动态撑高）。
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: RootTabBarHeightKey.self,
+                                value: proxy.size.height
+                            )
+                        }
+                    }
                     // 立即移除栏本身，避免默认淡出期间仍能看到它随键盘向上移动。
                     // 下方的键盘动画只负责页面可用高度变化，Tab 选中胶囊仍使用原来的滑动动画。
                     .transition(.identity)
             }
         }
-        // 只有背景延伸至 Home 指示条；按钮和页面内容仍留在容器安全区内。
+        // 只有底层画布背景延伸至 Home 指示条；页面内容与胶囊底栏仍遵守各自安全区边界。
         .background(Tokens.Colors.background.ignoresSafeArea(.container, edges: .bottom))
+        .onPreferenceChange(RootTabBarHeightKey.self) { height in
+            let normalized = max(0, height)
+            // 仅当高度变化超过 0.25pt 时才写回状态，避免亚像素浮点抖动触发多余刷新。
+            if abs(measuredBarHeight - normalized) > 0.25 {
+                measuredBarHeight = normalized
+            }
+        }
         .onPreferenceChange(RootTabBarHiddenKey.self) { hidden in
             if hidden {
                 // 任意子页要求隐藏底栏时立即取消待执行的恢复任务，并幂等切为隐藏态。
@@ -136,5 +203,216 @@ enum RootKeyboardVisibility {
     static func isVisible(frame: CGRect, screen: CGRect) -> Bool {
         let overlap = screen.intersection(frame)
         return !overlap.isNull && overlap.width > 0 && overlap.height > 0
+    }
+}
+
+/// 内部测量键：将悬浮底栏的实际渲染高度（含辅助大字号动态撑高）从 `bar` 槽位上报给 `RootTabLayout`。
+private struct RootTabBarHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// 根布局底栏占高环境键：供位于 UIKit 容器外侧的根层浮层（如 `AppUndoToastHost`）读取当前有效底栏高度。
+private struct RootTabBarBottomInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    /// 根容器当前生效的悬浮底栏占高（单位 pt）：底栏显示时等于实测高度（常规 65pt），
+    /// 键盘弹出或阅读页隐藏底栏时自动归零。
+    var rootTabBarBottomInset: CGFloat {
+        get { self[RootTabBarBottomInsetKey.self] }
+        set { self[RootTabBarBottomInsetKey.self] = newValue }
+    }
+}
+
+/// 透明的 UIKit 安全区桥接组件：
+/// 在不引入额外 `UIHostingController`（从而不打断 SwiftUI `PreferenceKey` 与 `@Environment` 传播）的前提下，
+/// 定位宿主控制器下方的顶层 UIKit 容器（`UITabBarController` 或 `UINavigationController`），
+/// 通过公开 API `UIViewController.additionalSafeAreaInsets.bottom` 把悬浮底栏高度透传给所有子页面与滚动视图。
+private struct RootTabSafeAreaInsetBridge: UIViewRepresentable {
+    let bottomInset: CGFloat
+    let onBridgeStatusChange: (Bool) -> Void
+
+    func makeUIView(context: Context) -> RootTabSafeAreaBridgeView {
+        let view = RootTabSafeAreaBridgeView()
+        view.desiredBottomInset = bottomInset
+        view.onBridgeStatusChange = onBridgeStatusChange
+        return view
+    }
+
+    func updateUIView(_ uiView: RootTabSafeAreaBridgeView, context: Context) {
+        uiView.onBridgeStatusChange = onBridgeStatusChange
+        uiView.updateDesiredBottomInset(bottomInset)
+    }
+
+    static func dismantleUIView(_ uiView: RootTabSafeAreaBridgeView, coordinator: ()) {
+        // 视图卸载时（例如测试拆除窗口或用户退出登录），把曾修改过的控制器额外安全区归零，不留脏状态。
+        uiView.resetAppliedInsets()
+    }
+}
+
+/// 承载 UIKit 安全区同步逻辑的零侵入透明视图。
+/// 刻意不设置 `isHidden = true`，确保系统在挂载与尺寸变化时正常触发 `didMoveToWindow` 与 `layoutSubviews`，
+/// 同时关闭交互和无障碍曝光，做到视觉、触摸与 VoiceOver 完全透明。
+private final class RootTabSafeAreaBridgeView: UIView {
+    var desiredBottomInset: CGFloat = 0
+    var onBridgeStatusChange: ((Bool) -> Void)?
+
+    /// 弱引用记录由本桥接写入过 `additionalSafeAreaInsets.bottom` 的控制器，
+    /// 避免强引用造成内存泄漏，并能在容器替换或卸载时精确清理旧值。
+    private let trackedContainers = NSHashTable<UIViewController>.weakObjects()
+    /// 记录最近一次上报给 SwiftUI 的桥接状态，避免重复异步回调触发无意义重绘。
+    private var lastReportedBridgeStatus: Bool?
+    /// 首帧挂载时若子控制器尚未完成 `addChild`，允许在主队列顺延补扫少量次数后自动收敛停止。
+    private var remainingMountRetries = 0
+    private var isRetryScheduled = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            // 新挂进窗口时重置补扫额度：SwiftUI 的 TabView/NavigationStack 可能在同帧稍晚完成 addChild。
+            remainingMountRetries = 3
+            applyInsetIfPossible()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyInsetIfPossible()
+    }
+
+    /// 当外部传入的底栏高度发生变化（如首帧测量完成、大字号撑高、键盘弹出归零或收起恢复）时立即同步。
+    func updateDesiredBottomInset(_ inset: CGFloat) {
+        let normalized = max(0, inset)
+        let changed = abs(desiredBottomInset - normalized) > 0.25
+        desiredBottomInset = normalized
+        if changed && trackedContainers.allObjects.isEmpty {
+            remainingMountRetries = max(remainingMountRetries, 2)
+        }
+        applyInsetIfPossible()
+    }
+
+    /// 将此前同步过的全部容器底部额外安全区清零，用于视图销毁阶段。
+    func resetAppliedInsets() {
+        for controller in trackedContainers.allObjects {
+            if abs(controller.additionalSafeAreaInsets.bottom) > 0.25 {
+                var insets = controller.additionalSafeAreaInsets
+                insets.bottom = 0
+                controller.additionalSafeAreaInsets = insets
+                controller.viewIfLoaded?.setNeedsLayout()
+            }
+        }
+        trackedContainers.removeAllObjects()
+        remainingMountRetries = 0
+    }
+
+    private func applyInsetIfPossible() {
+        guard window != nil, let hostVC = nearestViewController() else {
+            return
+        }
+
+        let targets = topLevelUIKitContainers(in: hostVC)
+        let targetIdentifiers = Set(targets.map(ObjectIdentifier.init))
+
+        // 若此前跟踪的容器已不在当前树中，先把它的额外底部安全区复位为 0。
+        for previous in trackedContainers.allObjects where !targetIdentifiers.contains(ObjectIdentifier(previous)) {
+            if abs(previous.additionalSafeAreaInsets.bottom) > 0.25 {
+                var insets = previous.additionalSafeAreaInsets
+                insets.bottom = 0
+                previous.additionalSafeAreaInsets = insets
+                previous.viewIfLoaded?.setNeedsLayout()
+            }
+            trackedContainers.remove(previous)
+        }
+
+        // 将当前实测底栏高度写入每个顶层 UIKit 容器（只写最外一层，由 UIKit 自动向下传播到所有子页与滚动区）。
+        for container in targets {
+            trackedContainers.add(container)
+            if abs(container.additionalSafeAreaInsets.bottom - desiredBottomInset) > 0.25 {
+                var insets = container.additionalSafeAreaInsets
+                insets.bottom = desiredBottomInset
+                container.additionalSafeAreaInsets = insets
+                container.viewIfLoaded?.setNeedsLayout()
+            }
+        }
+
+        let hasUIKitContainer = !targets.isEmpty
+        reportBridgeStatusIfNeeded(hasUIKitContainer)
+
+        if hasUIKitContainer {
+            remainingMountRetries = 0
+        } else if remainingMountRetries > 0 && !isRetryScheduled {
+            // 首帧尚未发现 UIKit 子容器时，在下一轮主队列 tick 补检一次，接住同帧延迟 addChild 的情况；
+            // 纯 SwiftUI 内容重试满 3 次后自动停止，不会空转。
+            remainingMountRetries -= 1
+            isRetryScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRetryScheduled = false
+                self.applyInsetIfPossible()
+            }
+        }
+    }
+
+    /// 通过 `DispatchQueue.main.async` 异步回写 SwiftUI 状态，遵守 SwiftUI 规范，
+    /// 绝不在 `updateUIView` / `layoutSubviews` 同步执行期间修改 `@State`。
+    private func reportBridgeStatusIfNeeded(_ hasUIKitContainer: Bool) {
+        guard lastReportedBridgeStatus != hasUIKitContainer else { return }
+        lastReportedBridgeStatus = hasUIKitContainer
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.lastReportedBridgeStatus == hasUIKitContainer else { return }
+            self.onBridgeStatusChange?(hasUIKitContainer)
+        }
+    }
+
+    /// 沿 UIKit 响应者链向上查找挂载 `RootTabLayout` 的最近宿主 `UIViewController`。
+    private func nearestViewController() -> UIViewController? {
+        var responder: UIResponder? = next
+        while let current = responder {
+            if let viewController = current as? UIViewController {
+                return viewController
+            }
+            responder = current.next
+        }
+        return nil
+    }
+
+    /// 在宿主控制器的直接/间接 `children` 中查找每条分支最顶层的 `UITabBarController` 或 `UINavigationController`。
+    /// - 命中顶层容器后立即停止向该分支继续深入，保证 `TabView { NavigationStack { ... } }` 只对 `UITabBarController`
+    ///   写入一次安全区增量，绝不和内部 `UINavigationController` 重复叠加；
+    /// - 不遍历 `presentedViewController`，因此不会误伤弹窗、Sheet 或全屏模态页。
+    private func topLevelUIKitContainers(in root: UIViewController) -> [UIViewController] {
+        var result: [UIViewController] = []
+        var visited = Set<ObjectIdentifier>()
+
+        func walkChildren(of controller: UIViewController) {
+            for child in controller.children {
+                guard visited.insert(ObjectIdentifier(child)).inserted else { continue }
+                if child is UITabBarController || child is UINavigationController {
+                    result.append(child)
+                    continue
+                }
+                walkChildren(of: child)
+            }
+        }
+
+        walkChildren(of: root)
+        return result
     }
 }

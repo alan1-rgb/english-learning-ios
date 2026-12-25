@@ -32,6 +32,8 @@ struct AppToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.isOn.toggle()
+            // 开关状态切换伴随轻选触觉确认；ToggleStyle.makeBody 非 @MainActor，显式派发主线程保证严格并发安全。
+            Task { @MainActor in AppHaptics.tap() }
         } label: {
             HStack(spacing: Tokens.Spacing.md) {
                 configuration.label
@@ -55,7 +57,7 @@ struct AppToggleStyle: ToggleStyle {
                         Capsule().strokeBorder(strokeColor, lineWidth: 1)
                     }
                     .frame(width: Tokens.Spacing.xxl + Tokens.Spacing.xl, height: Tokens.Spacing.xxl)
-                    .animation(reduceMotion ? nil : Tokens.Motion.standard, value: configuration.isOn)
+                    .appAnimation(Tokens.Motion.standard, value: configuration.isOn, reduceMotion: reduceMotion)
             }
             .frame(minHeight: Tokens.TabBar.minimumTouchSize)
             .contentShape(Rectangle())

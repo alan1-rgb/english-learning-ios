@@ -126,33 +126,83 @@ enum Tokens {
     }
 
     enum Motion {
-        // 本任务指定的通用弹簧：response 决定响应速度，dampingFraction 控制回弹程度。
+        // MARK: - 方案 B 弹簧体系（精确对齐合并版第 3.1 / 3.2 / C5 / 6.2 节，全部兼容 iOS 16.0+ 公开 API）
+
+        /// 通用稳重弹簧（既有兼容保留）：适用于开关、折叠区、建议展开与常规状态过渡。
         static let springResponse: Double = 0.35
         static let springDampingFraction: Double = 0.85
-        static let standard = Animation.spring(
+        static let standardSpec = SpringSpec(
             response: springResponse,
             dampingFraction: springDampingFraction
         )
+        static let standard = standardSpec.animation
 
-        // 本任务指定的页面转场；先保留令牌，占位页不添加业务转场。
+        /// 临界阻尼零过冲弹簧（0.28 / 1.0）：适用于按钮按压、分段切换、筛选切态与状态保存即时反馈。
+        static let snappySpec = SpringSpec(response: 0.28, dampingFraction: 1.0)
+        static let snappy = snappySpec.animation
+
+        /// 手势松手续滑弹簧（0.30 / 0.85，`.interactiveSpring`）：继承松手惯性，适用于闪卡回弹、浮层滑走复位。
+        static let interactiveSpec = SpringSpec(response: 0.30, dampingFraction: 0.85, isInteractive: true)
+        static let interactive = interactiveSpec.animation
+
+        /// 80ms 极快跟手追踪弹簧（0.08 / 0.85，`.interactiveSpring`）：消除手指微抖，适用于卡片拖拽与录音左滑/上滑跟手。
+        static let trackingSpec = SpringSpec(response: 0.08, dampingFraction: 0.85, isInteractive: true)
+        static let tracking = trackingSpec.animation
+
+        // 方案 B（C5 & 第 6.2 节）正式契约重签：
+        // 历史沿革：旧版曾因 Figma `interactive-tab-bar.json` 锁定为 `Animation.easeOut(duration: 0.30)`；
+        // 自方案 B 批次 B3 起，经设计合并版 C5 与 6.2 裁决正式重签为 `spring(response: 0.32, dampingFraction: 0.82)`，
+        // 使底部 `CapsuleTabBar` 选中胶囊在连续快速切 Tab 时具备自然打断融合手感。
+        static let tabSelectionSpec = SpringSpec(response: 0.32, dampingFraction: 0.82)
+        static let tabSelection = tabSelectionSpec.animation
+
+        /// 大卡片展开与回位弹簧（等价 iOS 17 `duration: 0.40, bounce: 0.12` → `0.40 / 0.88`）：
+        /// 用于 `AppUndoToast` 弹入滑出、查词大面板与锁定录音工具条展开。
+        static let cardExpandSpec = SpringSpec.fromDurationBounce(duration: 0.40, bounce: 0.12)
+        static let cardExpand = cardExpandSpec.animation
+
+        /// 高刚度大阻尼形变弹簧（0.38 / 0.86，近似原规范 `0.42s, damping: 104.0`）：
+        /// 用于聊天录音脉冲圆、锁头落锁弹跳与锁定态控制栏形变。
+        static let contextMorphSpec = SpringSpec(response: 0.38, dampingFraction: 0.86)
+        static let contextMorph = contextMorphSpec.animation
+
+        // MARK: - 非弹簧时序曲线与既有保留令牌（对齐合并版第 3.2 节）
+
+        /// 标准 `.slide` 贝塞尔曲线（前快后极缓停靠 `y2 = 0.99`），用于面板滑入与抽屉滑出。
+        static let slideSpec = TimingCurveSpec(c0x: 0.33, c0y: 0.52, c1x: 0.25, c1y: 0.99, duration: 0.30)
+        static let slide = slideSpec.animation
+
+        /// 极速显隐梯度（0.05s 浮层初显 / 0.10s 跨层交接 / 0.12s Undo 倒计时数字淡入）。
+        static let fastFadeDuration: Double = 0.05
+        static let fastFade = Animation.easeInOut(duration: fastFadeDuration)
+
+        static let portalSwapDuration: Double = 0.10
+        static let portalSwap = Animation.easeInOut(duration: portalSwapDuration)
+
+        static let undoDigitDuration: Double = 0.12
+        static let undoDigit = Animation.easeInOut(duration: undoDigitDuration)
+
+        /// 微反馈进快退慢高亮（0.16s 进入 / 0.20s 退出）。
+        static let highlightInDuration: Double = 0.16
+        static let highlightIn = Animation.easeInOut(duration: highlightInDuration)
+
+        static let highlightOutDuration: Double = 0.20
+        static let highlightOut = Animation.easeInOut(duration: highlightOutDuration)
+
+        /// Tab 图标微压回弹实测参数（合并版 3.2 节）：`1.0 → 0.87 (0.10s) → 1.0 (0.14s)`，总时长 `0.24s`。
+        static let tabIconPressDownDuration: Double = 0.10
+        static let tabIconPressUpDuration: Double = 0.14
+        static let tabIconPressedScale: CGFloat = 0.87
+
+        /// 既有页面转场基数：`AppProgressViewStyle` 使用 `pageTransitionDuration * 4` 作为加载圈旋转周期。
         static let pageTransitionDuration: Double = 0.25
         static let pageTransition = Animation.easeInOut(duration: pageTransitionDuration)
 
-        // 来源：figma-cache/anim-refs/interactive-tab-bar.json。
-        // 节点 133:295 → 133:257 → 133:294，以及 18:133 下的实例交互：
-        // SMART_ANIMATE / EASE_OUT / duration 0.30000001192092896 秒（旧字段 300ms）。
-        // SwiftUI 用 matchedGeometryEffect 对应形状移动，并按设计精度归一为 0.30 秒。
-        // Tab 专用动画独立于标准 spring，不能拿通用弹簧替换参考节点里的 ease-out。
-        static let tabSelectionDuration: Double = 0.30
-        static let tabSelection = Animation.easeOut(duration: tabSelectionDuration)
-
-        // flashcard-3d.json 1:88 ↔ 1:89、swipe-flipping-cards.json 21:936 → 21:937：
-        // 两者都是 SMART_ANIMATE / EASE_OUT / 300ms，独立于通用 spring 和页面转场。
+        /// 闪卡 3D 翻面基础节奏（既有保留，300ms easeOut）。
         static let flashcardDuration: Double = 0.30
         static let flashcard = Animation.easeOut(duration: flashcardDuration)
 
-        // voice-recorder-anim.json 的呼吸光晕使用 EASE_IN_AND_OUT / 2 秒。
-        // 音量波形跟随真实采样，用现有标准弹簧平滑；光晕不代表声音大小或识别进度。
+        /// 录音麦克风呼吸光晕周期（2.0s easeInOut，合并版 4.4 节明确保留；光晕不代表识别进度）。
         static let recordingPulseDuration: Double = 2.0
         static let recordingPulse = Animation.easeInOut(duration: recordingPulseDuration)
     }
@@ -172,12 +222,30 @@ enum Tokens {
     }
 
     enum TabBar {
-        // 图形结构参考 tab-bar-18-133.png、tab-bar-133-295.png 的悬浮胶囊与滑动选中态。
-        // 原稿只有图标；五个中文入口使用紧凑尺寸。46pt 是项目/选中胶囊的最小高度，
-        // 加上内部上下各 4pt、外部仅顶部 4pt，根底栏正常字号占高 58pt（不含 Home 安全区）。
-        // 外部底距为零，使胶囊贴近安全区；仍由系统保留 Home 指示条空间。
-        static let iconSize: CGFloat = 18
-        static let minimumItemHeight: CGFloat = 46
+        // 方案 B 批次 B2 单一真值（对齐合并版设计规范 2.3 节 13.x 悬浮液态玻璃胶囊比例）：
+        // - 单项最小高度 54pt + 四边内距各 4pt = 胶囊本体高度 62pt；
+        // - 配合外部顶距 3pt、底距 0pt（紧贴 Home 指示条安全区上沿），总占高精确守住 65pt，
+        //   与首页首条课程行、大屏/小屏闪卡（additionalSafeAreaInsets.bottom = 65）及配对 8 行回归基线零误差对齐；
+        // - 图标 21pt + 2pt 间距 + 12pt 中文标签在 54pt 项内视觉居中，且使用 minHeight 允许 Dynamic Type 大字号自然撑高。
+        static let iconSize: CGFloat = 21
+        static let itemSpacing: CGFloat = 2
+        static let minimumItemHeight: CGFloat = 54
+        static let innerPadding: CGFloat = 4
+        static let capsuleHeight: CGFloat = minimumItemHeight + innerPadding * 2 // 62pt
+        static let topSpacing: CGFloat = 3
+        static let bottomSpacing: CGFloat = 0
+        static let totalDockHeight: CGFloat = capsuleHeight + topSpacing + bottomSpacing // 65pt
         static let minimumTouchSize: CGFloat = 44
+        /// 悬浮胶囊最大宽度上限（对齐规范 2.3 节 `min(500.0, availableWidth)`），避免在宽容器中过度拉长。
+        static let maxWidth: CGFloat = 500
+        /// 超过 4 个入口（如全站 5 个主 Tab）时的紧凑水平外边距（15pt）。
+        static let compactHorizontalMargin: CGFloat = 15
+        /// 4 个及以下入口时的舒展水平外边距（24pt）。
+        static let regularHorizontalMargin: CGFloat = 24
+
+        /// 按 Tab 数量返回自适应水平外边距：超过 4 项收窄至 15pt，否则保持 24pt。
+        static func horizontalMargin(itemCount: Int) -> CGFloat {
+            itemCount > 4 ? compactHorizontalMargin : regularHorizontalMargin
+        }
     }
 }

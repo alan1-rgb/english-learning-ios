@@ -782,6 +782,23 @@ final class LessonSpeakingModelTests: XCTestCase {
         XCTAssertEqual(fixture.model.durationMs, 1_500)
     }
 
+    func testSmoothedLevelsApplyEMAFilterAndResetOnSentenceSwitch() async throws {
+        let fixture = try SpeakingModelFixture()
+        defer { fixture.cleanup() }
+        await fixture.ready()
+        await fixture.model.startRecording()
+
+        fixture.device.onUpdate?(0.5, 1.0)
+        XCTAssertEqual(fixture.model.smoothedLevels.count, 24)
+        XCTAssertEqual(fixture.model.smoothedLevels.last ?? 0, 0.65, accuracy: 0.001)
+
+        fixture.device.onUpdate?(1.0, 0.0)
+        XCTAssertEqual(fixture.model.smoothedLevels.last ?? 0, 0.65 * 0.35, accuracy: 0.001)
+
+        fixture.model.select(fixture.second)
+        XCTAssertTrue(fixture.model.smoothedLevels.allSatisfy { $0 == 0 })
+    }
+
     func testTooShortAndStopFailureKeepFileButReportFailure() async throws {
         for stopFails in [false, true] {
             let fixture = try SpeakingModelFixture()

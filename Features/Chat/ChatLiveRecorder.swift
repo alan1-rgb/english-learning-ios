@@ -189,7 +189,9 @@ final class ChatLiveRecorder: LessonRecordingDevice, ChatLivePreviewRecording {
     }
 
     private func startMeter(attempt: UUID) {
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        // 方案 B 8.3 节：采样刷新率升级为 20Hz（50ms），配合 EMA 平滑与 Canvas 绘制流畅波形，
+        // 同时完整保留 `generation` 代次校验，彻底杜绝释放后的迟到回调污染下一轮录音。
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, self.generation == attempt, let capture = self.capture else { return }
                 let value = capture.snapshot()

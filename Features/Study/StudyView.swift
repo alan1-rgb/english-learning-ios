@@ -36,6 +36,7 @@ struct StudyView: View {
     @State private var showingError = false
     @State private var isSpellingEditing = false
     @State private var dismissKeyboardSignal = 0
+    @Namespace private var modeSelectionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -51,7 +52,7 @@ struct StudyView: View {
                     ZStack { cardContent(size: geometry.size) }
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         // 动画挂在身份不变的容器上，新旧卡才会共同参加切词转场。
-                        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.currentCard?.id)
+                        .appAnimation(Tokens.Motion.flashcard, value: model.currentCard?.id, reduceMotion: reduceMotion)
                 }
                 bottomActionArea
             }
@@ -176,6 +177,7 @@ struct StudyView: View {
     }
 
     /// 左侧圆角分段控件：选中项采用 Speaker 页面底色 + 主文字加粗 + 细边框，大字号自动微缩避免折行。
+    /// 使用 `matchedGeometryEffect` 配合方案 B `snappy` 弹簧完成胶囊滑移，开启「减弱动态效果」时即时切换。
     private var modeSegmentedControl: some View {
         let trackShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let segmentFontSize: CGFloat = dynamicTypeSize >= .accessibility1 ? 13 : Tokens.Typography.labelSmall.size
@@ -184,6 +186,9 @@ struct StudyView: View {
                 let selected = model.mode == mode
                 let itemShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
                 Button {
+                    if model.mode != mode {
+                        AppHaptics.tap()
+                    }
                     model.changeMode(mode)
                 } label: {
                     Text(mode.rawValue)
@@ -198,6 +203,7 @@ struct StudyView: View {
                                 itemShape
                                     .fill(Tokens.Colors.background)
                                     .overlay { itemShape.strokeBorder(Tokens.Colors.border, lineWidth: 1) }
+                                    .matchedGeometryEffect(id: "study.mode.selected", in: modeSelectionNamespace)
                             }
                         }
                         .contentShape(itemShape)
@@ -211,6 +217,7 @@ struct StudyView: View {
         .overlay {
             trackShape.strokeBorder(Tokens.Colors.border, lineWidth: 1)
         }
+        .appAnimation(Tokens.Motion.snappy, value: model.mode, reduceMotion: reduceMotion)
     }
 
     /// 闪卡模式右侧的「沉浸 + Switch」控件：
@@ -219,6 +226,7 @@ struct StudyView: View {
     private var immersiveSwitchControl: some View {
         let isOn = model.isImmersive
         return Button {
+            AppHaptics.tap()
             model.setImmersive(!isOn)
         } label: {
             HStack(spacing: 6) {
@@ -242,7 +250,7 @@ struct StudyView: View {
                         Capsule().strokeBorder(isOn ? Color.clear : AppToggleStyle.offTrackStroke, lineWidth: 1)
                     }
                     .frame(width: 48, height: 29)
-                    .animation(reduceMotion ? nil : Tokens.Motion.standard, value: isOn)
+                    .appAnimation(Tokens.Motion.standard, value: isOn, reduceMotion: reduceMotion)
             }
             .frame(minHeight: Tokens.TabBar.minimumTouchSize)
             .contentShape(Rectangle())
@@ -265,6 +273,8 @@ struct StudyView: View {
             // 左边只读已确认评分数，右边读队列剩余数；滑动浏览切词不会改变这两个数字。
             Text("已学 \(model.completedCount)")
                 .monospacedDigit()
+                .appNumericTextTransition(reduceMotion: reduceMotion)
+                .appAnimation(Tokens.Motion.snappy, value: model.completedCount, reduceMotion: reduceMotion)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .fixedSize(horizontal: true, vertical: false)
@@ -280,6 +290,7 @@ struct StudyView: View {
                     Capsule()
                         .fill(Tokens.Colors.primary)
                         .frame(width: max(0, proxy.size.width * fraction))
+                        .appAnimation(Tokens.Motion.snappy, value: model.completedCount, reduceMotion: reduceMotion)
                 }
             }
             .frame(minWidth: 30, maxWidth: .infinity, minHeight: 6, maxHeight: 6)
@@ -290,6 +301,8 @@ struct StudyView: View {
 
             Text("剩余 \(remaining)")
                 .monospacedDigit()
+                .appNumericTextTransition(reduceMotion: reduceMotion)
+                .appAnimation(Tokens.Motion.snappy, value: remaining, reduceMotion: reduceMotion)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .fixedSize(horizontal: true, vertical: false)
@@ -336,7 +349,18 @@ struct StudyView: View {
                         identifierPrefix: "study",
                         compact: true
                     ) { rating in
-                        Task { await model.rate(rating) }
+                        Task {
+                            await model.rate(rating)
+                            if model.errorMessage == nil {
+                                if model.isOfflineMode {
+                                    AppHaptics.warning()
+                                } else {
+                                    AppHaptics.success()
+                                }
+                            } else {
+                                AppHaptics.error()
+                            }
+                        }
                     }
                     // 外层 VStack 本身已有 4pt spacing，这里加 8pt 顶部内距即可精确达到原型 12pt 的卡底到评分区间距。
                     .padding(.top, Tokens.Spacing.xs)

@@ -341,4 +341,100 @@ final class ChatVoiceInputModelTests: XCTestCase {
         XCTAssertEqual(service.calls.count, 1)
         XCTAssertEqual(model.phase, .idle)
     }
+
+    func testLockedRecordingIgnoresFingerReleaseAndSupportsExplicitSendTranscribeAndCancel() async throws {
+        // 1. 上滑锁定后松手不结束，点击显式发送成功提交
+        do {
+            let recorder = try ChatVoiceTestRecorder()
+            defer { recorder.cleanup() }
+            let service = ChatVoiceTestService()
+            let model = ChatVoiceInputModel(recorder: recorder, service: service)
+            var delivered: String?
+            model.onVoice = { text, _, _ in delivered = text; return true }
+            await model.beginPress()?.value
+            recorder.tick(0.5, 0.8)
+            // 验证 EMA 平滑电平同步更新且符合 0.35/0.65 公式
+            XCTAssertEqual(model.smoothedLevels.last ?? 0, 0.8 * 0.65, accuracy: 0.001)
+            model.move(x: 100, y: -70, width: 200, dx: 0, dy: -70)
+            XCTAssertTrue(model.isLocked)
+            // 锁定后手指松开不应结束录音
+            XCTAssertNil(model.endPress())
+            XCTAssertEqual(model.phase, .recording)
+            XCTAssertEqual(recorder.stops, 0)
+            // 满 1 秒后点击显式停止并发送
+            recorder.tick(1.5, 0.4)
+            await model.finishLockedRecording(action: .send)?.value
+            XCTAssertEqual(delivered, "I like coffee.")
+            XCTAssertEqual(service.calls.first?.1, .voice)
+            XCTAssertFalse(model.isLocked)
+        }
+
+        // 2. 锁定态点击显式「转文字」进入确认页
+        do {
+            let recorder = try ChatVoiceTestRecorder()
+            defer { recorder.cleanup() }
+            let service = ChatVoiceTestService()
+            let model = ChatVoiceInputModel(recorder: recorder, service: service)
+            await model.beginPress()?.value
+            model.move(x: 100, y: -70, width: 200, dx: 0, dy: -70)
+            recorder.tick(1.5, 0.5)
+            await model.finishLockedRecording(action: .transcribe)?.value
+            XCTAssertEqual(model.phase, .confirming)
+            XCTAssertEqual(model.confirmationText, "I like coffee.")
+            model.cancelTextConfirmation()
+        }
+
+        // 3. 锁定态不足 1 秒点击发送应被 1s 防线拦截丢弃
+        do {
+            let recorder = try ChatVoiceTestRecorder()
+            defer { recorder.cleanup() }
+            let service = ChatVoiceTestService()
+            let model = ChatVoiceInputModel(recorder: recorder, service: service)
+            await model.beginPress()?.value
+            model.move(x: 100, y: -70, width: 200, dx: 0, dy: -70)
+            recorder.tick(0.6, 0.5)
+            let url = try XCTUnwrap(recorder.lastURL)
+            XCTAssertNil(model.finishLockedRecording(action: .send))
+            XCTAssertEqual(model.phase, .idle)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertTrue(service.calls.isEmpty)
+        }
+    }
+
+    func testAutoCancelAtLeftSwipeLimitAndInterruptionPreservesLockedRecording() async throws {
+        // 1. 左滑达 -120pt 立即自动取消并删除临时文件
+        do {
+            let recorder = try ChatVoiceTestRecorder()
+            defer { recorder.cleanup() }
+            let service = ChatVoiceTestService()
+            let model = ChatVoiceInputModel(recorder: recorder, service: service)
+            await model.beginPress()?.value
+            let url = try XCTUnwrap(recorder.lastURL)
+            recorder.tick(1.5, 0.5)
+            model.move(x: -20, y: 0, width: 200, dx: -120, dy: 0)
+            XCTAssertEqual(model.phase, .idle)
+            XCTAssertFalse(model.isHolding)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertTrue(service.calls.isEmpty)
+        }
+
+        // 2. 锁定态下遭遇退后台 / 系统中断必须完整封存文件切入失败重试态
+        do {
+            let recorder = try ChatVoiceTestRecorder()
+            defer { recorder.cleanup() }
+            let service = ChatVoiceTestService()
+            let model = ChatVoiceInputModel(recorder: recorder, service: service)
+            await model.beginPress()?.value
+            let url = try XCTUnwrap(recorder.lastURL)
+            model.move(x: 100, y: -70, width: 200, dx: 0, dy: -70)
+            recorder.tick(2.0, 0.5)
+            model.suspend()
+            XCTAssertEqual(model.phase, .failed)
+            XCTAssertFalse(model.isLocked)
+            XCTAssertNotNil(model.file)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertTrue(service.calls.isEmpty)
+            model.discard()
+        }
+    }
 }

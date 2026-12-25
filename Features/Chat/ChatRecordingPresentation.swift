@@ -15,3 +15,17 @@ struct ChatRecordingOverlaySourceKey: PreferenceKey {
         if let next = nextValue() { value = next }
     }
 }
+
+/// 录音输入按钮向根层上报的全局坐标系 `CGRect` 锚点：
+/// 用于让根层 `ChatRecordingOverlay` 将呼吸光晕圆与悬浮锁头胶囊对齐在按钮正上方，
+/// 同时严格保证按钮本身的 UIKit 控件实例、尺寸和圆角零重建零位移。
+struct ChatRecordingAnchorFrameKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if !next.isEmpty {
+            value = next
+        }
+    }
+}

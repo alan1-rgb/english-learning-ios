@@ -9,6 +9,13 @@ struct RootTabView: View {
     @StateObject private var rootNavigation: RootTabNavigationState
     // 录音覆盖层属于所有 Tab 的共同祖先，绘制时不会改变下方输入按钮的尺寸和触摸归属。
     @State private var recordingPresentation: ChatRecordingOverlaySource?
+    /// 录音按钮上报的全局坐标锚点，供根层浮层精准对齐光晕与锁头胶囊。
+    @State private var recordingAnchorFrame: CGRect = .zero
+    /// 登录会话级全局撤销吐司状态机：由根容器统一持有并经 Environment 注入全部 5 个 Tab，
+    /// 退后台或登出销毁前自动结算未到期提交，保证删除操作不丢失、不误延。
+    @StateObject private var undoToast = AppUndoToastStore()
+    /// 子页面上报的额外底部避让高度（例如聊天详情页避让输入栏），防止 Toast 遮挡底部控件。
+    @State private var undoToastBottomInset: CGFloat = 0
     @StateObject private var today: TodayModel
     @StateObject private var study: StudyModel
     @ObservedObject private var history: LessonHistoryStore
@@ -163,16 +170,28 @@ struct RootTabView: View {
             // 根容器也明确隐藏系统栏，避免导航栈首次挂载或键盘改变安全区时恢复系统栏占位。
             // 子页面上的声明继续保留，确保切换 Tab 后同样生效。
             .toolbar(.hidden, for: .tabBar)
+            // iOS 26+ 双守卫启用系统原生底部滚动渐隐，低版本与“降低透明度”下安全退化。
+            .appBottomScrollEdgeEffect(for: .bottom)
+            // 将 AppUndoToastHost 挂在 RootTabLayout 内容区之上（位于最外层 ChatRecordingOverlay 之下），
+            // 通过 RootTabUndoToastOverlay 自动叠加当前有效底栏高度与子页避让高度（如聊天输入栏），
+            // 键盘弹出或阅读页隐藏底栏时底栏高度自动归零，确保吐司始终贴合可用区底部且不遮挡底栏。
+            .overlay(alignment: .bottom) {
+                RootTabUndoToastOverlay(store: undoToast, extraBottomInset: undoToastBottomInset)
+            }
         } bar: {
-            // 底栏由根 VStack 实际分配高度，不再依赖 TabView 向导航栈传递底部 inset。
-            // 全站五个 Tab 共用同一套原型尺寸和外边距，切页（含“开始今日学习”）时高度和图标不再跳变。
-            CapsuleTabBar(selection: Binding(get: { rootNavigation.effectiveHighlightedTab },
-                                             set: selectTab))
-                .padding(.horizontal, 14)
-                .padding(.top, 5)
-                .background(Tokens.Colors.background)
+            // 全站五个 Tab 共用统一悬浮液态玻璃胶囊外壳 RootTabBarDock（62pt 胶囊 + 3pt 顶距 = 65pt 总占高），
+            // 消除多处硬编码漂移，并自带底部 EdgeEffect 渐隐与降低透明度纯色降级。
+            RootTabBarDock(
+                selection: Binding(
+                    get: { rootNavigation.effectiveHighlightedTab },
+                    set: selectTab
+                )
+            )
         }
+        .environment(\.appUndoToast, undoToast)
+        .onPreferenceChange(AppUndoToastBottomInsetKey.self) { undoToastBottomInset = $0 }
         .onPreferenceChange(ChatRecordingOverlaySourceKey.self) { recordingPresentation = $0 }
+        .onPreferenceChange(ChatRecordingAnchorFrameKey.self) { recordingAnchorFrame = $0 }
         .task {
             // 会话建立/冷启动恢复后检查当前账号是否存在待同步离线评分，若在线则自动按 FIFO 补传。
             await offlineReviewSync.handleSessionActivated()
@@ -181,14 +200,18 @@ struct RootTabView: View {
             // App 回到前台时仅在确有待同步评分且在线时触发补传，零后台轮询定时器。
             if phase == .active {
                 offlineReviewSync.handleAppDidBecomeActive()
+            } else if phase == .background {
+                // App 退后台前立即结算未到期的可撤销提交，防止系统挂起后延迟删除被遗忘。
+                undoToast.flushPendingCommits()
             }
         }
         .onDisappear {
+            undoToast.flushPendingCommits()
             offlineReviewSync.stop()
         }
         .overlay {
             if let presentation = recordingPresentation {
-                ChatRecordingOverlay(model: presentation.model)
+                ChatRecordingOverlay(model: presentation.model, anchorFrame: recordingAnchorFrame)
                     .ignoresSafeArea()
             }
         }
@@ -316,37 +339,128 @@ struct RootTabView: View {
     }
 }
 
-/// 使用同一个 geometry ID，让 SwiftUI 将旧位置的选中胶囊平滑移动到新位置。
-/// 开放为同模块可见，供 DEBUG 截图路由宿主复用完全一致的底部胶囊栏外壳。
+/// 根层全局撤销吐司包装器：
+/// 从 `RootTabLayout` 注入的 `@Environment(\.rootTabBarBottomInset)` 读取当前有效底栏占高，
+/// 与子页上报的额外底部避让（如聊天详情页输入栏）相加后传给 `AppUndoToastHost`，
+/// 既保持 `Core/DesignSystem` 零耦合 `App/` 根布局，又确保吐司在底栏显示/隐藏与键盘弹出时自动精准停靠。
+@MainActor
+private struct RootTabUndoToastOverlay: View {
+    @ObservedObject var store: AppUndoToastStore
+    let extraBottomInset: CGFloat
+    @Environment(\.rootTabBarBottomInset) private var rootTabBarBottomInset
+
+    var body: some View {
+        AppUndoToastHost(
+            store: store,
+            bottomInset: rootTabBarBottomInset + max(0, extraBottomInset)
+        )
+    }
+}
+
+/// 全站统一的悬浮液态玻璃底栏外壳：
+/// 组合 `CapsuleTabBar`、自适应水平外边距（5 项取 15pt / ≤4 项取 24pt）、最大宽度 500pt 上限、
+/// 3pt 顶部留白（与 62pt 胶囊共同精确守住 65pt 总占高）以及底层 `BottomEdgeEffectBackdrop` 渐隐护边。
+/// 开放为同模块可见，供生产根布局、DEBUG 截图宿主与布局回归测试 100% 共享同一套实现。
+struct RootTabBarDock: View {
+    @Binding var selection: AppTab
+    /// 是否启用模糊/液态玻璃与滚动边缘渐隐；设为 `false` 时强制退回不透明纯色降级（便于预览与单测验证）。
+    let enableBlur: Bool
+
+    init(selection: Binding<AppTab>, enableBlur: Bool = true) {
+        self._selection = selection
+        self.enableBlur = enableBlur
+    }
+
+    var body: some View {
+        CapsuleTabBar(selection: $selection, enableBlur: enableBlur)
+            // 对齐规范 2.3 节 `min(500.0, availableWidth)`，在宽容器中自动限宽居中。
+            .frame(maxWidth: Tokens.TabBar.maxWidth)
+            .padding(.horizontal, Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count))
+            .padding(.top, Tokens.TabBar.topSpacing)
+            .padding(.bottom, Tokens.TabBar.bottomSpacing)
+            // 横向撑满整屏宽度，确保底层 EdgeEffect 渐隐与降级态顶部分隔线从左到右贯通全屏。
+            .frame(maxWidth: .infinity)
+            .background {
+                // 放在 .background 内部不会改变 RootTabBarDock 的 65pt 布局高度，也不会拦截滚动触摸。
+                BottomEdgeEffectBackdrop(enableBlur: enableBlur)
+            }
+    }
+}
+
+/// 悬浮胶囊导航栏主体：使用同一个 geometry ID，让 SwiftUI 将旧位置的选中胶囊平滑移动到新位置。
+/// 开放为同模块可见，供组件预览与外壳 `RootTabBarDock` 复用。
+/// 融合方案 B 批次 B2（液态玻璃三档材质与无障碍对比度）与批次 B3（重签 `Tokens.Motion.tabSelection(0.32, 0.82)` 弹簧、
+/// 图标微压回弹 `1.0 → 0.87 (0.10s) → 1.0 (0.14s)` 及轻触觉反馈）。
 struct CapsuleTabBar: View {
     @Binding var selection: AppTab
+    /// 透传给 `AppGlassSurface` 的模糊开关，默认开启（仍受系统 `accessibilityReduceTransparency` 最高优先级门控）。
+    let enableBlur: Bool
     @Namespace private var selectionNamespace
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// 记录当前正在执行微压回弹的 Tab 图标，用于触发 0.10s 压下 + 0.14s 弹回的局部缩放。
+    @State private var bouncingTab: AppTab?
+    @State private var bounceTask: Task<Void, Never>?
+
+    init(selection: Binding<AppTab>, enableBlur: Bool = true) {
+        self._selection = selection
+        self.enableBlur = enableBlur
+    }
+
+    /// 计算当前胶囊档位，供选中态胶囊透明度与外框材质保持完全同步。
+    private var renderMode: GlassRenderMode {
+        GlassSurfacePolicy.resolve(
+            enableBlur: enableBlur,
+            reduceTransparency: reduceTransparency,
+            tintAlpha: GlassSurfacePolicy.defaultTintAlpha(for: colorScheme)
+        )
+    }
+
+    /// 非选中态前景不透明度：在“降低透明度”或“增强对比度”下自动提高，确保文字与图标清晰易读。
+    private var inactiveForegroundOpacity: Double {
+        GlassSurfacePolicy.inactiveItemOpacity(
+            reduceTransparency: reduceTransparency,
+            increasedContrast: colorSchemeContrast == .increased
+        )
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases) { tab in
                 Button {
+                    Task { @MainActor in AppHaptics.light() }
+                    triggerIconBounce(for: tab)
                     selection = tab
                 } label: {
-                    // 按原型 dock 规范统一全站尺寸：图标 22pt、图文间距 2pt、每项最小高度 50pt。
-                    // 使用最小高度而非固定高度，开启系统大字号时会自动撑高，不会裁掉中文标签。
-                    VStack(spacing: 2) {
+                    // 全部消费 Tokens.TabBar 单一真值：图标 21pt、图文间距 2pt、单项最小高度 54pt。
+                    // 使用 minHeight 而非固定高度，开启系统 Dynamic Type 辅助大字号时自动撑高，不裁切中文标签。
+                    VStack(spacing: Tokens.TabBar.itemSpacing) {
                         Image(systemName: tab.symbol)
-                            .font(.system(size: 22, weight: .medium))
+                            .font(.system(size: Tokens.TabBar.iconSize, weight: .medium))
+                            .scaleEffect(bouncingTab == tab && !reduceMotion ? Tokens.Motion.tabIconPressedScale : 1.0)
                         Text(tab.title)
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    // 选中态使用 Speaker 主蓝 + 蓝面胶囊；非选中态降低主文字透明度，层次分明且在明暗模式下都清晰可读。
-                    .foregroundStyle(selection == tab ? Tokens.Colors.primary : Tokens.Colors.textPrimary.opacity(0.65))
+                    // 选中态使用 Speaker 主蓝 + 蓝面胶囊；非选中态根据明暗与无障碍对比度自动调整不透明度。
+                    .foregroundStyle(
+                        selection == tab
+                            ? Tokens.Colors.primary
+                            : Tokens.Colors.textPrimary.opacity(inactiveForegroundOpacity)
+                    )
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, maxWidth: .infinity)
-                    .frame(minHeight: 50)
+                    .frame(minHeight: Tokens.TabBar.minimumItemHeight)
                     .background {
                         if selection == tab {
                             Capsule()
-                                .fill(Tokens.Colors.surfaceBlue)
+                                .fill(
+                                    Tokens.Colors.surfaceBlue.opacity(
+                                        GlassSurfacePolicy.selectedCapsuleOpacity(for: renderMode)
+                                    )
+                                )
                                 .matchedGeometryEffect(id: "selected-tab", in: selectionNamespace)
                         }
                     }
@@ -359,17 +473,41 @@ struct CapsuleTabBar: View {
                 .accessibilityIdentifier("tab.\(tab.rawValue)")
             }
         }
-        // 外框内边距四边统一 5pt，并叠加 1pt 边框线（strokeBorder 画在形状内侧，不会撑大尺寸或被裁切）。
-        .padding(5)
-        .background(Tokens.Colors.card, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+        // 外框内边距四边统一 4pt（54 + 4×2 = 62pt 悬浮胶囊本体），再接入三档自适应液态玻璃材质修饰器。
+        .padding(Tokens.TabBar.innerPadding)
+        .appGlassCapsule(enableBlur: enableBlur)
+        // 动画限定在导航栏内；使用方案 B 重签弹簧（0.32, 0.82），开启「减弱动态效果」时立即切换。
+        .appAnimation(Tokens.Motion.tabSelection, value: selection, reduceMotion: reduceMotion)
+        .onDisappear {
+            bounceTask?.cancel()
+            bounceTask = nil
+            bouncingTab = nil
         }
-        // 动画限定在导航栏内；开启“减弱动态效果”时立即切换，避免横向滑动。
-        .animation(reduceMotion ? nil : Tokens.Motion.tabSelection, value: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("主导航")
+    }
+
+    /// 触发 Tab 图标微压回弹：`1.0 → 0.87 (0.10s) → 1.0 (0.14s)`（总计 0.24s）。
+    /// 开启「减弱动态效果」时完全跳过缩放，仅保留即时选中切换与触觉确认。
+    private func triggerIconBounce(for tab: AppTab) {
+        bounceTask?.cancel()
+        bounceTask = nil
+        guard !reduceMotion else {
+            bouncingTab = nil
+            return
+        }
+        withAppAnimation(.easeOut(duration: Tokens.Motion.tabIconPressDownDuration), reduceMotion: reduceMotion) {
+            bouncingTab = tab
+        }
+        let downNanoseconds = UInt64(Tokens.Motion.tabIconPressDownDuration * 1_000_000_000)
+        bounceTask = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: downNanoseconds) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAppAnimation(.easeOut(duration: Tokens.Motion.tabIconPressUpDuration), reduceMotion: reduceMotion) {
+                bouncingTab = nil
+            }
+            bounceTask = nil
+        }
     }
 }
 
@@ -432,37 +570,38 @@ final class RootTabTestDriver {
 private struct GlobalComponentsPreview: View {
     @State private var selection: AppTab = .home
     @State private var message = "Hello"
+    var enableBlur: Bool = true
 
     var body: some View {
-        VStack(spacing: Tokens.Spacing.md) {
-            ScrollView {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                Text("组件预览")
+                    .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3)
                 VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                    Text("组件预览")
-                        .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3)
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                        Text("练习卡片")
-                        Text("继续按自己的节奏练习英语。")
-                        Button("开始练习") { }
-                            .buttonStyle(.appPrimary)
-                        Button("稍后练习") { }
-                            .buttonStyle(.appSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .speakerCard()
-                    TextField("输入英文消息", text: $message, axis: .vertical)
-                        .lineLimit(1...5)
-                        .speakerInputStyle(label: "消息")
-                    Button("暂不可用") { }
+                    Text("练习卡片")
+                    Text("继续按自己的节奏练习英语。")
+                    Button("开始练习") { }
                         .buttonStyle(.appPrimary)
-                        .disabled(true)
+                    Button("稍后练习") { }
+                        .buttonStyle(.appSecondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .speakerCard()
+                TextField("输入英文消息", text: $message, axis: .vertical)
+                    .lineLimit(1...5)
+                    .speakerInputStyle(label: "消息")
+                Button("暂不可用") { }
+                    .buttonStyle(.appPrimary)
+                    .disabled(true)
             }
-            // 直接复用实际导航栏，点击五个入口可以检查选中胶囊是否正确滑动。
-            CapsuleTabBar(selection: $selection)
+            .padding(Tokens.Spacing.md)
         }
-        .padding(Tokens.Spacing.md)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // 直接复用全站统一的悬浮液态玻璃底栏外壳，检查滚动透底与选中胶囊滑动。
+            RootTabBarDock(selection: $selection, enableBlur: enableBlur)
+        }
         .foregroundStyle(Tokens.Colors.textPrimary)
-        .background(Tokens.Colors.background)
+        .background(Tokens.Colors.background.ignoresSafeArea(.container, edges: .bottom))
     }
 }
 
@@ -475,6 +614,9 @@ struct GlobalComponents_Previews: PreviewProvider {
             GlobalComponentsPreview()
                 .preferredColorScheme(.dark)
                 .previewDisplayName("Speaker 组件 · 深色")
+            GlobalComponentsPreview(enableBlur: false)
+                .preferredColorScheme(.light)
+                .previewDisplayName("Speaker 组件 · 不透明降级")
             GlobalComponentsPreview()
                 .environment(\.dynamicTypeSize, .accessibility3)
                 .previewDisplayName("Speaker 组件 · 辅助大字号")

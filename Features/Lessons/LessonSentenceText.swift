@@ -99,6 +99,15 @@ struct LessonInteractiveText: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        /// 方案 B 规范第 3.3 阶段 1 & 4.1 节规定的左边缘长按禁区宽度（8.0pt）：
+        /// 屏幕最左侧 8pt 绝对让权给系统边缘侧滑返回，避免用户在边缘准备滑返时误触发长按查词。
+        static let longPressLeadingEdgeExclusion: CGFloat = 8.0
+
+        /// 纯函数判断是否应拒绝长按查词：当触摸点在窗口中的横坐标小于 `8.0pt`（或为非有限值）时返回 `true`。
+        static func shouldIgnoreLongPress(windowX: CGFloat) -> Bool {
+            !windowX.isFinite || windowX < longPressLeadingEdgeExclusion
+        }
+
         var parent: LessonInteractiveText
         weak var textView: LessonSelectionTextView?
         var lastContent: NSAttributedString?
@@ -164,13 +173,25 @@ struct LessonInteractiveText: UIViewRepresentable {
         func beginSelection(at character: Int, in view: LessonSelectionTextView) -> Bool {
             guard let selection = LessonTextSelection(english: parent.presentation.english ?? "", character: character) else { return false }
             view.selection = selection
+            // 长按命中英文词时发出极轻触觉（intensity = 0.3），既确认已选中又不打扰阅读专注度。
+            Task { @MainActor in AppHaptics.veryLight() }
             parent.lookup(selection.word)
             return true
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             // 手柄拥有自己的拖动动作，不得同时触发点句或再开始一次长按。
-            !(touch.view is LessonSelectionHandle)
+            guard !(touch.view is LessonSelectionHandle) else { return false }
+            if gestureRecognizer.name == "lesson.lookup.longPress" {
+                // 左边缘 < 8.0pt 严格让权给系统侧滑返回，绝不与导航返回手势争抢触摸。
+                let windowX = touch.location(in: touch.window).x
+                if Self.shouldIgnoreLongPress(windowX: windowX) {
+                    return false
+                }
+                // 确认进入有效长按区域后提前预热轻触觉马达，消除 0.2s 触发瞬间的首震延迟。
+                Task { @MainActor in AppHaptics.prepareImpact(.light) }
+            }
+            return true
         }
     }
 }

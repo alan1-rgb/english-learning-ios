@@ -8,6 +8,8 @@ struct ChatHistoryView: View {
     @StateObject private var model: ChatHistoryModel
     @StateObject private var camera = ChatCameraModel()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appUndoToast) private var undoToast
     @EnvironmentObject private var session: AuthSession
     // UIKit 输入框通过 Binding 双向同步焦点，编辑重发可直接调起键盘。
     @State private var inputFocused = false
@@ -18,7 +20,6 @@ struct ChatHistoryView: View {
     @State private var pendingOptionAction: ChatOptionPendingAction?
     @State private var showsSpeakingTasks = false
     @State private var dismissedNotice: String?
-    @State private var transientBanner: String?
     @Environment(\.dismiss) private var dismiss
     // 导航栈可能保留已离开的视图；前台通知只能恢复当前可见会话，不能复活旧订阅。
     @State private var isVisible = false
@@ -89,8 +90,9 @@ struct ChatHistoryView: View {
                                             lookAhead: session.readingPreferences.lookAhead,
                                             editResend: { requestResend(turn.id) },
                                             onExpandSuggestions: { id in
-                                                // 展开建议区后把对应气泡轻滚入可视范围，避免被输入框遮住。
-                                                withAnimation(Tokens.Motion.standard) {
+                                                // 展开建议区伴随克制触觉，并通过 withAppAnimation 尊重系统减弱动态效果。
+                                                AppHaptics.click06()
+                                                withAppAnimation(Tokens.Motion.standard, reduceMotion: reduceMotion) {
                                                     proxy.scrollTo(id, anchor: .bottom)
                                                 }
                                             },
@@ -187,30 +189,12 @@ struct ChatHistoryView: View {
                 .padding(.top, 52)
             }
         }
-        .overlay(alignment: .bottom) {
-            // 短暂操作反馈（如切换自动朗读、点击未验收占位按钮），不拦截触摸、不改变输入栏高度。
-            if let banner = transientBanner {
-                Text(banner)
-                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .medium)
-                    .foregroundStyle(Tokens.Colors.onPrimary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Self.toastBackdrop, in: Capsule())
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 76)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-        }
-        .task(id: transientBanner) {
-            guard transientBanner != nil else { return }
-            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
-            transientBanner = nil
-        }
         .background(Tokens.Colors.background)
         .foregroundStyle(Tokens.Colors.textPrimary)
         .tint(Tokens.Colors.primary)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
+        // 向根层 AppUndoToastHost 上报底部输入栏避让高度，确保轻提示悬浮在输入栏上方不遮挡操作。
+        .preference(key: AppUndoToastBottomInsetKey.self, value: isVisible ? 72 : 0)
         // 自定义四区顶栏已包含返回与操作入口；隐藏系统栏，避免额外占用一整行高度。
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(isPresented: $showsSpeakingTasks) {
@@ -297,10 +281,6 @@ struct ChatHistoryView: View {
         .preference(key: ChatRecordingOverlaySourceKey.self,
                     value: isVisible && model.voice.showsOverlay ? ChatRecordingOverlaySource(model: model.voice) : nil)
     }
-
-    /// 浅深色下均为深底衬白字的胶囊轻提示底色（取 Speaker 主文字色浅色值 #131313）。
-    private static let toastBackdrop = Color(uiColor: UIColor(Tokens.Colors.textPrimary)
-        .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))).opacity(0.90)
 
     /// 固定四区顶栏（严格替换旧 7 项横向滚动栏）：
     /// 1. 返回（44×44） 2. 中间场景名+下箭头（点开选择场景） 3. 自动朗读开关（44×44，默认开） 4. 更多选项（44×44，打开「对话选项」五行面板）。
@@ -491,8 +471,9 @@ struct ChatHistoryView: View {
         }
     }
 
+    /// 收编原局部 `transientBanner` 到全局 3 秒 `AppUndoToast`，消除手写硬编码深色气泡。
     private func showTransientBanner(_ message: String) {
-        transientBanner = message
+        undoToast?.showInfo(message)
     }
 
     private func requestResend(_ id: String) {

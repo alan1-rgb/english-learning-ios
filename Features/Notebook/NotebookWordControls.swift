@@ -55,12 +55,14 @@ struct NotebookPronunciationButton: View {
     }
 }
 
-/// 单个收藏书签按钮：详情页导航栏右上角与组合操作区共用同一份写入逻辑，不提前猜测成功。
+/// 单个收藏书签按钮：详情页导航栏右上角与组合操作区共用同一份写入逻辑；
+/// 当存在根层 `AppUndoToast` 时，取消收藏走 5 秒延迟移出撤销链路，防止误点移除生词。
 @MainActor
 struct NotebookFavoriteButton: View {
     let word: NotebookWord
     @ObservedObject var model: NotebookModel
     let identifierPrefix: String
+    @Environment(\.appUndoToast) private var undoToast
 
     var body: some View {
         NotebookIconButton(
@@ -69,7 +71,21 @@ struct NotebookFavoriteButton: View {
             hint: word.favorite ? "取消这个单词的收藏" : "收藏这个单词，方便以后复习",
             identifier: "\(identifierPrefix).favorite.\(word.id)"
         ) {
-            Task { await model.perform(word.favorite ? .unfavorite : .favorite, word: word) }
+            if word.favorite, let undoToast, let staged = model.stageRemoval(wordID: word.id) {
+                undoToast.showUndo("已移出生词本「\(staged.word)」") {
+                    model.undoStagedRemoval(wordID: staged.id)
+                } onCommit: {
+                    Task { @MainActor in
+                        let ok = await model.commitStagedRemoval(action: .unfavorite, word: staged)
+                        if !ok {
+                            undoToast.showError(model.mutationError ?? "移出生词本失败，已恢复列表。")
+                        }
+                    }
+                }
+            } else {
+                AppHaptics.light()
+                Task { await model.perform(word.favorite ? .unfavorite : .favorite, word: word) }
+            }
         }
         .disabled(!model.canMutate)
         .accessibilityValue(word.favorite ? "已收藏" : "未收藏")
@@ -94,6 +110,7 @@ struct NotebookMasterButton: View {
             tint: isMastered ? Tokens.Colors.success : Tokens.Colors.textTertiary,
             disabledTint: isMastered ? Tokens.Colors.success : Tokens.Colors.textTertiary
         ) {
+            AppHaptics.light()
             Task { await model.perform(.master, word: word) }
         }
         // 后端掌握协议是单向的，已掌握的词不再提交；其他写入进行中时由模型统一加锁。

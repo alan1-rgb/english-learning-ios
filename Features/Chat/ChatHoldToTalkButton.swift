@@ -22,19 +22,24 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
             uiView.cancelTouch()
             uiView.model = model
         }
+        // 监听手势进入免提锁定态：立即安全释放当前触摸与祖先滚动锁，但绝不调用 endPress / cancelHold。
+        if model.isLocked {
+            uiView.releaseTouchForLock()
+        }
         // 开始录音后 canRecord 会变为 false；holding 时必须保持可用，否则 UIKit 会取消原触摸。
         uiView.isEnabled = model.isHolding || model.canRecord
-        uiView.alpha = uiView.isEnabled ? 1 : 0.55
-        // 输入区保持两种简短文案，取消／转文字的松手结果由覆盖层说明。
+        uiView.alpha = (uiView.isEnabled || model.isLocked) ? 1 : 0.55
+        // 输入区保持简短文案，取消／转文字／锁定的交互反馈由覆盖层承接。
         // 权限等待时尚未真正录音，辅助功能值明确说明状态，避免把等待误认为已经收音。
-        let title = model.isHolding ? "松开 结束" : "按住 说话"
+        let title = model.isLocked ? "录音已锁定" : (model.isHolding ? "松开 结束" : "按住 说话")
         uiView.titleLabel.text = title
         uiView.accessibilityLabel = title
         uiView.accessibilityValue = model.phase == .permission ? "等待麦克风权限"
-            : (model.phase == .processing ? "正在上传录音或转写" : nil)
+            : (model.isLocked ? "免提录音进行中，请在浮层控制栏停止或取消"
+               : (model.phase == .processing ? "正在上传录音或转写" : nil))
         uiView.accessibilityTraits = uiView.isEnabled ? [.button] : [.button, .notEnabled]
         uiView.titleLabel.textColor = UIColor(Tokens.Colors.textPrimary)
-        uiView.backgroundColor = UIColor(model.isHolding ? Tokens.Colors.surfaceBlue : Tokens.Colors.card)
+        uiView.backgroundColor = UIColor((model.isHolding || model.isLocked) ? Tokens.Colors.surfaceBlue : Tokens.Colors.card)
     }
 
     static func dismantleUIView(_ uiView: HoldControl, coordinator: ()) {
@@ -52,7 +57,9 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
         private weak var touchWindow: UIWindow?
         private var initialOrigin = CGPoint.zero
         private var initialWidth: CGFloat = 0
+        private var initialTouchPoint = CGPoint.zero
         private var latestPoint = CGPoint.zero
+        private var latestDelta = CGPoint.zero
 
         // 弱引用不延长父滚动视图的寿命；只记住由本按钮暂停的手势，结束后恢复它们。
         private struct PausedPan {
@@ -82,7 +89,7 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
             ])
             isAccessibilityElement = true
             accessibilityIdentifier = "chat.voice.hold"
-            accessibilityHint = "按住约零点二秒开始录音；上滑到左侧取消，右侧转文字，直接松开发送。"
+            accessibilityHint = "按住约零点二秒开始录音；左滑取消，上滑锁定免提录音，右上滑转文字，直接松开发送。"
         }
 
         // 此控件由 SwiftUI 代码创建，不支持从 storyboard 解码。
@@ -95,11 +102,14 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             guard isEnabled, activeTouch == nil, model?.canRecord == true,
                   let touch = touches.first, let window = window else { return }
+            // 按下瞬间即预热中等力度触觉马达，消除 0.2s 正式开录时的首震延迟。
+            AppHaptics.prepareImpact(.medium)
             activeTouch = touch
             touchWindow = window
-            // 保存按下瞬间的位置。浮层、提示文字或父容器刷新都不能改变本轮滑动的坐标原点。
+            // 保存按下瞬间的位置与初始触点。浮层、提示文字或父容器刷新都不能改变本轮滑动的坐标原点。
             initialOrigin = convert(bounds.origin, to: window)
             initialWidth = bounds.width
+            initialTouchPoint = touch.location(in: window)
             updatePoint(touch)
             pauseScrolling()
             holdTimer?.invalidate()
@@ -129,25 +139,38 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
             guard let touch = activeTouch, touches.contains(touch) else { return }
             updatePoint(touch)
-            let shouldEnd = beganHold
+            let isLocked = model?.isLocked == true
+            let shouldEnd = beganHold && !isLocked
             if shouldEnd { moveModel() }
-            // 先释放计时器和滚动锁，再触发业务回调；回调可能立刻让 SwiftUI 移除此视图。
+            // 先释放计时器和滚动锁，再触发业务回调；若已经进入锁定态，绝不能触发 endPress()。
             clearTouch()
-            if shouldEnd { model?.endPress() }
+            if shouldEnd && model?.isLocked != true {
+                model?.endPress()
+            }
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
             guard let touch = activeTouch, touches.contains(touch) else { return }
-            cancelTouch()
+            if model?.isLocked == true {
+                releaseTouchForLock()
+            } else {
+                cancelTouch()
+            }
         }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window == nil { cancelTouch() }
+            if window == nil && model?.isLocked != true { cancelTouch() }
+        }
+
+        /// 上滑进入免提锁定态时由父视图或手势回调触发：安全归还触摸与滚动手势，但不结束或取消录音。
+        func releaseTouchForLock() {
+            guard activeTouch != nil || beganHold || !pausedPans.isEmpty else { return }
+            clearTouch()
         }
 
         func cancelTouch() {
-            let shouldCancel = beganHold
+            let shouldCancel = beganHold && model?.isLocked != true
             clearTouch()
             if shouldCancel { model?.cancelHold() }
         }
@@ -156,10 +179,21 @@ struct ChatHoldToTalkButton: UIViewRepresentable {
             guard let window = touchWindow else { return }
             let point = touch.location(in: window)
             latestPoint = CGPoint(x: point.x - initialOrigin.x, y: point.y - initialOrigin.y)
+            latestDelta = CGPoint(x: point.x - initialTouchPoint.x, y: point.y - initialTouchPoint.y)
         }
 
         private func moveModel() {
-            model?.move(x: Double(latestPoint.x), y: Double(latestPoint.y), width: Double(initialWidth))
+            model?.move(
+                x: Double(latestPoint.x),
+                y: Double(latestPoint.y),
+                width: Double(initialWidth),
+                dx: Double(latestDelta.x),
+                dy: Double(latestDelta.y)
+            )
+            // 若本次移动已触发上滑锁定，立刻安全释放触摸与祖先滚动锁。
+            if model?.isLocked == true {
+                releaseTouchForLock()
+            }
         }
 
         private func pauseScrolling() {

@@ -25,6 +25,14 @@ final class NotebookModel: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var mutatingWordId: String?
     @Published private(set) var requiresRefresh = false
+    /// 处于 5 秒 Undo 撤销窗口内的待移出单词 ID：列表先乐观隐藏，撤销即原位恢复，到期才提交网络请求。
+    @Published private(set) var pendingRemovalIDs: Set<String> = []
+
+    /// 供生词本列表渲染的可见词条（自动排除处于 5 秒撤销窗口中的词条）。
+    var visibleWords: [NotebookWord] {
+        guard !pendingRemovalIDs.isEmpty else { return words }
+        return words.filter { !pendingRemovalIDs.contains($0.id) }
+    }
 
     private let service: NotebookService
     private var generation = UUID()
@@ -145,6 +153,37 @@ final class NotebookModel: ObservableObject {
             failedRefresh = replacing
             errorMessage = "单词加载失败：\(error.localizedDescription)"
         }
+    }
+
+    /// 乐观暂藏一条待移出生词本的单词（进入 5 秒 Undo 撤销窗口）：
+    /// 若当前详情页正好打开着这条会被移出分类的单词，一并安全关闭详情避免携带旧状态继续修改。
+    @discardableResult
+    func stageRemoval(wordID: String) -> NotebookWord? {
+        guard canMutate,
+              !pendingRemovalIDs.contains(wordID),
+              let currentWord = words.first(where: { $0.id == wordID }) else {
+            return nil
+        }
+        pendingRemovalIDs.insert(wordID)
+        if selectedWord?.id == wordID {
+            selectedWord = nil
+        }
+        return currentWord
+    }
+
+    /// 撤销 5 秒窗口内的待移出单词，使其立刻原位恢复可见。
+    func undoStagedRemoval(wordID: String) {
+        pendingRemovalIDs.remove(wordID)
+    }
+
+    /// 5 秒撤销窗口到期（或划走/退后台/顶替）后提交真实移除请求：
+    /// 若服务端失败，解除暂藏并复用 `perform` 的刷新回滚机制，返回 `false` 供视图弹出 3s 错误提示。
+    @discardableResult
+    func commitStagedRemoval(action: NotebookAction, word: NotebookWord) async -> Bool {
+        guard pendingRemovalIDs.contains(word.id) else { return true }
+        pendingRemovalIDs.remove(word.id)
+        await perform(action, word: word)
+        return mutationError == nil
     }
 
     func perform(_ action: NotebookAction, word: NotebookWord) async {

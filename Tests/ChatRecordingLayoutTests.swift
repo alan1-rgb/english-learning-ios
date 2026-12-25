@@ -97,8 +97,9 @@ final class ChatRecordingLayoutTests: XCTestCase {
     }
 
     func testReleaseHintsAgreeWithSendCancelAndEditableTextActions() async throws {
-        // 用真实业务模型验证提示对应的结果，防止界面显示“转文字”却走普通语音发送。
-        for mode in [ChatRecordingPresentation.Mode.voice, .cancel, .text] {
+        // 用真实业务模型逐一验证四种展示模式（普通语音、左滑取消、右上转文字、上滑锁定免提）的提示文案与松手结果，
+        // 防止界面提示和真实业务动作不一致（例如显示“转文字”却误发普通语音，或已锁定时松手误中断录音）。
+        for mode in [ChatRecordingPresentation.Mode.voice, .cancel, .text, .locked] {
             let recorder = try ChatVoiceTestRecorder()
             defer { recorder.cleanup() }
             let service = ChatVoiceTestService()
@@ -109,14 +110,45 @@ final class ChatRecordingLayoutTests: XCTestCase {
             model.onText = { draft = $0 }
             await model.beginPress()?.value
             recorder.tick()
+            // 按每种展示模式驱动对应的手势位置，同时明确记录该模式下界面应展示的提示文案。
+            let expectedHint: String
             switch mode {
-            case .voice: break
-            case .cancel: model.move(x: 0, y: -40, width: 200)
-            case .text: model.move(x: 200, y: -40, width: 200)
+            case .voice:
+                expectedHint = "松开 结束"
+            case .cancel:
+                model.move(x: 0, y: -40, width: 200)
+                expectedHint = "松开 取消"
+            case .text:
+                model.move(x: 200, y: -40, width: 200)
+                expectedHint = "松开 转文字"
+            case .locked:
+                // 垂直上滑超过锁定阈值（dy <= -68pt 且水平偏移在容差内），进入免提锁定态。
+                model.move(x: 100, y: -72, width: 200, dx: 0, dy: -72)
+                expectedHint = "已锁定录音"
             }
             let state = presentation(model)
             XCTAssertEqual(state.mode, mode)
-            XCTAssertEqual(state.releaseHint, mode == .voice ? "松开 结束" : (mode == .cancel ? "松开 取消" : "松开 转文字"))
+            XCTAssertEqual(state.releaseHint, expectedHint)
+            if mode == .locked {
+                // 锁定免提态的真实语义：用户松开手指（endPress）不会结束录音、也不会上传，
+                // 录音浮层必须继续保持锁定显示，直到用户点击显式控制栏按钮才结束。
+                XCTAssertTrue(state.isLocked)
+                let releaseTask = model.endPress()
+                XCTAssertNil(releaseTask, "锁定态下松开手指应保持免提录音，不应提前结束或上传")
+                XCTAssertTrue(presentation(model).isVisible)
+                XCTAssertTrue(presentation(model).isLocked)
+                XCTAssertEqual(presentation(model).mode, .locked)
+                XCTAssertEqual(model.phase, .recording)
+                XCTAssertEqual(voiceDeliveries, 0)
+                XCTAssertNil(draft)
+                XCTAssertTrue(service.calls.isEmpty)
+                // 测试收尾：通过显式取消按钮结束锁定录音，验证浮层关闭且状态归零，避免残留活跃录音。
+                model.cancelLockedRecording()
+                XCTAssertFalse(presentation(model).isVisible)
+                XCTAssertFalse(model.isLocked)
+                XCTAssertEqual(model.phase, .idle)
+                continue
+            }
             await model.endPress()?.value
             XCTAssertFalse(presentation(model).isVisible)
             XCTAssertEqual(voiceDeliveries, mode == .voice ? 1 : 0)
@@ -213,6 +245,32 @@ final class ChatRecordingLayoutTests: XCTestCase {
         XCTAssertEqual(failed.convert(failed.bounds, to: window), initial)
         XCTAssertEqual(failed.bounds.height, 45, accuracy: 0.5)
         XCTAssertNotNil(model.message, "模型仍保留完整错误，只是不在输入栏绘制")
+    }
+
+    func testLockedPresentationShowsExplicitControlsAndEnablesOverlayHitTesting() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        let (window, _) = try host(model, width: 390)
+        defer { model.cancelLockedRecording(); window.isHidden = true }
+
+        let control = try await waitForControl(in: window, title: "按住 说话")
+        await model.beginPress()?.value
+        recorder.tick(2.0, 0.6)
+        // 上滑进入锁定免提态
+        model.move(x: 100, y: -72, width: 200, dx: 0, dy: -72)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertTrue(model.showsOverlay)
+        let lockedState = presentation(model)
+        XCTAssertTrue(lockedState.isVisible)
+        XCTAssertTrue(lockedState.isLocked)
+        XCTAssertEqual(lockedState.mode, .locked)
+        XCTAssertEqual(lockedState.releaseHint, "已锁定录音")
+
+        let lockedControl = try await waitForControl(in: window, title: "录音已锁定")
+        XCTAssertTrue(lockedControl === control, "进入免提锁定态仍不能重建原 UIKit 录音按钮")
+        XCTAssertEqual(lockedControl.bounds.height, 45, accuracy: 0.5)
     }
 
     private func presentation(_ model: ChatVoiceInputModel) -> ChatRecordingPresentation {

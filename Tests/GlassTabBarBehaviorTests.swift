@@ -1,0 +1,460 @@
+import SwiftUI
+import UIKit
+import XCTest
+@testable import EnglishLearning
+
+/// 方案 B 批次 B2（悬浮胶囊底栏与液态玻璃）行为与布局回归测试。
+///
+/// 覆盖范围：
+/// 1. `GlassSurfacePolicy` 三条件无障碍门控（`enableBlur`、`reduceTransparency`、`tintAlpha < 0.95`）与三档渲染路由；
+/// 2. 编译期/运行期液态玻璃双守卫与浅/深色着墨、选中胶囊/非选中态无障碍对比度参数；
+/// 3. `Tokens.TabBar` 单一真值（本体 62pt = 项高 54pt + 内距 4pt×2；顶距 3pt；总占高 65pt；自适应侧距与 500pt 最大宽）；
+/// 4. 真实 `UIWindowScene` 中 `RootTabLayout + RootTabBarDock` 的 65pt 精确占高、贴底安全区、不透明降级零跳变与辅助大字号防遮挡验证。
+final class GlassTabBarBehaviorTests: XCTestCase {
+    // MARK: - 1. 三条件无障碍门控与三档材质路由
+
+    func testGlassSurfacePolicyThreeConditionAccessibilityGate() {
+        // 1) 开启系统“降低透明度”时拥有最高优先级：无论是否支持 iOS 26 液态玻璃或着墨多低，一律强制降级为不透明纯色。
+        XCTAssertEqual(
+            GlassSurfacePolicy.resolve(
+                enableBlur: true,
+                reduceTransparency: true,
+                tintAlpha: GlassSurfacePolicy.lightGlassTintAlpha,
+                supportsLiquidGlass: true
+            ),
+            .opaqueFallback
+        )
+        XCTAssertEqual(
+            GlassSurfacePolicy.resolve(
+                enableBlur: true,
+                reduceTransparency: true,
+                tintAlpha: GlassSurfacePolicy.darkGlassTintAlpha,
+                supportsLiquidGlass: false
+            ),
+            .opaqueFallback
+        )
+
+        // 2) 业务显式关闭模糊时强制降级为不透明纯色。
+        XCTAssertEqual(
+            GlassSurfacePolicy.resolve(
+                enableBlur: false,
+                reduceTransparency: false,
+                tintAlpha: 0.05,
+                supportsLiquidGlass: true
+            ),
+            .opaqueFallback
+        )
+
+        // 3) 着墨不透明度达到或超过 0.95 阈值时强制降级，避免对几乎纯色的表面叠实时模糊。
+        XCTAssertEqual(
+            GlassSurfacePolicy.resolve(
+                enableBlur: true,
+                reduceTransparency: false,
+                tintAlpha: 0.95,
+                supportsLiquidGlass: true
+            ),
+            .opaqueFallback
+        )
+        XCTAssertEqual(
+            GlassSurfacePolicy.resolve(
+                enableBlur: true,
+                reduceTransparency: false,
+                tintAlpha: 1.0,
+                supportsLiquidGlass: false
+            ),
+            .opaqueFallback
+        )
+
+        // 4) 三条件全部满足时：iOS 26+ 走原生液态玻璃，iOS 16–25 走 `.regularMaterial`。
+        XCTAssertEqual(
+            GlassSurfacePolicy.resolve(
+                enableBlur: true,
+                reduceTransparency: false,
+                tintAlpha: 0.94,
+                supportsLiquidGlass: true
+            ),
+            .nativeLiquidGlass
+        )
+        XCTAssertEqual(
+            GlassSurfacePolicy.resolve(
+                enableBlur: true,
+                reduceTransparency: false,
+                tintAlpha: GlassSurfacePolicy.lightGlassTintAlpha,
+                supportsLiquidGlass: false
+            ),
+            .regularMaterial
+        )
+    }
+
+    func testGlassSurfaceTintAndAccessibilityOpacityTokens() {
+        // 对齐设计规范 2.3 节：浅色着墨 10%、深色着墨 2.5%，均远低于 0.95 降级阈值。
+        XCTAssertEqual(GlassSurfacePolicy.defaultTintAlpha(for: .light), 0.10, accuracy: 0.0001)
+        XCTAssertEqual(GlassSurfacePolicy.defaultTintAlpha(for: .dark), 0.025, accuracy: 0.0001)
+        XCTAssertLessThan(GlassSurfacePolicy.defaultTintAlpha(for: .light), GlassSurfacePolicy.opaqueAlphaThreshold)
+        XCTAssertLessThan(GlassSurfacePolicy.defaultTintAlpha(for: .dark), GlassSurfacePolicy.opaqueAlphaThreshold)
+
+        // 选中态胶囊透明度：原生液态玻璃 0.85，其余两档保持 1.0 不透明蓝底。
+        XCTAssertEqual(GlassSurfacePolicy.selectedCapsuleOpacity(for: .nativeLiquidGlass), 0.85, accuracy: 0.0001)
+        XCTAssertEqual(GlassSurfacePolicy.selectedCapsuleOpacity(for: .regularMaterial), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(GlassSurfacePolicy.selectedCapsuleOpacity(for: .opaqueFallback), 1.0, accuracy: 0.0001)
+
+        // 非选中态前景不透明度：常规 0.65，开启降低透明度或增强对比度时抬高至 0.85 强化可读性。
+        XCTAssertEqual(
+            GlassSurfacePolicy.inactiveItemOpacity(reduceTransparency: false, increasedContrast: false),
+            0.65,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            GlassSurfacePolicy.inactiveItemOpacity(reduceTransparency: true, increasedContrast: false),
+            0.85,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            GlassSurfacePolicy.inactiveItemOpacity(reduceTransparency: false, increasedContrast: true),
+            0.85,
+            accuracy: 0.0001
+        )
+    }
+
+    func testRuntimeLiquidGlassGuardMatchesCompilerAndOSAvailability() {
+        let expected: Bool
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            expected = true
+        } else {
+            expected = false
+        }
+        #else
+        expected = false
+        #endif
+        XCTAssertEqual(
+            GlassSurfacePolicy.runtimeSupportsLiquidGlass,
+            expected,
+            "运行期液态玻璃守卫必须与编译期 Swift 6.2 及运行期 iOS 26 可用性严格一致"
+        )
+    }
+
+    // MARK: - 2. Tokens.TabBar 与 EdgeEffect 单一真值守卫
+
+    func testTabBarGeometrySingleSourceOfTruthPreserves65ptBudget() {
+        XCTAssertEqual(Tokens.TabBar.iconSize, 21)
+        XCTAssertEqual(Tokens.TabBar.itemSpacing, 2)
+        XCTAssertEqual(Tokens.TabBar.minimumItemHeight, 54)
+        XCTAssertEqual(Tokens.TabBar.innerPadding, 4)
+        XCTAssertEqual(
+            Tokens.TabBar.capsuleHeight,
+            62,
+            "悬浮胶囊本体必须精确对齐规范 2.3 节 62pt（54pt 项高 + 4pt×2 内距）"
+        )
+        XCTAssertEqual(Tokens.TabBar.topSpacing, 3)
+        XCTAssertEqual(Tokens.TabBar.bottomSpacing, 0)
+        XCTAssertEqual(
+            Tokens.TabBar.totalDockHeight,
+            65,
+            "悬浮底栏总占高必须精准守住 65pt，保证首页、闪卡与配对既有首屏布局零退化"
+        )
+        XCTAssertEqual(Tokens.TabBar.minimumTouchSize, 44)
+        XCTAssertEqual(Tokens.TabBar.maxWidth, 500)
+
+        // 自适应侧距：≤4 项 24pt，>4 项（如全站 5 Tab）15pt。
+        XCTAssertEqual(Tokens.TabBar.horizontalMargin(itemCount: 3), 24)
+        XCTAssertEqual(Tokens.TabBar.horizontalMargin(itemCount: 4), 24)
+        XCTAssertEqual(Tokens.TabBar.horizontalMargin(itemCount: 5), 15)
+        XCTAssertEqual(Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count), 15)
+
+        // EdgeEffect 羽化参数与渐变停点单调递增校验。
+        XCTAssertEqual(AppScrollEdgeEffectMetrics.topFeatherHeight, 20)
+        assertMonotonicStops(AppScrollEdgeEffectMetrics.blurMaskStops)
+        assertMonotonicStops(AppScrollEdgeEffectMetrics.scrimGradientStops)
+    }
+
+    // MARK: - 3. 真实 UIWindowScene 悬浮底栏布局、降级与动态字体回归
+
+    @MainActor
+    func testRootTabBarDockMeasuresExact65ptHeightAndAvoidsFooterOverlap() async throws {
+        let notificationCenter = NotificationCenter()
+        try await withHostedView(
+            GlassDockLayoutFixture(
+                notificationCenter: notificationCenter,
+                enableBlur: true,
+                dynamicTypeSize: .large
+            )
+        ) { window, controller in
+            try await self.waitUntil(window, stage: "标准字号悬浮胶囊底栏与页脚收敛") {
+                guard let dock = self.optionalFrame("glass.dock", in: window),
+                      let footer = self.optionalFrame("glass.footer", in: window) else {
+                    return false
+                }
+                let safeBottom = self.safeAreaMaxY(of: controller, in: window)
+                return abs(dock.height - Tokens.TabBar.totalDockHeight) < 1 &&
+                    abs(dock.maxY - safeBottom) < 1 &&
+                    abs(footer.maxY - dock.minY) < 1
+            }
+
+            let dock = try self.frame("glass.dock", in: window)
+            let footer = try self.frame("glass.footer", in: window)
+            let safeBottom = self.safeAreaMaxY(of: controller, in: window)
+
+            XCTAssertEqual(
+                dock.height,
+                Tokens.TabBar.totalDockHeight,
+                accuracy: 1,
+                "BottomEdgeEffectBackdrop 必须留在 .background 内，不得把底栏占高从 65pt 撑大"
+            )
+            XCTAssertEqual(dock.width, 393, accuracy: 1, "底栏外壳应铺满屏幕宽度以承载贯通全屏的底部渐隐护边")
+            XCTAssertEqual(dock.maxY, safeBottom, accuracy: 1, "悬浮底栏底边必须紧贴 Home 指示条安全区上沿")
+            XCTAssertLessThanOrEqual(footer.maxY, dock.minY + 1, "页面底部栏必须完整避让悬浮底栏，不得重叠")
+
+            // 验证标准 393pt 屏幕下，5 个 Tab 扣除左右各 15pt 侧距与左右各 4pt 内距后，
+            // 每项可用宽度（71pt）与高度（54pt）均远超 Apple HIG 44×44pt 最小触控目标。
+            let horizontalMargin = Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count)
+            let itemWidth = (dock.width - horizontalMargin * 2 - Tokens.TabBar.innerPadding * 2) / CGFloat(AppTab.allCases.count)
+            XCTAssertGreaterThanOrEqual(itemWidth, Tokens.TabBar.minimumTouchSize)
+            XCTAssertGreaterThanOrEqual(Tokens.TabBar.minimumItemHeight, Tokens.TabBar.minimumTouchSize)
+        }
+    }
+
+    @MainActor
+    func testCapsuleTabBarMeasuresExact62ptHeightAndClampsMaxWidthTo500pt() async throws {
+        // 在宽 600pt 容器内直接测量 CapsuleTabBar，验证本体高度精确为 62pt，且外框宽度被 maxWidth(500) 钳制。
+        try await withHostedView(
+            CapsuleGeometryFixture(),
+            windowSize: CGSize(width: 600, height: 400)
+        ) { window, _ in
+            try await self.waitUntil(window, stage: "胶囊本体 62pt 高度与 500pt 最大宽度上限收敛") {
+                guard let capsule = self.optionalFrame("glass.capsule", in: window) else { return false }
+                return abs(capsule.height - Tokens.TabBar.capsuleHeight) < 1 &&
+                    abs(capsule.width - Tokens.TabBar.maxWidth) < 1
+            }
+
+            let capsule = try self.frame("glass.capsule", in: window)
+            XCTAssertEqual(capsule.height, Tokens.TabBar.capsuleHeight, accuracy: 1, "胶囊本体高度必须严格等于 62pt")
+            XCTAssertEqual(capsule.width, Tokens.TabBar.maxWidth, accuracy: 1, "宽容器下胶囊宽度必须封顶在 500pt")
+        }
+    }
+
+    @MainActor
+    func testOpaqueFallbackDockPreservesExact65ptGeometryWithoutLayoutJump() async throws {
+        // enableBlur = false 与 accessibilityReduceTransparency = true 共同走 GlassRenderMode.opaqueFallback 分支。
+        let notificationCenter = NotificationCenter()
+        try await withHostedView(
+            GlassDockLayoutFixture(
+                notificationCenter: notificationCenter,
+                enableBlur: false,
+                dynamicTypeSize: .large
+            )
+        ) { window, controller in
+            try await self.waitUntil(window, stage: "不透明降级态悬浮底栏与页脚收敛") {
+                guard let dock = self.optionalFrame("glass.dock", in: window),
+                      let footer = self.optionalFrame("glass.footer", in: window) else {
+                    return false
+                }
+                let safeBottom = self.safeAreaMaxY(of: controller, in: window)
+                return abs(dock.height - Tokens.TabBar.totalDockHeight) < 1 &&
+                    abs(dock.maxY - safeBottom) < 1 &&
+                    abs(footer.maxY - dock.minY) < 1
+            }
+
+            let dock = try self.frame("glass.dock", in: window)
+            let footer = try self.frame("glass.footer", in: window)
+            XCTAssertEqual(dock.height, Tokens.TabBar.totalDockHeight, accuracy: 1, "降级态底栏占高必须与材质态完全一致")
+            XCTAssertLessThanOrEqual(footer.maxY, dock.minY + 1, "降级态下页面页脚同样不得被底栏遮挡")
+        }
+    }
+
+    @MainActor
+    func testAccessibilityDynamicTypeExpandsCapsuleAndKeepsFooterClear() async throws {
+        let notificationCenter = NotificationCenter()
+        try await withHostedView(
+            GlassDockLayoutFixture(
+                notificationCenter: notificationCenter,
+                enableBlur: true,
+                dynamicTypeSize: .accessibility3
+            )
+        ) { window, controller in
+            try await self.waitUntil(window, stage: "辅助大字号下悬浮底栏撑高并保持页脚避让") {
+                guard let dock = self.optionalFrame("glass.dock", in: window),
+                      let footer = self.optionalFrame("glass.footer", in: window) else {
+                    return false
+                }
+                let safeBottom = self.safeAreaMaxY(of: controller, in: window)
+                return dock.height >= Tokens.TabBar.totalDockHeight - 1 &&
+                    abs(dock.maxY - safeBottom) < 1 &&
+                    footer.maxY <= dock.minY + 1
+            }
+
+            let dock = try self.frame("glass.dock", in: window)
+            let footer = try self.frame("glass.footer", in: window)
+            XCTAssertGreaterThanOrEqual(dock.height, Tokens.TabBar.totalDockHeight - 1)
+            XCTAssertLessThanOrEqual(footer.maxY, dock.minY + 1, "大字号撑高底栏后，安全区 inset 必须同步抬高页脚")
+        }
+    }
+
+    // MARK: - 辅助断言与真实窗口生命周期托管
+
+    private func assertMonotonicStops(_ stops: [(location: CGFloat, opacity: Double)]) {
+        XCTAssertGreaterThanOrEqual(stops.count, 2)
+        XCTAssertEqual(stops.first?.location ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(stops.last?.location ?? -1, 1, accuracy: 0.0001)
+        for index in 1..<stops.count {
+            XCTAssertGreaterThanOrEqual(stops[index].location, stops[index - 1].location)
+            XCTAssertGreaterThanOrEqual(stops[index].opacity, stops[index - 1].opacity)
+        }
+    }
+
+    @MainActor
+    private func withHostedView<Content: View>(
+        _ rootView: Content,
+        windowSize: CGSize = CGSize(width: 393, height: 852),
+        body: @MainActor (UIWindow, UIHostingController<AnyView>) async throws -> Void
+    ) async throws {
+        let controller = UIHostingController(rootView: AnyView(rootView))
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
+            "测试宿主缺少可用的 UIWindowScene"
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: windowSize)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        controller.additionalSafeAreaInsets.top = max(0, 59 - window.safeAreaInsets.top)
+        controller.additionalSafeAreaInsets.bottom = max(0, 34 - window.safeAreaInsets.bottom)
+        window.layoutIfNeeded()
+
+        do {
+            try await body(window, controller)
+        } catch {
+            await tearDownHost(window, controller: controller)
+            throw error
+        }
+        await tearDownHost(window, controller: controller)
+    }
+
+    @MainActor
+    private func tearDownHost(_ window: UIWindow, controller: UIHostingController<AnyView>) async {
+        controller.rootView = AnyView(EmptyView())
+        window.layoutIfNeeded()
+        await Task.yield()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        window.isHidden = true
+        await Task.yield()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        window.rootViewController = nil
+        window.windowScene = nil
+        await Task.yield()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+
+    @MainActor
+    private func safeAreaMaxY(of controller: UIViewController, in window: UIWindow) -> CGFloat {
+        controller.view.convert(controller.view.safeAreaLayoutGuide.layoutFrame, to: window).maxY
+    }
+
+    @MainActor
+    private func frame(_ identifier: String, in window: UIWindow) throws -> CGRect {
+        let view = try XCTUnwrap(find(identifier, in: window), "未找到测量视图：\(identifier)")
+        return view.convert(view.bounds, to: window)
+    }
+
+    @MainActor
+    private func optionalFrame(_ identifier: String, in window: UIWindow) -> CGRect? {
+        guard let view = find(identifier, in: window) else { return nil }
+        return view.convert(view.bounds, to: window)
+    }
+
+    @MainActor
+    private func find(_ identifier: String, in view: UIView) -> UIView? {
+        if view.accessibilityIdentifier == identifier { return view }
+        for child in view.subviews {
+            if let match = find(identifier, in: child) { return match }
+        }
+        return nil
+    }
+
+    @MainActor
+    private func waitUntil(
+        _ window: UIWindow,
+        stage: String,
+        timeout: TimeInterval = 5.0,
+        matches: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        var attempts = 0
+        while attempts < 3 || Date() < deadline {
+            attempts += 1
+            window.layoutIfNeeded()
+            if matches() { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let safeBottom = window.rootViewController.map { safeAreaMaxY(of: $0, in: window) }
+        // 超时失败前输出当前窗口、安全区、底栏与页脚的实际坐标，便于 CI 日志快速定位布局偏差，不改变任何断言条件。
+        print(
+            "悬浮底栏布局诊断 stage=\(stage) attempts=\(attempts) window=\(window.bounds) " +
+            "safeBottom=\(String(describing: safeBottom)) dock=\(String(describing: optionalFrame("glass.dock", in: window))) " +
+            "footer=\(String(describing: optionalFrame("glass.footer", in: window))) " +
+            "capsule=\(String(describing: optionalFrame("glass.capsule", in: window)))"
+        )
+        XCTFail("悬浮底栏布局测试未在时限内收敛（阶段：\(stage)）")
+        throw CancellationError()
+    }
+}
+
+/// 独立布局夹具：在不连接登录与网络的前提下，真实挂载 `RootTabLayout` + `NavigationStack` + `RootTabBarDock`。
+private struct GlassDockLayoutFixture: View {
+    let notificationCenter: NotificationCenter
+    let enableBlur: Bool
+    let dynamicTypeSize: DynamicTypeSize
+    @State private var selection: AppTab = .home
+
+    var body: some View {
+        RootTabLayout(notificationCenter: notificationCenter) {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        Color.clear.frame(height: 1_200)
+                    }
+                    GlassLayoutProbe(identifier: "glass.footer")
+                        .frame(height: 56)
+                }
+                .navigationTitle("液态玻璃底栏测试")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .appBottomScrollEdgeEffect(for: .bottom)
+        } bar: {
+            RootTabBarDock(selection: $selection, enableBlur: enableBlur)
+                .background(GlassLayoutProbe(identifier: "glass.dock"))
+        }
+        .environment(\.dynamicTypeSize, dynamicTypeSize)
+    }
+}
+
+/// 宽容器几何夹具：独立测量 `CapsuleTabBar` 本体高度（62pt）与 `Tokens.TabBar.maxWidth`（500pt）上限。
+private struct CapsuleGeometryFixture: View {
+    @State private var selection: AppTab = .home
+
+    var body: some View {
+        VStack {
+            Spacer()
+            CapsuleTabBar(selection: $selection)
+                .frame(maxWidth: Tokens.TabBar.maxWidth)
+                .background(GlassLayoutProbe(identifier: "glass.capsule"))
+                .padding(.horizontal, Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// 透明 UIKit 坐标测量探针，仅读取最终渲染后的窗口坐标，不干预业务视图交互或布局。
+private struct GlassLayoutProbe: UIViewRepresentable {
+    let identifier: String
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.accessibilityIdentifier = identifier
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}

@@ -233,9 +233,9 @@ final class LessonRecorder: NSObject, LessonRecordingDevice {
         meterTimer?.invalidate()
         let generation = UUID()
         recordingGeneration = generation
-        // RunLoop 持有 Timer，Timer 不能再强持有 self，否则页面退出后录音设备无法释放。
-        // Task 也使用弱引用；计时器取消前已经排队的任务由 generation 校验拦截。
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        // 方案 B 8.3 节：采样频率由 10Hz 升级为 20Hz（50ms），让课文跟读实时波形顺滑自然；
+        // RunLoop 持有 Timer，Timer 不能强持有 self，已排队的回调由 `recordingGeneration` 校验拦截。
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, self.recordingGeneration == generation,
                       let device = self.recorder, device.isRecording else { return }

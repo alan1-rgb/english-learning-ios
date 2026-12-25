@@ -81,10 +81,23 @@ struct SpellingCardView: View {
             pronunciation.stop()
         }
         .onChange(of: isDragging) { active in
-            // 手势被系统取消而未进入 `.onEnded` 时，带标准动画平滑复位卡片偏移。
-            guard !active, drag.offset != 0 || drag.isHorizontal != nil else { return }
-            withAnimation(reduceMotion ? nil : Tokens.Motion.standard) {
+            if active {
+                AppHaptics.prepareImpact(.medium)
+                return
+            }
+            // 手势被系统取消而未进入 `.onEnded` 时，带交互弹簧平滑复位卡片偏移。
+            guard drag.offset != 0 || drag.isHorizontal != nil else { return }
+            withAppAnimation(Tokens.Motion.interactive, reduceMotion: reduceMotion) {
                 drag.cancel()
+            }
+        }
+        .onChange(of: model.spellingCheck?.correct) { correct in
+            // 拼写首次判定结果返回后，答对发成功触觉、答错发错误触觉，强化即时正负反馈。
+            guard let correct else { return }
+            if correct {
+                AppHaptics.success()
+            } else {
+                AppHaptics.error()
             }
         }
         .onChange(of: scenePhase) { if $0 != .active { pronunciation.stop() } }
@@ -325,9 +338,7 @@ struct SpellingCardView: View {
             .onChanged { value in
                 // 聚焦输入时不抢夺水平拖动，保留 TextField 原本的光标移动与选区交互。
                 guard focusedField == nil else { return }
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
+                withAppAnimation(Tokens.Motion.tracking, reduceMotion: reduceMotion) {
                     drag.update(
                         x: Double(value.translation.width),
                         y: Double(value.translation.height),
@@ -353,9 +364,10 @@ struct SpellingCardView: View {
                 )
                 if let direction {
                     drag = settled
+                    AppHaptics.medium()
                     browse(direction)
                 } else {
-                    withAnimation(reduceMotion ? nil : Tokens.Motion.standard) {
+                    withAppAnimation(Tokens.Motion.interactive, reduceMotion: reduceMotion) {
                         drag = settled
                     }
                 }

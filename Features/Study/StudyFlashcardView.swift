@@ -76,9 +76,14 @@ struct StudyFlashcardView: View {
             enterCard()
         }
         .onChange(of: isDragging) { active in
-            // 手势被系统取消而跳过 `.onEnded` 时，带标准回弹动画将卡片复位居中，防止停在半偏移态。
-            guard !active, drag.offset != 0 || drag.isHorizontal != nil else { return }
-            withAnimation(reduceMotion ? nil : Tokens.Motion.standard) {
+            if active {
+                // 起手开始拖拽时提前预热中等冲击触觉，滑过切词阈值瞬间零延迟响应。
+                AppHaptics.prepareImpact(.medium)
+                return
+            }
+            // 手势被系统取消而跳过 `.onEnded` 时，带手势交互弹簧平滑复位居中，防止停在半偏移态。
+            guard drag.offset != 0 || drag.isHorizontal != nil else { return }
+            withAppAnimation(Tokens.Motion.interactive, reduceMotion: reduceMotion) {
                 drag.cancel()
             }
         }
@@ -130,10 +135,12 @@ struct StudyFlashcardView: View {
             if model.isImmersive {
                 play()
             } else {
+                // 闪卡翻面伴随轻触觉反馈，明确告知用户卡面已翻转。
+                AppHaptics.light()
                 model.flip()
             }
         }
-        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.showsAnswer)
+        .appAnimation(Tokens.Motion.flashcard, value: model.showsAnswer, reduceMotion: reduceMotion)
     }
 
     /// 组装正面非泄题元信息（学习阶段 + 可选词性）：
@@ -309,6 +316,7 @@ struct StudyFlashcardView: View {
                 .minimumScaleFactor(0.8)
         } else {
             Button {
+                AppHaptics.light()
                 model.flip()
             } label: {
                 HStack(spacing: 5) {
@@ -334,10 +342,9 @@ struct StudyFlashcardView: View {
                 active = true
             }
             .onChanged { value in
-                // 跟手拖动阶段禁用隐式动画，确保卡片位移零延迟贴合手指。
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
+                // 拖拽中走方案 B 80ms `tracking` 极快跟手弹簧，过滤手指细微抖动且保持几乎零延迟；
+                // 开启系统「减弱动态效果」时由 `withAppAnimation` 自动退回无动画直接更新。
+                withAppAnimation(Tokens.Motion.tracking, reduceMotion: reduceMotion) {
                     drag.update(
                         x: Double(value.translation.width),
                         y: Double(value.translation.height),
@@ -348,7 +355,7 @@ struct StudyFlashcardView: View {
                 }
             }
             .onEnded { value in
-                // 在局部变量上完成结算并复位状态机，随后决定是立刻切词还是带回弹动画复位。
+                // 在局部变量上完成结算并复位状态机，随后决定是立刻切词还是带交互弹簧复位。
                 var settled = drag
                 let direction = settled.end(
                     x: Double(value.translation.width),
@@ -361,10 +368,15 @@ struct StudyFlashcardView: View {
                 if let direction {
                     drag = settled
                     pronunciation.stop()
+                    // 划过切词阈值触发中等冲击触觉，与回弹归位的柔和触觉形成清晰区分。
+                    AppHaptics.medium()
                     navigate(direction)
                 } else {
-                    withAnimation(reduceMotion ? nil : Tokens.Motion.standard) {
+                    withAppAnimation(Tokens.Motion.interactive, reduceMotion: reduceMotion) {
                         drag = settled
+                    }
+                    if drag.offset != 0 {
+                        AppHaptics.soft()
                     }
                 }
             }

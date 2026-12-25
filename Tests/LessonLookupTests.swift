@@ -290,6 +290,18 @@ final class LessonLookupTests: XCTestCase {
                        "关闭只移除临时高亮和手柄，正文高度和排版不能变化")
     }
 
+    func testLeadingEightPointEdgeIgnoresLongPressForSystemBackGesture() {
+        // 方案 B 第 3.3 阶段 1 & 4.1 节：屏幕左侧 < 8.0pt 绝对让权给系统侧滑返回，>= 8.0pt 正常允许长按查词。
+        XCTAssertEqual(LessonInteractiveText.Coordinator.longPressLeadingEdgeExclusion, 8.0, accuracy: 0.001)
+        XCTAssertTrue(LessonInteractiveText.Coordinator.shouldIgnoreLongPress(windowX: -1.0))
+        XCTAssertTrue(LessonInteractiveText.Coordinator.shouldIgnoreLongPress(windowX: 0.0))
+        XCTAssertTrue(LessonInteractiveText.Coordinator.shouldIgnoreLongPress(windowX: 7.99))
+        XCTAssertTrue(LessonInteractiveText.Coordinator.shouldIgnoreLongPress(windowX: .nan))
+        XCTAssertFalse(LessonInteractiveText.Coordinator.shouldIgnoreLongPress(windowX: 8.0))
+        XCTAssertFalse(LessonInteractiveText.Coordinator.shouldIgnoreLongPress(windowX: 16.0))
+        XCTAssertFalse(LessonInteractiveText.Coordinator.shouldIgnoreLongPress(windowX: 120.0))
+    }
+
     // 默认使用生产字号；允许传入放大的字号和行高，复用同一夹具检查辅助大字体。
     private func makeText(language: LessonReadingLanguage, englishSize: CGFloat = 17.92,
                           select: @escaping () -> Void = {},

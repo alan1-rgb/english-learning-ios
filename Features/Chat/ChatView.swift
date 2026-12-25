@@ -13,6 +13,7 @@ private enum ChatRoute: Hashable {
 @MainActor
 struct ChatView: View {
     @StateObject private var model: ChatListModel
+    @Environment(\.appUndoToast) private var undoToast
     @State private var path: [ChatRoute] = []
     @State private var showsCreation = false
     @State private var createdConversationId: String?
@@ -195,7 +196,7 @@ struct ChatView: View {
 
             // 分组 2：「最近对话」分区头（带右侧「新建 ›」快捷入口）与历史会话卡片列表。
             Section {
-                ForEach(model.conversations) { conversation in
+                ForEach(model.visibleConversations) { conversation in
                     conversationRow(conversation)
                 }
                 if let message = model.errorMessage {
@@ -206,7 +207,7 @@ struct ChatView: View {
                         actionTitle: "重试加载",
                         isRetrying: model.isLoading,
                         inCard: false,
-                        compact: !model.conversations.isEmpty
+                        compact: !model.visibleConversations.isEmpty
                     ) {
                         Task { await model.refreshConversations() }
                     }
@@ -215,10 +216,10 @@ struct ChatView: View {
                     AppStateView.loading(
                         message: "正在读取对话…",
                         inCard: false,
-                        compact: !model.conversations.isEmpty
+                        compact: !model.visibleConversations.isEmpty
                     )
                     .listRowBackground(Tokens.Colors.card)
-                } else if model.conversations.isEmpty {
+                } else if model.visibleConversations.isEmpty {
                     AppStateView.empty(
                         symbol: "bubble.left.and.bubble.right",
                         title: "暂无对话",
@@ -367,10 +368,11 @@ struct ChatView: View {
             .listRowBackground(Tokens.Colors.card)
             .listRowSeparatorTint(Tokens.Colors.border)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            // 不用 destructive role：SwiftUI 的自动消行动画会早于网络确认。
-            // 只有模型收到 DELETE 成功后才移除行，失败时仍显示原会话。
+            // 不用 destructive role：避免 SwiftUI 自动消行早于撤销/网络确认。
+            // 接入 5 秒 AppUndoToast：先乐观隐藏行，窗口内点「撤销」原位恢复，到期再发 DELETE；
+            // 若在孤立预览/单测中无根层 Toast 宿主，安全回退到原有立即删除路径。
             Button {
-                Task { await model.deleteConversation(id: conversation.id) }
+                requestDeleteConversation(conversation)
             } label: {
                 Label(model.deletingIDs.contains(conversation.id) ? "正在删除…" : "删除",
                       systemImage: "trash")
@@ -378,6 +380,29 @@ struct ChatView: View {
             .tint(Tokens.Colors.error)
             .disabled(model.deletingIDs.contains(conversation.id))
             .accessibilityIdentifier("chat.delete.\(conversation.id)")
+        }
+    }
+
+    /// 发起可撤销的对话删除：5 秒内可撤销恢复，到期提交真实 DELETE 并在失败时自动恢复行与提示错误。
+    private func requestDeleteConversation(_ conversation: ChatConversationSummary) {
+        guard let undoToast else {
+            Task { await model.deleteConversation(id: conversation.id) }
+            return
+        }
+        guard model.stageDeletion(id: conversation.id) != nil else { return }
+        let conversationID = conversation.id
+        undoToast.showUndo("已删除对话「\(conversation.title)」") {
+            model.undoStagedDeletion(id: conversationID)
+        } onCommit: {
+            Task { @MainActor in
+                let deleted = await model.commitStagedDeletion(id: conversationID)
+                if !deleted {
+                    // 网络失败时模型已解除暂藏恢复原行，同时清掉旧弹窗并改用 3 秒轻提示告知原因。
+                    let reason = model.deletionMessage ?? "删除对话失败，已恢复原对话。"
+                    model.deletionMessage = nil
+                    undoToast.showError(reason)
+                }
+            }
         }
     }
 
