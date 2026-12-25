@@ -362,6 +362,7 @@ private struct RootTabUndoToastOverlay: View {
 /// 3pt 顶部留白（与 62pt 胶囊共同精确守住 65pt 总占高）以及底层 `BottomEdgeEffectBackdrop` 渐隐护边。
 /// 开放为同模块可见，供生产根布局、DEBUG 截图宿主与布局回归测试 100% 共享同一套实现。
 struct RootTabBarDock: View {
+    @Environment(\.glassBackdrop) private var backdrop
     @Binding var selection: AppTab
     /// 是否启用模糊/液态玻璃与滚动边缘渐隐；设为 `false` 时强制退回不透明纯色降级（便于预览与单测验证）。
     let enableBlur: Bool
@@ -384,6 +385,8 @@ struct RootTabBarDock: View {
                 // 放在 .background 内部不会改变 RootTabBarDock 的 65pt 布局高度，也不会拦截滚动触摸。
                 BottomEdgeEffectBackdrop(enableBlur: enableBlur)
             }
+            // 同一个 UIKit 标签容器会被反复复用，选中项发生变化时不能沿用上一页的像素。
+            .onChange(of: selection) { _ in backdrop?.invalidateContent() }
     }
 }
 
@@ -396,6 +399,8 @@ struct CapsuleTabBar: View {
     /// 透传给 `AppGlassSurface` 的模糊开关，默认开启（仍受系统 `accessibilityReduceTransparency` 最高优先级门控）。
     let enableBlur: Bool
     @Namespace private var selectionNamespace
+    // 在底栏局部解析主题，不改变其他业务页面使用的全局颜色令牌。
+    @Environment(\.appPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -448,8 +453,8 @@ struct CapsuleTabBar: View {
                     // 选中态使用 Speaker 主蓝 + 蓝面胶囊；非选中态根据明暗与无障碍对比度自动调整不透明度。
                     .foregroundStyle(
                         selection == tab
-                            ? Tokens.Colors.primary
-                            : Tokens.Colors.textPrimary.opacity(inactiveForegroundOpacity)
+                            ? GlassSurfacePolicy.selectedForeground(palette: palette, mode: renderMode).color
+                            : palette.textPrimary.color.opacity(inactiveForegroundOpacity)
                     )
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, maxWidth: .infinity)
                     .frame(minHeight: Tokens.TabBar.minimumItemHeight)
@@ -457,7 +462,7 @@ struct CapsuleTabBar: View {
                         if selection == tab {
                             Capsule()
                                 .fill(
-                                    Tokens.Colors.surfaceBlue.opacity(
+                                    palette.surfaceBlue.color.opacity(
                                         GlassSurfacePolicy.selectedCapsuleOpacity(for: renderMode)
                                     )
                                 )

@@ -86,6 +86,83 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         )
     }
 
+    func testGlassOpticsKeepsCenterNeutralAndMovesOnlyTheCurvedBand() {
+        let size = CGSize(width: 62, height: 62)
+        let center = GlassOptics.sample(CGPoint(x: 31, y: 31), in: size)
+        XCTAssertEqual(center.offset.dx, 0, accuracy: 0.0001)
+        XCTAssertEqual(center.offset.dy, 0, accuracy: 0.0001)
+
+        let outer = GlassOptics.sample(CGPoint(x: 31, y: 0), in: size)
+        let inner = GlassOptics.sample(CGPoint(x: 31, y: 8), in: size)
+        let middle = GlassOptics.sample(CGPoint(x: 31, y: 4), in: size)
+        XCTAssertEqual(outer.offset.dy, 0, accuracy: 0.0001)
+        XCTAssertEqual(inner.offset.dy, 0, accuracy: 0.0001)
+        XCTAssertGreaterThan(abs(middle.offset.dy), 1.0)
+        XCTAssertLessThan(abs(middle.offset.dy), 3.1)
+
+        // 相邻点的位移变化必须连续，避免滚动时边带出现跳变。
+        let before = GlassOptics.sample(CGPoint(x: 31, y: 3.5), in: size).offset.dy
+        let after = GlassOptics.sample(CGPoint(x: 31, y: 4.5), in: size).offset.dy
+        XCTAssertLessThan(abs(after - before), 0.8)
+    }
+
+    func testGlassOpticsRimUsesPhysicalScaleAndHasBlackBackgroundCoverage() throws {
+        let image = try XCTUnwrap(GlassOptics.rim(
+            size: CGSize(width: 62, height: 62), scale: 3, dark: true, increased: false
+        ))
+        XCTAssertEqual(image.width, 186)
+        XCTAssertEqual(image.height, 186)
+        XCTAssertEqual(image.alphaInfo, .premultipliedLast)
+        let data = try XCTUnwrap(image.dataProvider?.data as Data?)
+        let stride = image.bytesPerRow
+        func alpha(_ x: Int, _ y: Int) -> UInt8 {
+            data[y * stride + x * 4 + 3]
+        }
+        XCTAssertGreaterThan(alpha(93, 0), 0) // 顶边
+        XCTAssertGreaterThan(alpha(93, 185), 0) // 底边
+        XCTAssertGreaterThan(alpha(0, 93), 0) // 左端
+        XCTAssertGreaterThan(alpha(185, 93), 0) // 右端
+        XCTAssertEqual(alpha(93, 93), 0) // 中心不应被整块泛灰
+    }
+
+    func testGlassFrameBudgetFallsFrom30To15ToDisabledOnRepeatedOverruns() {
+        var budget = GlassFrameBudget()
+        XCTAssertEqual(budget.frequency, 30)
+        budget.record(main: 0.003, background: 0.009)
+        budget.record(main: 0.003, background: 0.009)
+        budget.record(main: 0.003, background: 0.009)
+        XCTAssertEqual(budget.frequency, 15)
+        budget.record(main: 0.003, background: 0.009)
+        budget.record(main: 0.003, background: 0.009)
+        budget.record(main: 0.003, background: 0.009)
+        XCTAssertEqual(budget.frequency, 0)
+        XCTAssertFalse(GlassFrameBudget.canSample(lowPower: true, thermal: .nominal))
+        XCTAssertFalse(GlassFrameBudget.canSample(lowPower: false, thermal: .serious))
+        XCTAssertTrue(GlassFrameBudget.canSample(lowPower: false, thermal: .fair))
+    }
+
+    func testSelectedTabForegroundKeepsContrastAcrossThemesAndRenderModes() {
+        let cases: [(ThemePalette, ThemeColorSpec)] = [
+            (.light, ThemeColorSpec(hex: 0xE6F2FF)),
+            (.darkOLED, ThemeColorSpec(hex: 0x00254D)),
+            (.darkTinted, ThemeColorSpec(hex: 0x1E3A58)),
+        ]
+        for (palette, selectedSurface) in cases {
+            for mode in [GlassRenderMode.regularMaterial, .opaqueFallback] {
+                let foreground = GlassSurfacePolicy.selectedForeground(palette: palette, mode: mode)
+                XCTAssertGreaterThanOrEqual(foreground.contrastRatio(over: selectedSurface), 4.5)
+            }
+            // 原生蓝底保留 15% 透底，分别用最亮/最暗画布求保守边界，避免只测纯色蓝底。
+            let nativeForeground = GlassSurfacePolicy.selectedForeground(palette: palette, mode: .nativeLiquidGlass)
+            let darkBackdrop = ThemeColorSpec(hex: 0x000000)
+            let lightBackdrop = ThemeColorSpec(hex: 0xFFFFFF)
+            let onDark = selectedSurface.withAlpha(0.85).composited(over: darkBackdrop)
+            let onLight = selectedSurface.withAlpha(0.85).composited(over: lightBackdrop)
+            XCTAssertGreaterThanOrEqual(nativeForeground.contrastRatio(over: onDark), 4.5)
+            XCTAssertGreaterThanOrEqual(nativeForeground.contrastRatio(over: onLight), 4.5)
+        }
+    }
+
     func testGlassSurfaceTintAndAccessibilityOpacityTokens() {
         // 对齐设计规范 2.3 节：浅色着墨 10%、深色着墨 2.5%，均远低于 0.95 降级阈值。
         XCTAssertEqual(GlassSurfacePolicy.defaultTintAlpha(for: .light), 0.10, accuracy: 0.0001)
