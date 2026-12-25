@@ -167,7 +167,12 @@ final class AppUndoToastStore: ObservableObject {
             UIAccessibility.post(notification: .announcement, argument: message)
         },
         triggerHaptic: @escaping (AppHapticKind) -> Void = { kind in
-            AppHaptics.trigger(kind)
+            // Swift 中参数默认值闭包默认处于 nonisolated 同步上下文，不能直接同步调用标注了 @MainActor 的 AppHaptics.trigger；
+            // 这里通过 Task { @MainActor in ... } 显式切回主线程（主 actor）后再触发触觉反馈，
+            // 既满足严格并发检查，又不改变 init 对外签名和单元测试注入方式。
+            Task { @MainActor in
+                _ = AppHaptics.trigger(kind)
+            }
         }
     ) {
         self.scheduler = scheduler ?? SystemUndoToastScheduler()
