@@ -163,14 +163,17 @@ struct RootTabView: View {
             // 根容器也明确隐藏系统栏，避免导航栈首次挂载或键盘改变安全区时恢复系统栏占位。
             // 子页面上的声明继续保留，确保切换 Tab 后同样生效。
             .toolbar(.hidden, for: .tabBar)
+            // iOS 26+ 双守卫启用系统原生底部滚动渐隐，低版本与“降低透明度”下安全退化。
+            .appBottomScrollEdgeEffect(for: .bottom)
         } bar: {
-            // 底栏由根 VStack 实际分配高度，不再依赖 TabView 向导航栈传递底部 inset。
-            // 全站五个 Tab 共用同一套原型尺寸和外边距，切页（含“开始今日学习”）时高度和图标不再跳变。
-            CapsuleTabBar(selection: Binding(get: { rootNavigation.effectiveHighlightedTab },
-                                             set: selectTab))
-                .padding(.horizontal, 14)
-                .padding(.top, 5)
-                .background(Tokens.Colors.background)
+            // 全站五个 Tab 共用统一悬浮液态玻璃胶囊外壳 RootTabBarDock（62pt 胶囊 + 3pt 顶距 = 65pt 总占高），
+            // 消除多处硬编码漂移，并自带底部 EdgeEffect 渐隐与降低透明度纯色降级。
+            RootTabBarDock(
+                selection: Binding(
+                    get: { rootNavigation.effectiveHighlightedTab },
+                    set: selectTab
+                )
+            )
         }
         .onPreferenceChange(ChatRecordingOverlaySourceKey.self) { recordingPresentation = $0 }
         .task {
@@ -316,12 +319,69 @@ struct RootTabView: View {
     }
 }
 
-/// 使用同一个 geometry ID，让 SwiftUI 将旧位置的选中胶囊平滑移动到新位置。
-/// 开放为同模块可见，供 DEBUG 截图路由宿主复用完全一致的底部胶囊栏外壳。
+/// 全站统一的悬浮液态玻璃底栏外壳：
+/// 组合 `CapsuleTabBar`、自适应水平外边距（5 项取 15pt / ≤4 项取 24pt）、最大宽度 500pt 上限、
+/// 3pt 顶部留白（与 62pt 胶囊共同精确守住 65pt 总占高）以及底层 `BottomEdgeEffectBackdrop` 渐隐护边。
+/// 开放为同模块可见，供生产根布局、DEBUG 截图宿主与布局回归测试 100% 共享同一套实现。
+struct RootTabBarDock: View {
+    @Binding var selection: AppTab
+    /// 是否启用模糊/液态玻璃与滚动边缘渐隐；设为 `false` 时强制退回不透明纯色降级（便于预览与单测验证）。
+    let enableBlur: Bool
+
+    init(selection: Binding<AppTab>, enableBlur: Bool = true) {
+        self._selection = selection
+        self.enableBlur = enableBlur
+    }
+
+    var body: some View {
+        CapsuleTabBar(selection: $selection, enableBlur: enableBlur)
+            // 对齐规范 2.3 节 `min(500.0, availableWidth)`，在宽容器中自动限宽居中。
+            .frame(maxWidth: Tokens.TabBar.maxWidth)
+            .padding(.horizontal, Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count))
+            .padding(.top, Tokens.TabBar.topSpacing)
+            .padding(.bottom, Tokens.TabBar.bottomSpacing)
+            // 横向撑满整屏宽度，确保底层 EdgeEffect 渐隐与降级态顶部分隔线从左到右贯通全屏。
+            .frame(maxWidth: .infinity)
+            .background {
+                // 放在 .background 内部不会改变 RootTabBarDock 的 65pt 布局高度，也不会拦截滚动触摸。
+                BottomEdgeEffectBackdrop(enableBlur: enableBlur)
+            }
+    }
+}
+
+/// 悬浮胶囊导航栏主体：使用同一个 geometry ID，让 SwiftUI 将旧位置的选中胶囊平滑移动到新位置。
+/// 开放为同模块可见，供组件预览与外壳 `RootTabBarDock` 复用。
 struct CapsuleTabBar: View {
     @Binding var selection: AppTab
+    /// 透传给 `AppGlassSurface` 的模糊开关，默认开启（仍受系统 `accessibilityReduceTransparency` 最高优先级门控）。
+    let enableBlur: Bool
     @Namespace private var selectionNamespace
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    init(selection: Binding<AppTab>, enableBlur: Bool = true) {
+        self._selection = selection
+        self.enableBlur = enableBlur
+    }
+
+    /// 计算当前胶囊档位，供选中态胶囊透明度与外框材质保持完全同步。
+    private var renderMode: GlassRenderMode {
+        GlassSurfacePolicy.resolve(
+            enableBlur: enableBlur,
+            reduceTransparency: reduceTransparency,
+            tintAlpha: GlassSurfacePolicy.defaultTintAlpha(for: colorScheme)
+        )
+    }
+
+    /// 非选中态前景不透明度：在“降低透明度”或“增强对比度”下自动提高，确保文字与图标清晰易读。
+    private var inactiveForegroundOpacity: Double {
+        GlassSurfacePolicy.inactiveItemOpacity(
+            reduceTransparency: reduceTransparency,
+            increasedContrast: colorSchemeContrast == .increased
+        )
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -329,24 +389,32 @@ struct CapsuleTabBar: View {
                 Button {
                     selection = tab
                 } label: {
-                    // 按原型 dock 规范统一全站尺寸：图标 22pt、图文间距 2pt、每项最小高度 50pt。
-                    // 使用最小高度而非固定高度，开启系统大字号时会自动撑高，不会裁掉中文标签。
-                    VStack(spacing: 2) {
+                    // 全部消费 Tokens.TabBar 单一真值：图标 21pt、图文间距 2pt、单项最小高度 54pt。
+                    // 使用 minHeight 而非固定高度，开启系统 Dynamic Type 辅助大字号时自动撑高，不裁切中文标签。
+                    VStack(spacing: Tokens.TabBar.itemSpacing) {
                         Image(systemName: tab.symbol)
-                            .font(.system(size: 22, weight: .medium))
+                            .font(.system(size: Tokens.TabBar.iconSize, weight: .medium))
                         Text(tab.title)
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    // 选中态使用 Speaker 主蓝 + 蓝面胶囊；非选中态降低主文字透明度，层次分明且在明暗模式下都清晰可读。
-                    .foregroundStyle(selection == tab ? Tokens.Colors.primary : Tokens.Colors.textPrimary.opacity(0.65))
+                    // 选中态使用 Speaker 主蓝 + 蓝面胶囊；非选中态根据明暗与无障碍对比度自动调整不透明度。
+                    .foregroundStyle(
+                        selection == tab
+                            ? Tokens.Colors.primary
+                            : Tokens.Colors.textPrimary.opacity(inactiveForegroundOpacity)
+                    )
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, maxWidth: .infinity)
-                    .frame(minHeight: 50)
+                    .frame(minHeight: Tokens.TabBar.minimumItemHeight)
                     .background {
                         if selection == tab {
                             Capsule()
-                                .fill(Tokens.Colors.surfaceBlue)
+                                .fill(
+                                    Tokens.Colors.surfaceBlue.opacity(
+                                        GlassSurfacePolicy.selectedCapsuleOpacity(for: renderMode)
+                                    )
+                                )
                                 .matchedGeometryEffect(id: "selected-tab", in: selectionNamespace)
                         }
                     }
@@ -359,13 +427,9 @@ struct CapsuleTabBar: View {
                 .accessibilityIdentifier("tab.\(tab.rawValue)")
             }
         }
-        // 外框内边距四边统一 5pt，并叠加 1pt 边框线（strokeBorder 画在形状内侧，不会撑大尺寸或被裁切）。
-        .padding(5)
-        .background(Tokens.Colors.card, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Tokens.Colors.border, lineWidth: 1)
-        }
+        // 外框内边距四边统一 4pt（54 + 4×2 = 62pt 悬浮胶囊本体），再接入三档自适应液态玻璃材质修饰器。
+        .padding(Tokens.TabBar.innerPadding)
+        .appGlassCapsule(enableBlur: enableBlur)
         // 动画限定在导航栏内；开启“减弱动态效果”时立即切换，避免横向滑动。
         .animation(reduceMotion ? nil : Tokens.Motion.tabSelection, value: selection)
         .accessibilityElement(children: .contain)
@@ -432,37 +496,38 @@ final class RootTabTestDriver {
 private struct GlobalComponentsPreview: View {
     @State private var selection: AppTab = .home
     @State private var message = "Hello"
+    var enableBlur: Bool = true
 
     var body: some View {
-        VStack(spacing: Tokens.Spacing.md) {
-            ScrollView {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                Text("组件预览")
+                    .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3)
                 VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                    Text("组件预览")
-                        .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3)
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-                        Text("练习卡片")
-                        Text("继续按自己的节奏练习英语。")
-                        Button("开始练习") { }
-                            .buttonStyle(.appPrimary)
-                        Button("稍后练习") { }
-                            .buttonStyle(.appSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .speakerCard()
-                    TextField("输入英文消息", text: $message, axis: .vertical)
-                        .lineLimit(1...5)
-                        .speakerInputStyle(label: "消息")
-                    Button("暂不可用") { }
+                    Text("练习卡片")
+                    Text("继续按自己的节奏练习英语。")
+                    Button("开始练习") { }
                         .buttonStyle(.appPrimary)
-                        .disabled(true)
+                    Button("稍后练习") { }
+                        .buttonStyle(.appSecondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .speakerCard()
+                TextField("输入英文消息", text: $message, axis: .vertical)
+                    .lineLimit(1...5)
+                    .speakerInputStyle(label: "消息")
+                Button("暂不可用") { }
+                    .buttonStyle(.appPrimary)
+                    .disabled(true)
             }
-            // 直接复用实际导航栏，点击五个入口可以检查选中胶囊是否正确滑动。
-            CapsuleTabBar(selection: $selection)
+            .padding(Tokens.Spacing.md)
         }
-        .padding(Tokens.Spacing.md)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // 直接复用全站统一的悬浮液态玻璃底栏外壳，检查滚动透底与选中胶囊滑动。
+            RootTabBarDock(selection: $selection, enableBlur: enableBlur)
+        }
         .foregroundStyle(Tokens.Colors.textPrimary)
-        .background(Tokens.Colors.background)
+        .background(Tokens.Colors.background.ignoresSafeArea(.container, edges: .bottom))
     }
 }
 
@@ -475,6 +540,9 @@ struct GlobalComponents_Previews: PreviewProvider {
             GlobalComponentsPreview()
                 .preferredColorScheme(.dark)
                 .previewDisplayName("Speaker 组件 · 深色")
+            GlobalComponentsPreview(enableBlur: false)
+                .preferredColorScheme(.light)
+                .previewDisplayName("Speaker 组件 · 不透明降级")
             GlobalComponentsPreview()
                 .environment(\.dynamicTypeSize, .accessibility3)
                 .previewDisplayName("Speaker 组件 · 辅助大字号")

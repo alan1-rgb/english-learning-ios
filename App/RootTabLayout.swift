@@ -1,8 +1,12 @@
 import SwiftUI
 import UIKit
 
-/// 根布局把页面和底栏作为上下两个兄弟视图：底栏先占据真实高度，TabView 只获得剩余空间。
-/// 这样 NavigationStack 内的页面无需知道底栏尺寸，也不会把底部按钮画到底栏后面。
+/// 根布局采用悬浮安全区插槽（`.safeAreaInset(edge: .bottom, spacing: 0)`）承载底栏与主内容：
+/// 1. 滚动页面（`ScrollView` / `List`）内容可自然延伸并流经悬浮液态玻璃/毛玻璃底栏背后，呈现真实透底层次，
+///    同时系统自动追加与底栏等高的底部 `contentInset`，滑到底部时末项完整停在胶囊上方不被遮挡；
+/// 2. 自带底部输入栏或操作区的页面（如聊天输入栏、闪卡评分条、二级页页脚）自动遵守底栏注入的安全区，
+///    精准对齐底栏上沿，不需要各业务页手写或硬编码底栏高度；
+/// 3. 软件键盘弹出或课文阅读/听写页通过 `RootTabBarHiddenKey` 隐藏底栏时移除 `bar`，底部安全区增量立即归零。
 struct RootTabLayout<Content: View, Bar: View>: View {
     let content: Content
     let bar: Bar
@@ -34,21 +38,21 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 软件键盘出现时移除底栏及其占位，避免底栏随可用区域缩小而升到键盘上方。
-            // 页面仍遵守系统键盘安全区，所以聊天输入栏直接贴住键盘，不需要手算键盘高度。
-            // 阅读页通过偏好向根层申请隐藏；移除整个栏而非设为透明，正文才能获得释放的高度。
-            if !keyboardVisible && !pageHidesBar {
-                bar
-                    // 立即移除栏本身，避免默认淡出期间仍能看到它随键盘向上移动。
-                    // 下方的键盘动画只负责页面可用高度变化，Tab 选中胶囊仍使用原来的滑动动画。
-                    .transition(.identity)
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 软件键盘出现时移除底栏并归零底部 inset，避免底栏随可用区域缩小而升到键盘上方。
+            // 页面仍遵守系统键盘安全区，所以聊天输入栏直接贴住键盘，不会与底栏高度双重叠加。
+            // 阅读页/听写页通过偏好向根层申请隐藏；移除整个栏而非设为透明，正文才能获得释放的完整视口。
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !keyboardVisible && !pageHidesBar {
+                    bar
+                        // 立即移除栏本身，避免默认淡出期间仍能看到它随键盘向上移动。
+                        // 下方的键盘动画只负责页面可用高度变化，Tab 选中胶囊仍使用原来的滑动动画。
+                        .transition(.identity)
+                }
             }
-        }
-        // 只有背景延伸至 Home 指示条；按钮和页面内容仍留在容器安全区内。
-        .background(Tokens.Colors.background.ignoresSafeArea(.container, edges: .bottom))
+            // 只有底层画布背景延伸至 Home 指示条；页面内容与胶囊底栏仍遵守各自安全区边界。
+            .background(Tokens.Colors.background.ignoresSafeArea(.container, edges: .bottom))
         .onPreferenceChange(RootTabBarHiddenKey.self) { hidden in
             if hidden {
                 // 任意子页要求隐藏底栏时立即取消待执行的恢复任务，并幂等切为隐藏态。
