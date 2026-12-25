@@ -66,7 +66,10 @@ private struct OfflineContentBoundBody: View {
 
     @State private var showsClearConfirmation = false
     @State private var showsRepairQueueConfirmation = false
+    /// 处于 5 秒 Undo 撤销窗口内的清空缓存标记，防止窗口内重复点击清空按钮。
+    @State private var isClearPending = false
     @State private var feedbackMessage: String?
+    @Environment(\.appUndoToast) private var undoToast
 
     var body: some View {
         Group {
@@ -75,9 +78,10 @@ private struct OfflineContentBoundBody: View {
                     store: store,
                     reviewQueue: reviewQueue,
                     syncCoordinator: syncCoordinator,
-                    showsClearConfirmation: $showsClearConfirmation,
-                    showsRepairQueueConfirmation: $showsRepairQueueConfirmation,
-                    feedbackMessage: $feedbackMessage
+                    isClearPending: isClearPending,
+                    feedbackMessage: $feedbackMessage,
+                    onRequestClear: requestClearCache,
+                    onRequestRepairQueue: { showsRepairQueueConfirmation = true }
                 )
             } else {
                 contentScaffold(
@@ -105,34 +109,27 @@ private struct OfflineContentBoundBody: View {
             await reviewQueue.loadFromDisk()
             await store.refresh()
         }
+        // 仅当独立预览/测试无根层 AppUndoToast 宿主时，使用传统确认框兜底。
         .confirmationDialog(
             OfflineContentPresentation.clearConfirmationTitle,
             isPresented: $showsClearConfirmation,
             titleVisibility: .visible
         ) {
             Button("清空当前账号缓存", role: .destructive) {
-                Task {
-                    let hadPendingReviews = reviewQueue.pendingCount > 0
-                    let cleared = await store.clearCurrentAccount(preservePendingReviews: true)
-                    if cleared {
-                        feedbackMessage = hadPendingReviews
-                            ? OfflineContentPresentation.clearSuccessPreservingReviewsMessage
-                            : OfflineContentPresentation.clearSuccessMessage
-                    } else {
-                        feedbackMessage = nil
-                    }
-                }
+                Task { await executeClearCache() }
             }
             Button("取消", role: .cancel) {}
         } message: {
             Text(OfflineContentPresentation.clearConfirmationMessage)
         }
+        // O3 数据安全红线：待同步评分文件属于不可再生学习数据，必须永久保留显式二次确认弹窗，绝不改为静默删除。
         .confirmationDialog(
             "修复损坏的待同步评分文件",
             isPresented: $showsRepairQueueConfirmation,
             titleVisibility: .visible
         ) {
             Button("清除损坏文件并重置队列", role: .destructive) {
+                AppHaptics.heavy()
                 Task {
                     do {
                         try await reviewQueue.clearCurrentAccountQueue()
@@ -148,10 +145,50 @@ private struct OfflineContentBoundBody: View {
         }
     }
 
+    /// 发起清空只读离线缓存：
+    /// - 存在根层 `AppUndoToast` 时：直接进入 5 秒延迟清空窗口（可随时点「撤销」取消），到期执行 `preservePendingReviews: true` 清空，
+    ///   严格保护 O3 `pending-reviews.json` 绝不被误删；
+    /// - 无根层宿主（独立单测/预览）时：退回原二次确认弹窗。
+    private func requestClearCache() {
+        guard !isClearPending else { return }
+        guard let undoToast else {
+            showsClearConfirmation = true
+            return
+        }
+        isClearPending = true
+        feedbackMessage = nil
+        let hadPendingReviews = reviewQueue.pendingCount > 0
+        let toastText = hadPendingReviews
+            ? "已清空可再生离线缓存（已保留待同步评分）"
+            : "已清空当前账号离线缓存"
+        undoToast.showUndo(toastText) {
+            isClearPending = false
+        } onCommit: {
+            Task { @MainActor in
+                await executeClearCache()
+                isClearPending = false
+            }
+        }
+    }
+
+    private func executeClearCache() async {
+        let hadPendingReviews = reviewQueue.pendingCount > 0
+        let cleared = await store.clearCurrentAccount(preservePendingReviews: true)
+        if cleared {
+            feedbackMessage = hadPendingReviews
+                ? OfflineContentPresentation.clearSuccessPreservingReviewsMessage
+                : OfflineContentPresentation.clearSuccessMessage
+        } else {
+            feedbackMessage = nil
+            undoToast?.showError("清空离线缓存失败，请重试。")
+        }
+    }
+
     @ViewBuilder
     private func contentScaffold(presentation: OfflineContentPresentation) -> some View {
         OfflineContentSectionsView(
             presentation: presentation,
+            isClearPending: isClearPending,
             feedbackMessage: feedbackMessage,
             onRefresh: {
                 feedbackMessage = nil
@@ -168,7 +205,7 @@ private struct OfflineContentBoundBody: View {
                     await store.refresh()
                 }
             },
-            onRequestClear: { showsClearConfirmation = true },
+            onRequestClear: requestClearCache,
             onRequestRepairQueue: { showsRepairQueueConfirmation = true },
             hasSyncCoordinator: syncCoordinator != nil
         )
@@ -181,9 +218,10 @@ private struct OfflineContentSyncObserverBody: View {
     @ObservedObject var store: OfflineCacheStore
     @ObservedObject var reviewQueue: OfflineReviewQueueStore
     @ObservedObject var syncCoordinator: OfflineReviewSyncCoordinator
-    @Binding var showsClearConfirmation: Bool
-    @Binding var showsRepairQueueConfirmation: Bool
+    let isClearPending: Bool
     @Binding var feedbackMessage: String?
+    let onRequestClear: () -> Void
+    let onRequestRepairQueue: () -> Void
 
     var body: some View {
         let presentation = OfflineContentPresentation(
@@ -193,6 +231,7 @@ private struct OfflineContentSyncObserverBody: View {
         )
         OfflineContentSectionsView(
             presentation: presentation,
+            isClearPending: isClearPending,
             feedbackMessage: feedbackMessage,
             onRefresh: {
                 feedbackMessage = nil
@@ -208,8 +247,8 @@ private struct OfflineContentSyncObserverBody: View {
                     await store.refresh()
                 }
             },
-            onRequestClear: { showsClearConfirmation = true },
-            onRequestRepairQueue: { showsRepairQueueConfirmation = true },
+            onRequestClear: onRequestClear,
+            onRequestRepairQueue: onRequestRepairQueue,
             hasSyncCoordinator: true
         )
     }
@@ -219,6 +258,7 @@ private struct OfflineContentSyncObserverBody: View {
 @MainActor
 private struct OfflineContentSectionsView: View {
     let presentation: OfflineContentPresentation
+    let isClearPending: Bool
     let feedbackMessage: String?
     let onRefresh: () -> Void
     let onSyncNow: () -> Void
@@ -648,7 +688,7 @@ private struct OfflineContentSectionsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!presentation.canClear)
+                .disabled(!presentation.canClear || isClearPending)
                 .accessibilityIdentifier("offline.clear")
             }
             .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))

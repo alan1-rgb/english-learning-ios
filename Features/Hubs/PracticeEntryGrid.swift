@@ -58,13 +58,18 @@ struct PracticeEntryGrid: View {
 }
 
 /// 统一按压反馈。缩放的是按钮内容，外层点击矩形不变，网格空隙不属于按钮。
+/// 动效收口至方案 B `Tokens.Motion.snappy`，并在系统开启「减弱动态效果」时关闭缩放与弹簧动画。
 struct LearningPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: configuration.isPressed)
+            .scaleEffect(AppMotionPolicy.pressScale(
+                isPressed: configuration.isPressed,
+                reduceMotion: reduceMotion,
+                pressedScale: 0.96
+            ))
+            .appAnimation(Tokens.Motion.snappy, value: configuration.isPressed, reduceMotion: reduceMotion)
             .contentShape(Rectangle())
     }
 }

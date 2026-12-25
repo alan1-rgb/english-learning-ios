@@ -9,6 +9,13 @@ struct RootTabView: View {
     @StateObject private var rootNavigation: RootTabNavigationState
     // 录音覆盖层属于所有 Tab 的共同祖先，绘制时不会改变下方输入按钮的尺寸和触摸归属。
     @State private var recordingPresentation: ChatRecordingOverlaySource?
+    /// 录音按钮上报的全局坐标锚点，供根层浮层精准对齐光晕与锁头胶囊。
+    @State private var recordingAnchorFrame: CGRect = .zero
+    /// 登录会话级全局撤销吐司状态机：由根容器统一持有并经 Environment 注入全部 5 个 Tab，
+    /// 退后台或登出销毁前自动结算未到期提交，保证删除操作不丢失、不误延。
+    @StateObject private var undoToast = AppUndoToastStore()
+    /// 子页面上报的额外底部避让高度（例如聊天详情页避让输入栏），防止 Toast 遮挡底部控件。
+    @State private var undoToastBottomInset: CGFloat = 0
     @StateObject private var today: TodayModel
     @StateObject private var study: StudyModel
     @ObservedObject private var history: LessonHistoryStore
@@ -163,6 +170,11 @@ struct RootTabView: View {
             // 根容器也明确隐藏系统栏，避免导航栈首次挂载或键盘改变安全区时恢复系统栏占位。
             // 子页面上的声明继续保留，确保切换 Tab 后同样生效。
             .toolbar(.hidden, for: .tabBar)
+            // 将 AppUndoToastHost 挂在 RootTabLayout 内容区之上（即底栏之上、录音浮层之下），
+            // 当底部胶囊栏可见时自动悬浮在底栏上方，键盘弹出或阅读页隐藏底栏时自动贴合可用区底部。
+            .overlay(alignment: .bottom) {
+                AppUndoToastHost(store: undoToast, bottomInset: undoToastBottomInset)
+            }
         } bar: {
             // 底栏由根 VStack 实际分配高度，不再依赖 TabView 向导航栈传递底部 inset。
             // 全站五个 Tab 共用同一套原型尺寸和外边距，切页（含“开始今日学习”）时高度和图标不再跳变。
@@ -172,7 +184,10 @@ struct RootTabView: View {
                 .padding(.top, 5)
                 .background(Tokens.Colors.background)
         }
+        .environment(\.appUndoToast, undoToast)
+        .onPreferenceChange(AppUndoToastBottomInsetKey.self) { undoToastBottomInset = $0 }
         .onPreferenceChange(ChatRecordingOverlaySourceKey.self) { recordingPresentation = $0 }
+        .onPreferenceChange(ChatRecordingAnchorFrameKey.self) { recordingAnchorFrame = $0 }
         .task {
             // 会话建立/冷启动恢复后检查当前账号是否存在待同步离线评分，若在线则自动按 FIFO 补传。
             await offlineReviewSync.handleSessionActivated()
@@ -181,14 +196,18 @@ struct RootTabView: View {
             // App 回到前台时仅在确有待同步评分且在线时触发补传，零后台轮询定时器。
             if phase == .active {
                 offlineReviewSync.handleAppDidBecomeActive()
+            } else if phase == .background {
+                // App 退后台前立即结算未到期的可撤销提交，防止系统挂起后延迟删除被遗忘。
+                undoToast.flushPendingCommits()
             }
         }
         .onDisappear {
+            undoToast.flushPendingCommits()
             offlineReviewSync.stop()
         }
         .overlay {
             if let presentation = recordingPresentation {
-                ChatRecordingOverlay(model: presentation.model)
+                ChatRecordingOverlay(model: presentation.model, anchorFrame: recordingAnchorFrame)
                     .ignoresSafeArea()
             }
         }
@@ -318,15 +337,23 @@ struct RootTabView: View {
 
 /// 使用同一个 geometry ID，让 SwiftUI 将旧位置的选中胶囊平滑移动到新位置。
 /// 开放为同模块可见，供 DEBUG 截图路由宿主复用完全一致的底部胶囊栏外壳。
+/// 方案 B（C5 & 6.2）重签后采用 `Tokens.Motion.tabSelection`（`0.32 / 0.82` 弹簧）驱动胶囊滑移，
+/// 并叠加 3.2 节实测的图标微压回弹（`1.0 → 0.87 (0.10s) → 1.0 (0.14s)`）与轻触觉反馈。
+@MainActor
 struct CapsuleTabBar: View {
     @Binding var selection: AppTab
     @Namespace private var selectionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 记录当前正在执行微压回弹的 Tab 图标，用于触发 0.10s 压下 + 0.14s 弹回的局部缩放。
+    @State private var bouncingTab: AppTab?
+    @State private var bounceTask: Task<Void, Never>?
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases) { tab in
                 Button {
+                    AppHaptics.light()
+                    triggerIconBounce(for: tab)
                     selection = tab
                 } label: {
                     // 按原型 dock 规范统一全站尺寸：图标 22pt、图文间距 2pt、每项最小高度 50pt。
@@ -334,6 +361,7 @@ struct CapsuleTabBar: View {
                     VStack(spacing: 2) {
                         Image(systemName: tab.symbol)
                             .font(.system(size: 22, weight: .medium))
+                            .scaleEffect(bouncingTab == tab && !reduceMotion ? Tokens.Motion.tabIconPressedScale : 1.0)
                         Text(tab.title)
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
                             .lineLimit(1)
@@ -366,10 +394,38 @@ struct CapsuleTabBar: View {
             Capsule()
                 .strokeBorder(Tokens.Colors.border, lineWidth: 1)
         }
-        // 动画限定在导航栏内；开启“减弱动态效果”时立即切换，避免横向滑动。
-        .animation(reduceMotion ? nil : Tokens.Motion.tabSelection, value: selection)
+        // 动画限定在导航栏内；使用方案 B 重签弹簧（0.32, 0.82），开启「减弱动态效果」时立即切换。
+        .appAnimation(Tokens.Motion.tabSelection, value: selection, reduceMotion: reduceMotion)
+        .onDisappear {
+            bounceTask?.cancel()
+            bounceTask = nil
+            bouncingTab = nil
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("主导航")
+    }
+
+    /// 触发 Tab 图标微压回弹：`1.0 → 0.87 (0.10s) → 1.0 (0.14s)`（总计 0.24s）。
+    /// 开启「减弱动态效果」时完全跳过缩放，仅保留即时选中切换与触觉确认。
+    private func triggerIconBounce(for tab: AppTab) {
+        bounceTask?.cancel()
+        bounceTask = nil
+        guard !reduceMotion else {
+            bouncingTab = nil
+            return
+        }
+        withAppAnimation(.easeOut(duration: Tokens.Motion.tabIconPressDownDuration), reduceMotion: reduceMotion) {
+            bouncingTab = tab
+        }
+        let downNanoseconds = UInt64(Tokens.Motion.tabIconPressDownDuration * 1_000_000_000)
+        bounceTask = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: downNanoseconds) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAppAnimation(.easeOut(duration: Tokens.Motion.tabIconPressUpDuration), reduceMotion: reduceMotion) {
+                bouncingTab = nil
+            }
+            bounceTask = nil
+        }
     }
 }
 

@@ -9,9 +9,12 @@ struct NotebookView: View {
     @StateObject private var pronunciation: DictionaryPronunciationModel
     /// 控制从右上角搜索图标或空态“去查词”按钮推入查词页。
     @State private var showingSearch = false
+    @Namespace private var filterNamespace
     @EnvironmentObject private var session: AuthSession
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appUndoToast) private var undoToast
 
     init(service: NotebookService) {
         self.service = service
@@ -116,11 +119,15 @@ struct NotebookView: View {
     }
 
     /// 三段筛选条（生词 / 错词 / 已掌握）：对齐原型圆角胶囊分段结构，颜色全部取自 Speaker 令牌。
+    /// 使用 `matchedGeometryEffect` 配合方案 B `snappy` 弹簧驱动选中底块滑移，并伴随轻选触觉。
     private var filters: some View {
         HStack(spacing: Tokens.Spacing.xxs) {
             ForEach(NotebookFilter.allCases) { filter in
                 let isSelected = model.filter == filter
                 Button {
+                    if model.filter != filter {
+                        AppHaptics.tap()
+                    }
                     pronunciation.stop()
                     Task { await model.select(filter) }
                 } label: {
@@ -134,15 +141,16 @@ struct NotebookView: View {
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .background {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: 10)
+                                RoundedRectangle(cornerRadius: 10, style: Tokens.Radius.cornerStyle)
                                     .fill(Tokens.Colors.background)
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 10)
+                                        RoundedRectangle(cornerRadius: 10, style: Tokens.Radius.cornerStyle)
                                             .strokeBorder(Tokens.Colors.border, lineWidth: 1)
                                     )
+                                    .matchedGeometryEffect(id: "notebook.filter.selected", in: filterNamespace)
                             }
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: Tokens.Radius.cornerStyle))
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
@@ -150,7 +158,8 @@ struct NotebookView: View {
             }
         }
         .padding(3)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: Tokens.Radius.cornerStyle))
+        .appAnimation(Tokens.Motion.snappy, value: model.filter, reduceMotion: reduceMotion)
         .disabled(model.isMutating)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("notebook.filters")
@@ -161,7 +170,7 @@ struct NotebookView: View {
         HStack(spacing: Tokens.Spacing.xs) {
             Text(NotebookPresentation.sectionTitle(
                 filter: model.filter,
-                loadedCount: model.words.count,
+                loadedCount: model.visibleWords.count,
                 hasLoaded: model.hasLoaded,
                 hasMore: model.nextAfterId != nil
             ))
@@ -174,7 +183,7 @@ struct NotebookView: View {
             // “已掌握”没有练习入口，空列表时也按原型隐藏该入口。
             if NotebookPresentation.showsPracticeEntry(
                 filter: model.filter,
-                loadedCount: model.words.count,
+                loadedCount: model.visibleWords.count,
                 hasMore: model.nextAfterId != nil
             ) {
                 NavigationLink {
@@ -219,11 +228,11 @@ struct NotebookView: View {
     /// 列表主体：单词分组卡片、居中空状态、触底自动分页占位行与错误重试卡片。
     @ViewBuilder
     private var wordListContent: some View {
-        if !model.words.isEmpty {
+        if !model.visibleWords.isEmpty {
             VStack(spacing: 0) {
-                ForEach(Array(model.words.enumerated()), id: \.element.id) { index, word in
+                ForEach(Array(model.visibleWords.enumerated()), id: \.element.id) { index, word in
                     row(word)
-                    if index < model.words.count - 1 {
+                    if index < model.visibleWords.count - 1 {
                         Rectangle()
                             .fill(Tokens.Colors.border)
                             .frame(height: 1)
@@ -231,10 +240,10 @@ struct NotebookView: View {
                     }
                 }
             }
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: Tokens.Radius.cornerStyle))
         }
 
-        if model.hasLoaded && model.words.isEmpty && model.nextAfterId == nil && !model.isLoading && model.errorMessage == nil {
+        if model.hasLoaded && model.visibleWords.isEmpty && model.nextAfterId == nil && !model.isLoading && model.errorMessage == nil {
             emptyStateCard
         }
 
@@ -307,7 +316,7 @@ struct NotebookView: View {
         // 右侧按原型收口为 2 个图标；取消收藏等次要快捷操作通过长按菜单和详情右上角继续保留。
         .contextMenu {
             Button {
-                Task { await model.perform(word.favorite ? .unfavorite : .favorite, word: word) }
+                handleFavoriteToggle(word)
             } label: {
                 Label(
                     word.favorite ? "取消收藏" : "加入生词本",
@@ -318,6 +327,7 @@ struct NotebookView: View {
 
             if word.status != .mastered {
                 Button {
+                    AppHaptics.light()
                     Task { await model.perform(.master, word: word) }
                 } label: {
                     Label("标记掌握", systemImage: "checkmark")
@@ -325,6 +335,26 @@ struct NotebookView: View {
                 .disabled(!model.canMutate)
             }
         }
+    }
+
+    /// 处理长按菜单中的收藏/移出生词本操作：
+    /// 取消收藏属于可逆移除动作，接入 5 秒 AppUndoToast 延迟提交；加入收藏直接提交并伴随轻触觉。
+    private func handleFavoriteToggle(_ word: NotebookWord) {
+        if word.favorite, let undoToast, let staged = model.stageRemoval(wordID: word.id) {
+            undoToast.showUndo("已移出生词本「\(staged.word)」") {
+                model.undoStagedRemoval(wordID: staged.id)
+            } onCommit: {
+                Task { @MainActor in
+                    let ok = await model.commitStagedRemoval(action: .unfavorite, word: staged)
+                    if !ok {
+                        undoToast.showError(model.mutationError ?? "移出生词本失败，已恢复列表。")
+                    }
+                }
+            }
+            return
+        }
+        AppHaptics.light()
+        Task { await model.perform(word.favorite ? .unfavorite : .favorite, word: word) }
     }
 
     private func wordContent(_ word: NotebookWord) -> some View {

@@ -9,11 +9,12 @@ struct AppButtonStyle: ButtonStyle {
 
     let variant: Variant
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var labelHeight = Tokens.Typography.labelLarge.lineHeight
 
     func makeBody(configuration: Configuration) -> some View {
-        // 补读只给出静态状态名称，没有完整状态色表；这里用已有语义色提供原生操作反馈，
-        // 不推测画布中央圆形覆盖层的触发方式，也不引入新的透明度、缩放或动画数值。
+        // 语义色保持与 Speaker 实测一致；按压微缩放（0.97）配合方案 B snappy 弹簧提供轻盈物理反馈，
+        // 开启系统「减弱动态效果」时自动关闭缩放与弹簧动画，仅保留颜色态切换。
         let foreground = isEnabled
             ? (variant == .primary && !configuration.isPressed ? Tokens.Colors.onPrimary : Tokens.Colors.primary)
             : Tokens.Colors.textSecondary
@@ -21,7 +22,11 @@ struct AppButtonStyle: ButtonStyle {
             : configuration.isPressed ? Tokens.Colors.surfaceBlue
             : variant == .primary ? Tokens.Colors.primary : Tokens.Colors.background
         let outline = isEnabled ? Tokens.Colors.primary : Tokens.Colors.border
-        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.button)
+        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.button, style: Tokens.Radius.cornerStyle)
+        let pressScale = AppMotionPolicy.pressScale(
+            isPressed: isEnabled && configuration.isPressed,
+            reduceMotion: reduceMotion
+        )
 
         configuration.label
             // Label Large 为 20/24、字距 -0.4；最小行高随 Dynamic Type 缩放，多行文字可继续增高。
@@ -42,6 +47,8 @@ struct AppButtonStyle: ButtonStyle {
                     shape.strokeBorder(outline, lineWidth: 1)
                 }
             }
+            .scaleEffect(pressScale)
+            .appAnimation(Tokens.Motion.snappy, value: configuration.isPressed, reduceMotion: reduceMotion)
             .contentShape(shape)
     }
 }

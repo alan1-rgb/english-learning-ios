@@ -16,7 +16,10 @@ final class ChatVoiceInputModel: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var gesture = ChatRecordingGesture()
     @Published private(set) var durationMs = 0
+    /// 原始限幅音量采样（0...1），保持与既有测试及采样协议兼容。
     @Published private(set) var levels: [Float] = Array(repeating: 0, count: 24)
+    /// 经轻量 EMA 平滑（`prev * 0.35 + raw * 0.65`）后的音量序列，供 Canvas 20Hz 实时波形渲染。
+    @Published private(set) var smoothedLevels: [Float] = Array(repeating: 0, count: 24)
     @Published private(set) var message: String?
     @Published private(set) var permissionDenied = false
     @Published private(set) var file: ChatRecordingFile?
@@ -53,9 +56,15 @@ final class ChatVoiceInputModel: ObservableObject {
     }
 
     var isHolding: Bool { gesture.isHolding }
+    /// 是否处于上滑锁定后的免提长录状态。
+    var isLocked: Bool { gesture.isLocked }
+    /// 是否处于任意活跃手势状态（按住中或已锁定免提）。
+    var isActiveGesture: Bool { gesture.isActive }
+    /// 当前最新平滑电平（0...1），供呼吸光晕做轻微音量映射。
+    var currentLevel: Float { smoothedLevels.last ?? 0 }
     var isBusy: Bool { phase == .permission || phase == .recording || phase == .processing || phase == .confirming }
-    var showsTextConfirmation: Bool { mode == .text && file != nil && !isHolding }
-    var showsOverlay: Bool { isHolding || showsTextConfirmation }
+    var showsTextConfirmation: Bool { mode == .text && file != nil && !isActiveGesture }
+    var showsOverlay: Bool { isHolding || isLocked || showsTextConfirmation }
     var canRecord: Bool { !isBusy && file == nil && canBegin() }
     var canRetry: Bool { file != nil && !isBusy && canBegin() }
 
@@ -73,12 +82,13 @@ final class ChatVoiceInputModel: ObservableObject {
         durationMs = 0
         mode = .voice
         levels = Array(repeating: 0, count: 24)
+        smoothedLevels = Array(repeating: 0, count: 24)
         livePreview = ""
         livePreviewMessage = recorder is any ChatLivePreviewRecording ? "正在准备本地识别…" : "本机实时预览不可用，松开后仍可识别文字。"
         if let previewRecorder = recorder as? any ChatLivePreviewRecording {
-            // 每轮重新绑定代次。即使系统识别服务在取消后送来旧文字，也不能污染下一轮。
+            // 每轮重新绑定代次；按住中与上滑锁定免提期间均持续接收实时识别预览，取消或结束即拦截。
             previewRecorder.onPreview = { [weak self] text, message in
-                guard let self = self, self.generation == attempt, self.isHolding,
+                guard let self = self, self.generation == attempt, self.isActiveGesture,
                       self.phase == .permission || self.phase == .recording else { return }
                 self.livePreview = text
                 self.livePreviewMessage = message
@@ -95,44 +105,144 @@ final class ChatVoiceInputModel: ObservableObject {
                 self.gesture.reset()
                 self.phase = .failed
                 self.message = "麦克风权限未开启，请在系统设置中允许访问麦克风。"
+                AppHaptics.error()
                 return
             }
             self.onWillRecord?()
             do {
                 self.recordingURL = try self.recorder.start()
                 self.phase = .recording
+                // 麦克风正式开启瞬间触发中等力度触觉，明确告知用户可以开始说话。
+                AppHaptics.medium()
             } catch {
                 self.clearLivePreview()
                 self.gesture.reset()
                 self.phase = .failed
                 self.message = "无法开始录音：\(error.localizedDescription)"
+                AppHaptics.error()
             }
         }
         permissionTask = task
         return task
     }
 
-    func move(x: Double, y: Double, width: Double) { gesture.move(x: x, y: y, width: width) }
+    /// 兼容既有坐标驱动入口：同时按手势区域边沿变化补齐对应触觉反馈。
+    func move(x: Double, y: Double, width: Double) {
+        let previousState = gesture.state
+        gesture.move(x: x, y: y, width: width)
+        emitGestureTransitionHaptic(from: previousState, to: gesture.state)
+    }
 
-    /// 松手时同步关闭硬件并决定动作；异步任务只上传已经关闭、验证通过的完整 m4a。
+    /// 方案 B 双轴跟手追踪入口（左滑取消轨 + 垂直上滑锁定 + 右上滑转文字）：
+    /// - 严格限定仅当 `phase == .recording` 时允许上滑锁定，绝不在 `.permission` 权限等待阶段提前落锁；
+    /// - 左滑达到 `-120pt` 极限时立即自动取消当前录音。
+    func move(x: Double, y: Double, width: Double, dx: Double, dy: Double) {
+        let previousState = gesture.state
+        gesture.move(
+            x: x,
+            y: y,
+            width: width,
+            dx: dx,
+            dy: dy,
+            allowsLock: phase == .recording
+        )
+        emitGestureTransitionHaptic(from: previousState, to: gesture.state)
+        if gesture.didTriggerAutoCancel {
+            cancelHold()
+        }
+    }
+
+    /// 松手时同步关闭硬件并决定动作；若已进入锁定免提态，手指松开（非超时）直接返回 nil 不结束录音。
+    /// 异步任务只上传已经关闭、验证通过的完整 m4a。
     @discardableResult
     func endPress(timedOut: Bool = false) -> Task<Void, Never>? {
-        guard isHolding else { return nil }
+        if !timedOut && isLocked {
+            // 锁定态下手指离开屏幕属于正常免提操作，绝不能结束录音。
+            return nil
+        }
+        guard isHolding || (timedOut && isLocked) else { return nil }
         if phase == .permission { cancelHold(); return nil }
-        // 波形是每 100ms 采样一次，不能拿旧采样判断刚满 1 秒的录音，应直接读取硬件。
+        // 波形按 20Hz 采样，判断刚满 1 秒边界时仍以硬件精确读数为准。
         refreshDuration()
         guard phase == .recording,
               let action = gesture.finish(durationMs: durationMs, timedOut: timedOut) else { return nil }
+        return completeRecording(action: action, timedOut: timedOut)
+    }
+
+    /// 锁定态显式按钮终结入口（停止并发送 / 转文字 / 取消）：
+    /// 严守最短 1 秒防线，不足 1 秒时一律放弃并提示，避免发送空录音。
+    @discardableResult
+    func finishLockedRecording(action: ChatRecordingGesture.Action) -> Task<Void, Never>? {
+        guard isLocked, phase == .recording else { return nil }
         if action == .discard {
-            discardActiveRecording()
-            message = durationMs < ChatRecordingGesture.minimumDurationMs ? "说话时间太短，请至少录制 1 秒。" : "已取消录音。"
+            cancelLockedRecording()
             return nil
+        }
+        refreshDuration()
+        guard let resolved = gesture.finishLocked(action: action, durationMs: durationMs) else { return nil }
+        return completeRecording(action: resolved, timedOut: false)
+    }
+
+    /// 锁定态点击显式「取消」按钮：丢弃当前音频文件并恢复空闲。
+    func cancelLockedRecording() {
+        guard isLocked else { return }
+        _ = gesture.finishLocked(action: .discard, durationMs: durationMs)
+        generation = UUID()
+        permissionTask?.cancel()
+        permissionTask = nil
+        discardActiveRecording()
+        message = "已取消录音。"
+        AppHaptics.soft()
+    }
+
+    private func completeRecording(action: ChatRecordingGesture.Action, timedOut: Bool) -> Task<Void, Never>? {
+        if action == .discard {
+            let tooShort = durationMs < ChatRecordingGesture.minimumDurationMs
+            discardActiveRecording()
+            message = tooShort ? "说话时间太短，请至少录制 1 秒。" : "已取消录音。"
+            if tooShort {
+                AppHaptics.warning()
+            } else {
+                AppHaptics.soft()
+            }
+            return nil
+        }
+        if timedOut {
+            // 达到 120 秒上限强制截断发送时触发硬朗边界触觉。
+            AppHaptics.rigid(intensity: 1.0)
+        } else {
+            AppHaptics.light()
         }
         mode = action == .transcribe ? .text : .voice
         clearLivePreview()
-        guard saveRecording() else { return nil }
+        guard saveRecording() else {
+            AppHaptics.error()
+            return nil
+        }
         if mode == .voice, let file = file { onRecordingSaved?(file) }
         return retry()
+    }
+
+    /// 在手势状态真正发生边沿切换时发出对应强度的触觉，避免拖动中重复震动。
+    private func emitGestureTransitionHaptic(
+        from previous: ChatRecordingGesture.State,
+        to current: ChatRecordingGesture.State
+    ) {
+        guard previous != current else { return }
+        switch current {
+        case .cancelZone:
+            AppHaptics.rigid(intensity: AppHapticKind.cancelZoneRigidIntensity)
+        case .transcribeZone:
+            AppHaptics.tap()
+        case .locked:
+            AppHaptics.medium()
+        case .pressing:
+            if previous == .cancelZone || previous == .transcribeZone {
+                AppHaptics.tap()
+            }
+        case .idle, .send:
+            break
+        }
     }
 
     @discardableResult
@@ -158,6 +268,7 @@ final class ChatVoiceInputModel: ObservableObject {
                     self.confirmationText = text
                     self.phase = .confirming
                     self.processingTask = nil
+                    AppHaptics.success()
                     return
                 } else {
                     file.audioID = result.audioId
@@ -170,10 +281,12 @@ final class ChatVoiceInputModel: ObservableObject {
                 self.cachedResult = nil
                 self.phase = .idle
                 self.gesture.reset()
+                AppHaptics.success()
             } catch {
                 guard self.generation == attempt else { return }
                 self.phase = .failed
                 self.message = "\(error.localizedDescription) 本地录音已保留，可重试或丢弃。"
+                AppHaptics.error()
             }
             if self.generation == attempt { self.processingTask = nil }
         }
@@ -257,8 +370,14 @@ final class ChatVoiceInputModel: ObservableObject {
         guard phase == .recording else { return }
         // 非有限值不能转换成 Int；先限幅到 120 秒，防止坏设备回调导致溢出。
         if elapsed.isFinite { durationMs = Int(min(120, max(0, elapsed)) * 1_000) }
+        let clamped: Float = level.isFinite ? min(1, max(0, level)) : 0
         levels.removeFirst()
-        levels.append(level.isFinite ? min(1, max(0, level)) : 0)
+        levels.append(clamped)
+        // 同步维护轻量 EMA 平滑序列（0.35 * prev + 0.65 * raw），让 20Hz Canvas 波形更流畅自然。
+        let previousSmoothed = smoothedLevels.last ?? 0
+        let smoothed = AppVoiceWaveformMath.emaSmooth(previous: previousSmoothed, raw: clamped)
+        smoothedLevels.removeFirst()
+        smoothedLevels.append(smoothed)
         if durationMs >= ChatRecordingGesture.maximumDurationMs { endPress(timedOut: true) }
     }
 

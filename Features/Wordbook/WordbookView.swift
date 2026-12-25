@@ -98,8 +98,8 @@ struct WordbookView: View {
         }
         .sheet(isPresented: $showingCreate) { WordbookCreateView(model: model) }
         .sheet(item: $editingPriority) { WordbookPriorityView(book: $0, model: model) }
-        // 参考 swipe-flipping-cards 的 ease-out 300ms；仅对选书反馈应用，不对整个长列表翻转。
-        .animation(reduceMotion ? nil : Tokens.Motion.flashcard, value: model.savingBookId)
+        // 词书保存状态切换使用方案 B `snappy`（临界阻尼零过冲），不再误借闪卡翻面曲线。
+        .appAnimation(Tokens.Motion.snappy, value: model.savingBookId, reduceMotion: reduceMotion)
     }
 
     /// 居中空状态卡片：复用全站统一 AppStateView，保留新建词书主操作按钮与 230pt 最小高度。

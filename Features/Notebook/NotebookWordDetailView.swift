@@ -142,6 +142,7 @@ struct NotebookWordDetailView: View {
     private func masterButton(for word: NotebookWord) -> some View {
         let isMastered = word.status == .mastered
         return Button {
+            AppHaptics.light()
             Task { await model.perform(.master, word: word) }
         } label: {
             Label(

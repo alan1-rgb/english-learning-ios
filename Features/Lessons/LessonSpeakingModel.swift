@@ -60,7 +60,10 @@ final class LessonSpeakingModel: ObservableObject {
     @Published private(set) var isRequestingPermission = false
     @Published private(set) var permissionDenied = false
     @Published private(set) var isPlaying = false
+    /// 原始限幅采样（0...1），保持既有电平单元测试边界兼容。
     @Published private(set) var levels: [Float] = Array(repeating: 0, count: 24)
+    /// 经轻量 EMA 平滑（`prev * 0.35 + raw * 0.65`）后的音量序列，供 `AppVoiceWaveformView` 20Hz 渲染。
+    @Published private(set) var smoothedLevels: [Float] = Array(repeating: 0, count: 24)
     @Published private(set) var history: [LessonRecording] = []
     @Published private(set) var historyMessage: String?
     @Published private(set) var isLoadingHistory = false
@@ -155,6 +158,7 @@ final class LessonSpeakingModel: ObservableObject {
         suspend()
         target = selection
         levels = Array(repeating: 0, count: 24)
+        smoothedLevels = Array(repeating: 0, count: 24)
     }
 
     func close() {
@@ -226,6 +230,7 @@ final class LessonSpeakingModel: ObservableObject {
         guard granted else {
             permissionDenied = true
             fail(target, "麦克风权限未开启，请在系统设置中允许访问麦克风。")
+            AppHaptics.error()
             return
         }
         stopPlayback()
@@ -236,9 +241,13 @@ final class LessonSpeakingModel: ObservableObject {
             let previous = drafts[target]?.fileURL
             drafts[target] = Draft(phase: .recording, step: .record, fileURL: url)
             levels = Array(repeating: 0, count: 24)
+            smoothedLevels = Array(repeating: 0, count: 24)
+            // 课文跟读正式开录时发出中等触觉反馈。
+            AppHaptics.medium()
             if let previous = previous, previous != url { try? FileManager.default.removeItem(at: previous) }
         } catch {
             fail(target, "录音启动失败，请检查麦克风后重试。")
+            AppHaptics.error()
         }
     }
 
@@ -248,13 +257,16 @@ final class LessonSpeakingModel: ObservableObject {
             try recorder.stop()
             guard (drafts[target]?.durationMs ?? 0) > 0 else {
                 fail(target, "录音太短，请重新录制。")
+                AppHaptics.warning()
                 return
             }
             drafts[target]?.isValidRecording = true
             drafts[target]?.phase = .idle
             drafts[target]?.message = "录音草稿已保留，可继续上传转写，或重新录制。"
+            AppHaptics.light()
         } catch {
             fail(target, "录音未能完成，请重录；已有文件仍保留在本机。")
+            AppHaptics.error()
         }
     }
 
@@ -326,20 +338,25 @@ final class LessonSpeakingModel: ObservableObject {
                 drafts[target]?.phase = .done
                 // 只有拿到可用转写才前进到对比；上传、轮询及失败都留在第二步。
                 drafts[target]?.step = .compare
+                AppHaptics.success()
             case "UNAVAILABLE":
                 capabilities = nil
                 capabilityMessage = "跟读转写暂不可用，请稍后重试。"
                 fail(target, "转写服务暂不可用，录音已保留。")
+                AppHaptics.error()
             case "PROCESSING":
                 fail(target, "转写仍在处理中，录音已保留，请稍后重试。")
+                AppHaptics.warning()
             default:
                 fail(target, "转写失败，录音已保留，请重试转写。")
+                AppHaptics.error()
             }
         } catch {
             // 换句或离页会在 suspend 中设置提示；旧请求不可再覆盖它。
             guard generation == attempt else { return }
             let uploaded = drafts[target]?.recording != nil
             fail(target, uploaded ? "转写未完成，录音已保留，请重试转写。" : "上传失败，本地录音已保留，请重试上传。")
+            AppHaptics.error()
         }
     }
 
@@ -358,8 +375,14 @@ final class LessonSpeakingModel: ObservableObject {
         guard phase == .recording, let target = target, elapsed.isFinite else { return }
         // 先在浮点数域内限幅，再转 Int，避免异常设备回调中的极大负数造成整数溢出。
         drafts[target]?.durationMs = min(maximumDurationMs, Int(min(120, max(0, elapsed)) * 1_000))
+        let clamped: Float = level.isFinite ? min(1, max(0, level)) : 0
         levels.removeFirst()
-        levels.append(level.isFinite ? min(1, max(0, level)) : 0)
+        levels.append(clamped)
+        // 同步更新轻量 EMA 平滑序列，供课文跟读界面 20Hz Canvas 波形复用。
+        let previousSmoothed = smoothedLevels.last ?? 0
+        let smoothed = AppVoiceWaveformMath.emaSmooth(previous: previousSmoothed, raw: clamped)
+        smoothedLevels.removeFirst()
+        smoothedLevels.append(smoothed)
         if elapsed * 1_000 >= Double(maximumDurationMs) {
             stopRecording()
             // 达到时长上限也走自动提交。异步任务真正开始前核对代次和草稿键，

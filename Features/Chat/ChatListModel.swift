@@ -23,6 +23,15 @@ final class ChatListModel: ObservableObject {
     @Published var deletionMessage: String?
     // 每个 ID 单独锁定：同一会话只能发一次 DELETE，不妨碍删除其他会话。
     @Published private(set) var deletingIDs: Set<String> = []
+    /// 处于 5 秒 Undo 撤销窗口内的待删除会话 ID：
+    /// 视图层先隐藏这些行并暂停其活跃订阅，撤销时立刻原位恢复，到期才发出真实 `DELETE`。
+    @Published private(set) var pendingDeletionIDs: Set<String> = []
+
+    /// 供聊天列表视图展示的可见会话（自动过滤正在 5 秒撤销窗口中暂藏的会话，不破坏原始顺序）。
+    var visibleConversations: [ChatConversationSummary] {
+        guard !pendingDeletionIDs.isEmpty else { return conversations }
+        return conversations.filter { !pendingDeletionIDs.contains($0.id) }
+    }
 
     static let unavailableMessage = "尚未配置 AI 对话，请联系部署者配置现有 AI 通道；历史仍可回看。"
     let service: ChatService
@@ -99,6 +108,38 @@ final class ChatListModel: ObservableObject {
             guard listGeneration == generation else { return }
             errorMessage = "对话列表加载失败，请重试。"
         }
+    }
+
+    /// 乐观暂藏一条待删除会话（进入 5 秒 Undo 撤销窗口）：
+    /// - 暂停该会话的历史订阅与朗读任务，防止后台继续推流；
+    /// - 保持原数组顺序与 `deletedIDs` tombstone 不变，撤销时可零闪烁原位恢复。
+    @discardableResult
+    func stageDeletion(id: String) -> ChatConversationSummary? {
+        guard !pendingDeletionIDs.contains(id),
+              !deletingIDs.contains(id),
+              !deletedIDs.contains(id),
+              let row = conversations.first(where: { $0.id == id }) else {
+            return nil
+        }
+        pendingDeletionIDs.insert(id)
+        histories[id]?.deactivate()
+        return row
+    }
+
+    /// 撤销 5 秒窗口内的待删除会话，使其立刻回到列表原位。
+    func undoStagedDeletion(id: String) {
+        pendingDeletionIDs.remove(id)
+    }
+
+    /// 5 秒撤销窗口到期（或划走/退后台/顶替）后提交真实网络删除：
+    /// - 完整复用 `deleteConversation(id:)` 的 `deletedIDs` tombstone 与 `rowsProtectedDuringRefresh` 竞态防线；
+    /// - 若网络失败，会解除 `pendingDeletionIDs` 让行自动恢复，并返回 `false` 供视图弹出 3s 错误提示。
+    @discardableResult
+    func commitStagedDeletion(id: String) async -> Bool {
+        guard pendingDeletionIDs.contains(id) else { return true }
+        await deleteConversation(id: id)
+        pendingDeletionIDs.remove(id)
+        return deletedIDs.contains(id)
     }
 
     func deleteConversation(id: String) async {

@@ -342,8 +342,10 @@ TEST_SUPPORT_MAP: Dict[str, str] = {
 CORE_APP_TEST_FILES: frozenset[str] = frozenset({
     "APIClientTests.swift",
     "AppDisplayPreferencesTests.swift",
+    "AppHapticsTests.swift",
     "AppNavigationTests.swift",
     "AppStateViewTests.swift",
+    "AppUndoToastTests.swift",
     "AudioSessionCoordinatorTests.swift",
     "AuthenticationEventsTests.swift",
     "CrashLogStoreTests.swift",
@@ -352,6 +354,7 @@ CORE_APP_TEST_FILES: frozenset[str] = frozenset({
     "KeychainTokenStoreTests.swift",
     "LessonHistoryTests.swift",
     "MainThreadWatchdogTests.swift",
+    "MotionTokensTests.swift",
     "OfflineCacheStoreTests.swift",
     "OfflineReviewQueueStoreTests.swift",
     "RootTabLayoutTests.swift",

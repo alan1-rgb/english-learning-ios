@@ -10,6 +10,7 @@ struct LessonSpeakingView: View {
     let lesson: LessonDetail
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let finish: () -> Void
     @State private var showsDetails = false
 
@@ -147,29 +148,56 @@ struct LessonSpeakingView: View {
     }
 
     private var recorderControls: some View {
-        VStack(spacing: Tokens.Spacing.sm) {
+        let isRecording = model.phase == .recording
+        return VStack(spacing: Tokens.Spacing.sm) {
             Text(LessonTimeline.timeText(milliseconds: model.durationMs))
                 .monospacedDigit()
+                .appNumericTextTransition(reduceMotion: reduceMotion)
                 .designFont(Tokens.Typography.titleSize, relativeTo: .title)
                 .accessibilityLabel("录音时长 \(model.durationMs / 1_000) 秒")
-            Button {
-                reference.stop()
-                if model.phase == .recording {
-                    Task { await model.finishRecording() }
-                } else {
-                    Task { await model.startRecording() }
+
+            // 复用全站统一的 Canvas 20Hz EMA 实时波形组件，直接消费 `LessonSpeakingModel.smoothedLevels`。
+            // 录音中以主蓝高亮，空闲态保持低对比度静音基底，不增加页面跳转抖动。
+            AppVoiceWaveformView(
+                levels: model.smoothedLevels,
+                tint: isRecording ? Tokens.Colors.primary : Tokens.Colors.textTertiary,
+                height: 36
+            )
+            .padding(.horizontal, Tokens.Spacing.md)
+            .accessibilityIdentifier("lesson.speaking.waveform")
+
+            // 保留 80×80 显式「开始/停止录音」大圆钮（遵守合并版 4.4 节「必须保留显式停止按钮」），
+            // 叠加 2.0s `AppRecordingPulseHalo` 呼吸光晕（减弱动态效果或非前台时自动暂停）。
+            ZStack {
+                AppRecordingPulseHalo(
+                    isActive: isRecording,
+                    level: model.smoothedLevels.last ?? 0,
+                    color: Tokens.Colors.primary,
+                    baseSize: 80,
+                    maxExpansion: 28
+                )
+
+                Button {
+                    reference.stop()
+                    if isRecording {
+                        Task { await model.finishRecording() }
+                    } else {
+                        AppHaptics.prepareImpact(.medium)
+                        Task { await model.startRecording() }
+                    }
+                } label: {
+                    Image(systemName: isRecording ? "stop.fill" : "mic.fill")
+                        .font(.largeTitle)
+                        .frame(width: 80, height: 80)
+                        .foregroundStyle(Tokens.Colors.onPrimary)
+                        .background(Tokens.Colors.primary, in: Circle())
                 }
-            } label: {
-                Image(systemName: model.phase == .recording ? "stop.fill" : "mic.fill")
-                    .font(.largeTitle)
-                    .frame(width: 80, height: 80)
-                    .foregroundStyle(Tokens.Colors.onPrimary)
-                    .background(Tokens.Colors.primary, in: Circle())
+                .disabled(!isRecording && !model.canRecord)
+                .accessibilityLabel(isRecording ? "停止录音并转写" : (model.fileURL == nil ? "开始录音" : "重新录音"))
+                .accessibilityHint("停录后自动上传转写；关闭面板则保留本句草稿")
+                .accessibilityIdentifier("lesson.speaking.record")
             }
-            .disabled(model.phase != .recording && !model.canRecord)
-            .accessibilityLabel(model.phase == .recording ? "停止录音并转写" : (model.fileURL == nil ? "开始录音" : "重新录音"))
-            .accessibilityHint("停录后自动上传转写；关闭面板则保留本句草稿")
-            .accessibilityIdentifier("lesson.speaking.record")
+            .frame(width: 112, height: 112)
             Text("最长 \(model.maximumDurationMs / 1_000) 秒 · 停录后自动转写")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
                 .foregroundStyle(Tokens.Colors.textPrimary)

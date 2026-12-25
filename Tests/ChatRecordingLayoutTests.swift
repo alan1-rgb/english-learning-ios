@@ -215,6 +215,32 @@ final class ChatRecordingLayoutTests: XCTestCase {
         XCTAssertNotNil(model.message, "模型仍保留完整错误，只是不在输入栏绘制")
     }
 
+    func testLockedPresentationShowsExplicitControlsAndEnablesOverlayHitTesting() async throws {
+        let recorder = try ChatVoiceTestRecorder()
+        defer { recorder.cleanup() }
+        let service = ChatVoiceTestService()
+        let model = ChatVoiceInputModel(recorder: recorder, service: service)
+        let (window, _) = try host(model, width: 390)
+        defer { model.cancelLockedRecording(); window.isHidden = true }
+
+        let control = try await waitForControl(in: window, title: "按住 说话")
+        await model.beginPress()?.value
+        recorder.tick(2.0, 0.6)
+        // 上滑进入锁定免提态
+        model.move(x: 100, y: -72, width: 200, dx: 0, dy: -72)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertTrue(model.showsOverlay)
+        let lockedState = presentation(model)
+        XCTAssertTrue(lockedState.isVisible)
+        XCTAssertTrue(lockedState.isLocked)
+        XCTAssertEqual(lockedState.mode, .locked)
+        XCTAssertEqual(lockedState.releaseHint, "已锁定录音")
+
+        let lockedControl = try await waitForControl(in: window, title: "录音已锁定")
+        XCTAssertTrue(lockedControl === control, "进入免提锁定态仍不能重建原 UIKit 录音按钮")
+        XCTAssertEqual(lockedControl.bounds.height, 45, accuracy: 0.5)
+    }
+
     private func presentation(_ model: ChatVoiceInputModel) -> ChatRecordingPresentation {
         ChatRecordingPresentation(phase: model.phase, state: model.gesture.state, durationMs: model.durationMs)
     }
