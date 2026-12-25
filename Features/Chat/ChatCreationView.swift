@@ -4,6 +4,8 @@ import SwiftUI
 /// 这里只创建空会话；场景说明和目标来自接口，不在客户端复制另一份场景清单。
 @MainActor
 struct ChatCreationView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: ChatListModel
     // 详情页传入当前场景时，点选其他场景即创建新会话；新建入口仍保留原确认按钮。
     var currentScenarioID: String? = nil
@@ -19,15 +21,15 @@ struct ChatCreationView: View {
                         ChatCapabilityNotice(message: message, isChecking: model.isCheckingCapabilities) {
                             Task { await model.refreshCapabilities() }
                         }
-                        .listRowBackground(Tokens.Colors.card)
+                        .listRowBackground(palette.card.color)
                     }
                 }
                 if currentScenarioID != nil {
                     Section {
                         Text("选择新场景会开启新对话，原对话仍保留在列表中。")
                             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
-                            .listRowBackground(Tokens.Colors.card)
+                            .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                            .listRowBackground(palette.card.color)
                     }
                 }
                 Section {
@@ -37,33 +39,33 @@ struct ChatCreationView: View {
                     if let message = model.scenarioMessage {
                         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                             Text(message)
-                                .foregroundStyle(Tokens.Colors.textPrimary)
+                                .foregroundStyle(palette.textPrimary.color)
                             Button("重试加载场景") { Task { await model.refreshScenarios() } }
                                 .disabled(model.isLoadingScenarios || model.isCreating)
                         }
-                        .listRowBackground(Tokens.Colors.card)
+                        .listRowBackground(palette.card.color)
                     } else if !model.hasLoadedScenarios || model.isLoadingScenarios {
                         HStack {
                             Spacer()
                             ProgressView("正在读取场景…")
                             Spacer()
                         }
-                        .listRowBackground(Tokens.Colors.card)
+                        .listRowBackground(palette.card.color)
                     } else if model.scenarios.isEmpty {
                         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                             Text("暂无可用场景，请稍后重试。")
-                                .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                             Button("重新加载场景") { Task { await model.refreshScenarios() } }
                         }
-                        .listRowBackground(Tokens.Colors.card)
+                        .listRowBackground(palette.card.color)
                     }
                 }
                 if let message = model.creationMessage {
                     Section {
                         Text(message)
                             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.error)
-                            .listRowBackground(Tokens.Colors.card)
+                            .foregroundStyle(palette.error.color)
+                            .listRowBackground(palette.card.color)
                     }
                 }
                 if currentScenarioID == nil {
@@ -93,16 +95,15 @@ struct ChatCreationView: View {
                             ProgressView("正在开启新场景…")
                             Spacer()
                         }
-                        .listRowBackground(Tokens.Colors.card)
+                        .listRowBackground(palette.card.color)
                     }
                 }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Tokens.Colors.background)
         }
-        .background(Tokens.Colors.background)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         // 对齐原型底部抽屉高度与顶部拖动手柄，兼顾小屏浏览与长场景清单展开。
         .presentationDetents([.medium, .large])
@@ -117,13 +118,13 @@ struct ChatCreationView: View {
         HStack(alignment: .center) {
             Text("选择对话场景")
                 .designFont(18, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                    .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -135,7 +136,7 @@ struct ChatCreationView: View {
         .padding(.bottom, 4)
         .padding(.leading, 18)
         .padding(.trailing, 10)
-        .background(Tokens.Colors.background)
+        .background(palette.background.color)
     }
 
     /// 单个场景行：40×40 圆角图标块 + 场景名/说明/目标 + 选中对勾或切换箭头，最小高度 53pt。
@@ -158,23 +159,23 @@ struct ChatCreationView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(scenario.title)
                         .fontWeight(.bold)
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                     Text(scenario.scenario)
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                     Text("目标：\(scenario.goal)")
                         .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                 }
                 Spacer(minLength: 4)
                 if isSelected {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 20))
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                 } else if currentScenarioID != nil {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.45))
+                        .foregroundStyle(palette.textPrimary.color.opacity(0.45))
                 }
             }
             .padding(.vertical, 4)
@@ -185,7 +186,7 @@ struct ChatCreationView: View {
         .disabled(model.isCreating || model.isLoadingScenarios
                   || (currentScenarioID != nil && (!model.canCreate || scenario.id == currentScenarioID)))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .listRowBackground(Tokens.Colors.card)
-        .listRowSeparatorTint(Tokens.Colors.border)
+        .listRowBackground(palette.card.color)
+        .listRowSeparatorTint(palette.border.color)
     }
 }

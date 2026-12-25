@@ -28,8 +28,8 @@ final class DebugSeedTests: XCTestCase {
             DebugSeedLaunch(route: .home)
         )
 
-        // 覆盖全部 29 个路由（含空格分隔和等号分隔两种写法）。
-        XCTAssertEqual(DebugSeedRoute.allCases.count, 29)
+        // 覆盖全部 35 个路由（含空格分隔和等号分隔两种写法）。
+        XCTAssertEqual(DebugSeedRoute.allCases.count, 35)
         for route in DebugSeedRoute.allCases {
             XCTAssertEqual(
                 DebugSeedLaunch.parse(arguments: ["EnglishLearning", "--debug-seed", "--debug-route", route.rawValue]),

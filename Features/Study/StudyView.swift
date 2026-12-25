@@ -19,6 +19,8 @@ private enum StudyToolDestination: Hashable {
 /// - 中央伸缩卡片区 + 底部卡外统一评分热区（闪卡揭晓后显示 4 档，拼写判定后显示 3 档或重来提交钮）。
 @MainActor
 struct StudyView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: StudyModel
     /// 可选传入的聚合页依赖：主 Tab 与外部入口传入后，可从本页直接进入 P2 单词中心。
     /// 默认 nil 以保持单测直接构造 `StudyView(model: model)` 的兼容性。
@@ -62,10 +64,11 @@ struct StudyView: View {
             .padding(.vertical, 2)
             .background {
                 // 只有卡片外的空白接收收键盘点击；TextField 自身的光标、选区与粘贴不受影响。
-                Tokens.Colors.background
+                palette.background.color
                     .contentShape(Rectangle())
                     .onTapGesture { dismissKeyboardSignal += 1 }
             }
+            .appPageCanvas(grouped: true)
             .navigationTitle("单词")
             .navigationBarTitleDisplayMode(.inline)
             // 根页使用自绘紧凑标题行；推入的二级页面统一显式恢复系统导航返回栏。
@@ -114,7 +117,7 @@ struct StudyView: View {
         HStack(spacing: Tokens.Spacing.xxs) {
             Text("单词")
                 .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
             Spacer(minLength: Tokens.Spacing.xs)
             Button {
                 openTool(.notebook)
@@ -139,7 +142,7 @@ struct StudyView: View {
             .accessibilityIdentifier("study.tools")
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Tokens.Colors.primary)
+        .foregroundStyle(palette.accentText.color)
         .studyMeasured("study.header")
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboardSignal += 1 })
     }
@@ -157,7 +160,7 @@ struct StudyView: View {
                 Button(action: openWordsCenter) {
                     Text("单词中心")
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .semibold)
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .padding(.horizontal, Tokens.Spacing.xs)
@@ -197,12 +200,12 @@ struct StudyView: View {
                         .minimumScaleFactor(0.75)
                         .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity, minHeight: 35)
-                        .foregroundStyle(selected ? Tokens.Colors.textPrimary : Tokens.Colors.textTertiary)
+                        .foregroundStyle(selected ? palette.textPrimary.color : palette.textSecondary.color)
                         .background {
                             if selected {
                                 itemShape
-                                    .fill(Tokens.Colors.background)
-                                    .overlay { itemShape.strokeBorder(Tokens.Colors.border, lineWidth: 1) }
+                                    .fill(palette.background.color)
+                                    .overlay { itemShape.strokeBorder(palette.border.color, lineWidth: 1) }
                                     .matchedGeometryEffect(id: "study.mode.selected", in: modeSelectionNamespace)
                             }
                         }
@@ -213,9 +216,9 @@ struct StudyView: View {
             }
         }
         .padding(3)
-        .background(Tokens.Colors.card, in: trackShape)
+        .background(palette.card.color, in: trackShape)
         .overlay {
-            trackShape.strokeBorder(Tokens.Colors.border, lineWidth: 1)
+            trackShape.strokeBorder(palette.border.color, lineWidth: 1)
         }
         .appAnimation(Tokens.Motion.snappy, value: model.mode, reduceMotion: reduceMotion)
     }
@@ -232,7 +235,7 @@ struct StudyView: View {
             HStack(spacing: 6) {
                 Text("沉浸")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .medium)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                     .lineLimit(1)
                 Capsule()
                     // 同步复用 AppToggleStyle 的高辨识度开关配色公式：
@@ -241,7 +244,7 @@ struct StudyView: View {
                     .fill(AppToggleStyle.trackFill(isOn: isOn, isEnabled: true))
                     .overlay(alignment: isOn ? .trailing : .leading) {
                         Circle()
-                            .fill(Tokens.Colors.onPrimary)
+                            .fill(palette.onPrimary.color)
                             .shadow(color: AppToggleStyle.thumbShadowColor, radius: 1.5, y: 1)
                             .frame(width: 23, height: 23)
                             .padding(3)
@@ -278,7 +281,7 @@ struct StudyView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .accessibilityLabel("已学 \(model.completedCount) 词")
                 .studyMeasured("study.progress.learned")
 
@@ -286,9 +289,9 @@ struct StudyView: View {
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Tokens.Colors.surfaceBlue)
+                        .fill(palette.surfaceBlue.color)
                     Capsule()
-                        .fill(Tokens.Colors.primary)
+                        .fill(palette.primaryFill.color)
                         .frame(width: max(0, proxy.size.width * fraction))
                         .appAnimation(Tokens.Motion.snappy, value: model.completedCount, reduceMotion: reduceMotion)
                 }
@@ -306,7 +309,7 @@ struct StudyView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .accessibilityLabel("剩余 \(remaining) 词")
                 .studyMeasured("study.progress.remaining")
 
@@ -319,7 +322,7 @@ struct StudyView: View {
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
                 }
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize)
@@ -441,12 +444,12 @@ struct StudyView: View {
                                 sheetIconTile(symbol: scope == .all ? "rectangle.stack" : "clock")
                                 Text(scope.rawValue)
                                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-                                    .foregroundStyle(Tokens.Colors.textPrimary)
+                                    .foregroundStyle(palette.textPrimary.color)
                                 Spacer(minLength: 0)
                                 if model.scope == scope {
                                     Image(systemName: "checkmark")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(Tokens.Colors.primary)
+                                        .foregroundStyle(palette.accentText.color)
                                 }
                             }
                             .frame(minHeight: 53)
@@ -457,7 +460,7 @@ struct StudyView: View {
                         .accessibilityIdentifier("study.scope.\(scope == .all ? "today" : "due")")
                     }
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
 
                 Section("快捷操作") {
                     if hasWordsCenterEntry {
@@ -482,13 +485,13 @@ struct StudyView: View {
                         }
                     }
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Tokens.Colors.background)
-            .foregroundStyle(Tokens.Colors.textPrimary)
-            .tint(Tokens.Colors.primary)
+            .background(palette.background.color)
+            .foregroundStyle(palette.textPrimary.color)
+            .tint(palette.accentText.color)
             .navigationTitle("学习范围")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -536,13 +539,13 @@ struct StudyView: View {
                         showingHelp = true
                     }
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Tokens.Colors.background)
-            .foregroundStyle(Tokens.Colors.textPrimary)
-            .tint(Tokens.Colors.primary)
+            .background(palette.background.color)
+            .foregroundStyle(palette.textPrimary.color)
+            .tint(palette.accentText.color)
             .navigationTitle("单词工具")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -564,15 +567,15 @@ struct StudyView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                     Text(subtitle)
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .accessibilityHidden(true)
             }
             .frame(minHeight: 53)
@@ -586,9 +589,9 @@ struct StudyView: View {
     private func sheetIconTile(symbol: String) -> some View {
         Image(systemName: symbol)
             .font(.system(size: 18, weight: .medium))
-            .foregroundStyle(Tokens.Colors.primary)
+            .foregroundStyle(palette.accentText.color)
             .frame(width: 40, height: 40)
-            .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             .accessibilityHidden(true)
     }
 
@@ -661,7 +664,7 @@ struct StudyView: View {
         } else if !model.schedulingEnabled {
             Text("自动调度未开启，当前仅可浏览。")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         } else if model.showsOfflineStatusBar {
             offlineStatusBanner
         }
@@ -678,13 +681,13 @@ struct StudyView: View {
             } else {
                 Image(systemName: model.isOfflineMode ? "wifi.slash" : (model.pendingReviewCount > 0 ? "arrow.triangle.2.circlepath" : "checkmark.circle"))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(model.syncNeedsManualRetry ? Tokens.Colors.error : Tokens.Colors.primary)
+                    .foregroundStyle(model.syncNeedsManualRetry ? palette.error.color : palette.accentText.color)
                     .accessibilityHidden(true)
             }
 
             Text(offlineBannerText)
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .medium)
-                .foregroundStyle(model.syncNeedsManualRetry ? Tokens.Colors.error : Tokens.Colors.textPrimary)
+                .foregroundStyle(model.syncNeedsManualRetry ? palette.error.color : palette.textPrimary.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
 
@@ -695,14 +698,14 @@ struct StudyView: View {
                     Task { await model.syncPendingReviewsManually() }
                 }
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .disabled(!model.canSyncOfflineReviews)
                 .accessibilityIdentifier("study.offline.sync")
             }
         }
         .padding(.horizontal, Tokens.Spacing.sm)
         .padding(.vertical, 6)
-        .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
+        .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("study.offline.status")
     }

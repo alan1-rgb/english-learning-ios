@@ -3,6 +3,8 @@ import SwiftUI
 /// 两个练习网格只发出入口动作，由首页的同一导航栈负责跳转。
 /// 这样从练习中心打开阅读器再返回，下面仍然是练习中心。
 struct PracticeCenterView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let open: (HubRoute) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -11,7 +13,7 @@ struct PracticeCenterView: View {
             HStack(spacing: 0) {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.left").font(.system(size: 22))
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("返回")
@@ -38,8 +40,8 @@ struct PracticeCenterView: View {
                 }
             }
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
         .buttonStyle(LearningPressStyle())
         .toolbar(.hidden, for: .navigationBar)
         .accessibilityIdentifier("hub.practice")
@@ -72,6 +74,8 @@ struct LearningHubDependencies {
 /// 现有课文、聊天和学习页已经自带导航栈，独立弹层可避免再嵌套一层导航栈。
 @MainActor
 struct LearningHubView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let hub: LearningHub
     let dependencies: LearningHubDependencies
     @StateObject private var navigation = HubNavigation()
@@ -109,9 +113,9 @@ struct LearningHubView: View {
             // 下拉刷新单词中心的今日学习摘要，同时保持共享 StudyModel 进度不受影响。
             if hub == .words { await dependencies.today.refresh() }
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .navigationTitle(hub.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -130,7 +134,7 @@ struct LearningHubView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             Text(section.title)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .padding(.horizontal, Tokens.Spacing.xxs)
 
             VStack(spacing: 0) {
@@ -149,13 +153,13 @@ struct LearningHubView: View {
 
                     if index < section.routes.count - 1 {
                         Rectangle()
-                            .fill(Tokens.Colors.border)
+                            .fill(palette.border.color)
                             .frame(height: 1)
                             .padding(.leading, Tokens.Spacing.md + 40 + Tokens.Spacing.sm)
                     }
                 }
             }
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
         }
         .accessibilityIdentifier("hub.section.\(section.id)")
     }
@@ -181,6 +185,8 @@ struct LearningHubView: View {
 /// 功能页自己的返回按钮仍只退一级，弹层下拉关闭也会保留首页与 hub 的位置。
 @MainActor
 struct HubDestinationSheet: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let hub: LearningHub
     let route: HubRoute
     let dependencies: LearningHubDependencies
@@ -260,9 +266,9 @@ struct HubDestinationSheet: View {
                 }
             }
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
     }
 
     @ViewBuilder

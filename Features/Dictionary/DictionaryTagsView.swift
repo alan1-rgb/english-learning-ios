@@ -3,6 +3,8 @@ import SwiftUI
 /// 标签目录沿用 Speaker 令牌与现有 insetGrouped 列表，不对应任何特定 Figma 页面。
 @MainActor
 struct DictionaryTagsView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let service: DictionaryService
     @StateObject private var model: DictionaryTagsModel
     @State private var retryTask: Task<Void, Never>?
@@ -25,7 +27,7 @@ struct DictionaryTagsView: View {
                 // 一个词可以有多个标签，所以不能把各标签词数相加当作全部词条数。
                 Text(model.explanation)
             }
-            .listRowBackground(Tokens.Colors.card)
+            .listRowBackground(palette.card.color)
 
             Section("标签") {
                 ForEach(model.tags) { item in
@@ -37,7 +39,7 @@ struct DictionaryTagsView: View {
                             Text(item.tag).font(.headline)
                             Text("\(item.wordCount) 词")
                                 .font(.subheadline)
-                                .foregroundStyle(Tokens.Colors.textTertiary)
+                                .foregroundStyle(palette.textSecondary.color)
                         }
                         .padding(.vertical, Tokens.Spacing.xs)
                     }
@@ -71,13 +73,13 @@ struct DictionaryTagsView: View {
                     .accessibilityIdentifier("dictionary.tagsEmpty")
                 }
             }
-            .listRowBackground(Tokens.Colors.card)
+            .listRowBackground(palette.card.color)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle("按标签浏览")
         .navigationBarTitleDisplayMode(.inline)

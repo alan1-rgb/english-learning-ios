@@ -5,6 +5,8 @@ import UIKit
 /// 外层页面负责安全区、提示与面板；这里仅排列顶行、按句滑条和五个播放按钮。
 @MainActor
 struct LessonPlayerControls: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: LessonModel
     @ObservedObject var navigation: LessonNavigationModel
     @ObservedObject var audio: LessonAudioPlayer
@@ -27,12 +29,12 @@ struct LessonPlayerControls: View {
         .padding(.horizontal, 14)
         .padding(.top, 2)
         .buttonStyle(.plain)
-        .foregroundStyle(Tokens.Colors.primary)
-        .tint(Tokens.Colors.primary)
-        .background(Tokens.Colors.background)
+        .foregroundStyle(palette.accentText.color)
+        .tint(palette.accentText.color)
+        .background(palette.background.color)
         .overlay(alignment: .top) {
             // 分隔线覆盖在通栏顶部，不额外占一行，也不在内部累加底部安全区。
-            Rectangle().fill(Tokens.Colors.textPrimary.opacity(0.12)).frame(height: 0.5)
+            Rectangle().fill(palette.textPrimary.color.opacity(0.12)).frame(height: 0.5)
                 .allowsHitTesting(false)
         }
         .lessonPlayerMeasured("container")
@@ -56,7 +58,7 @@ struct LessonPlayerControls: View {
                 // 无论是否加载，都保留 16×16 的位置；转圈不能挤动句数和旁边的按钮。
                 ZStack {
                     if isLoading {
-                        ProgressView().controlSize(.mini).tint(Tokens.Colors.primary)
+                        ProgressView().controlSize(.mini).tint(palette.accentText.color)
                             .accessibilityLabel("音频加载中")
                             .accessibilityIdentifier("lesson.player.loading")
                     }
@@ -79,9 +81,9 @@ struct LessonPlayerControls: View {
                         Text(audio.loopMode == .sentence ? "单句" : "整篇")
                     }
                 }
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .frame(minWidth: 44, minHeight: 44)
-                .background(audio.loopMode == .off ? Color.clear : Tokens.Colors.surfaceBlue,
+                .background(audio.loopMode == .off ? Color.clear : palette.surfaceBlue.color,
                             in: RoundedRectangle(cornerRadius: 14))
             }
             .accessibilityValue(audio.loopMode.title)
@@ -134,9 +136,9 @@ struct LessonPlayerControls: View {
             Button { perform(.playPause) } label: {
                 Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 27))
-                    .foregroundStyle(Tokens.Colors.onPrimary)
+                    .foregroundStyle(palette.onPrimary.color)
                     .frame(width: 54, height: 54)
-                    .background(Tokens.Colors.primary, in: Circle())
+                    .background(palette.primaryFill.color, in: Circle())
                     .contentShape(Circle())
             }
             .disabled(!isEnabled(.playPause))

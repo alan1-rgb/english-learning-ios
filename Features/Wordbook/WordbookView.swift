@@ -5,6 +5,8 @@ import SwiftUI
 /// 优先级调整与词书元数据详情收纳在行长按菜单和词书内单词页顶栏菜单中，既有功能全部可达。
 @MainActor
 struct WordbookView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: WordbookListModel
     @State private var showingCreate = false
     @State private var editingPriority: Wordbook?
@@ -21,12 +23,12 @@ struct WordbookView: View {
             LazyVStack(alignment: .leading, spacing: Tokens.Spacing.md) {
                 Text("打开开关选择词书，点名称浏览词书词汇。")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
 
                 if let notice = model.notice {
                     Text(notice)
                         .font(.footnote)
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                 }
 
                 if let message = model.errorMessage {
@@ -57,22 +59,22 @@ struct WordbookView: View {
                             bookRow(book)
                             if index < model.books.count - 1 {
                                 Rectangle()
-                                    .fill(Tokens.Colors.border)
+                                    .fill(palette.border.color)
                                     .frame(height: 1)
                                     .padding(.horizontal, Tokens.Spacing.sm)
                             }
                         }
                     }
-                    .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                    .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
                 }
             }
             .padding(.horizontal, Tokens.Spacing.md)
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, Tokens.Spacing.md)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle("词书管理")
         .navigationBarTitleDisplayMode(.inline)
@@ -129,19 +131,19 @@ struct WordbookView: View {
                     // 按原型采用 40×40 浅蓝底圆角图标块，配色严格使用 Speaker surfaceBlue + primary。
                     Image(systemName: "book.closed.fill")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                         .frame(width: 40, height: 40)
-                        .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                        .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                         Text(book.name)
                             .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                             .multilineTextAlignment(.leading)
                         Text(WordbookPresentation.rowSubtitle(for: book))
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                     }
 
                     Spacer(minLength: 0)
@@ -204,6 +206,8 @@ private struct WordbookEnabledToggle: View {
 /// 设为 internal 作用域，让 WordbookWordsView 顶栏菜单也能直接复用同一套词书详情页。
 @MainActor
 struct WordbookDetailView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let bookID: String
     @ObservedObject var model: WordbookListModel
     @State private var editingPriority: Wordbook?
@@ -215,7 +219,7 @@ struct WordbookDetailView: View {
                     Text(book.name)
                         .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .semibold)
                     Text("\(book.wordCount) 词")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                     WordbookEnabledToggle(book: book, model: model)
                     Button { editingPriority = book } label: {
                         LabeledContent("新词优先级", value: String(book.newWordPriority))
@@ -228,7 +232,7 @@ struct WordbookDetailView: View {
                     }
                     if model.savingBookId == book.id { ProgressView("正在保存选书设置…") }
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
                 Section("词书信息") {
                     // 元数据展示完整原值，缺失时说明未提供；不把词书标签误当成单词筛选标签。
                     metadata("来源", book.source)
@@ -238,21 +242,21 @@ struct WordbookDetailView: View {
                     metadata("来源版本", book.sourceVersion)
                     metadata("ID", book.id)
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             } else {
                 Text("词书已不在当前列表中，请返回刷新。")
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
             if let message = model.errorMessage {
                 WordbookErrorNotice(message: message) { await model.refresh() }
-                    .listRowBackground(Tokens.Colors.card)
+                    .listRowBackground(palette.card.color)
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .navigationTitle("词书详情")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.refresh() }
@@ -263,7 +267,7 @@ struct WordbookDetailView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             Text(title)
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
             Text(value.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? "未提供")
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -273,6 +277,8 @@ struct WordbookDetailView: View {
 
 /// 错误保留在页面内，用户可以阅读原始原因并明确重试，不用短暂弹窗掩盖失败。
 struct WordbookErrorNotice: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let message: String
     let retry: () async -> Void
 
@@ -280,7 +286,7 @@ struct WordbookErrorNotice: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
             Text(message)
                 .font(.footnote)
-                .foregroundStyle(Tokens.Colors.error)
+                .foregroundStyle(palette.error.color)
             Button("重试加载") { Task { await retry() } }
                 .buttonStyle(.appSecondary)
         }
@@ -290,6 +296,8 @@ struct WordbookErrorNotice: View {
 
 @MainActor
 private struct WordbookCreateView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: WordbookListModel
     @State private var name = ""
     @Environment(\.dismiss) private var dismiss
@@ -301,10 +309,10 @@ private struct WordbookCreateView: View {
                     TextField("例如：工作中遇到的单词", text: $name)
                         .disabled(model.isCreating)
                     Text("请输入简短、便于辨认的词书名称。")
-                        .font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
+                        .font(.footnote).foregroundStyle(palette.textSecondary.color)
                 }
                 if let message = model.errorMessage {
-                    Text(message).foregroundStyle(Tokens.Colors.error)
+                    Text(message).foregroundStyle(palette.error.color)
                 }
                 if model.isCreating { ProgressView("正在创建…") }
             }
@@ -322,7 +330,7 @@ private struct WordbookCreateView: View {
                 }
             }
         }
-        .tint(Tokens.Colors.primary)
+        .tint(palette.accentText.color)
         .interactiveDismissDisabled(model.isCreating)
     }
 }
@@ -330,6 +338,8 @@ private struct WordbookCreateView: View {
 /// 设为 internal 作用域，供词书列表长按菜单、词书详情页与词书内单词页顶栏菜单共同复用。
 @MainActor
 struct WordbookPriorityView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let book: Wordbook
     @ObservedObject var model: WordbookListModel
     @State private var value: String
@@ -354,10 +364,10 @@ struct WordbookPriorityView: View {
                         .keyboardType(.numberPad)
                         .disabled(model.isBusy)
                     Text("请输入 0–1000 的整数。优先级用于新词来源设置，复习仍按已有排期进行。")
-                        .font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
+                        .font(.footnote).foregroundStyle(palette.textSecondary.color)
                 }
                 if let message = model.errorMessage {
-                    Text(message).foregroundStyle(Tokens.Colors.error)
+                    Text(message).foregroundStyle(palette.error.color)
                 }
                 if model.savingBookId != nil { ProgressView("正在保存…") }
             }
@@ -381,7 +391,7 @@ struct WordbookPriorityView: View {
                 }
             }
         }
-        .tint(Tokens.Colors.primary)
+        .tint(palette.accentText.color)
         .interactiveDismissDisabled(model.savingBookId != nil)
     }
 }

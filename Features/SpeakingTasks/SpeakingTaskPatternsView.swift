@@ -4,6 +4,8 @@ import SwiftUI
 /// 每次仅传入被点击的一条句型；不把多条句型拼起来，也不提前播放下一条。
 @MainActor
 struct SpeakingTaskPatternsView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let patterns: [String]
     @StateObject private var reading: TTSReadingModel
     @Environment(\.scenePhase) private var scenePhase
@@ -17,12 +19,12 @@ struct SpeakingTaskPatternsView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
             Text("参考句型")
                 .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
 
             if patterns.isEmpty {
                 Text("暂无参考句型")
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
 
             // 使用数组索引作为身份，两个内容相同的句型也能分别显示和高亮。
@@ -34,7 +36,7 @@ struct SpeakingTaskPatternsView: View {
                     HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
                         Text(patterns[index])
                             .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
 
@@ -42,7 +44,7 @@ struct SpeakingTaskPatternsView: View {
                             reading.read(sentences: [(index: index, text: patterns[index])], lookAhead: false)
                         } label: {
                             Image(systemName: reading.currentSentenceIndex == index ? "speaker.wave.2.fill" : "speaker.wave.2")
-                                .foregroundStyle(isDisabled ? Tokens.Colors.textTertiary : Tokens.Colors.primary)
+                                .foregroundStyle(isDisabled ? palette.textSecondary.color : palette.accentText.color)
                                 .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
                                 .contentShape(Rectangle())
                         }
@@ -55,7 +57,7 @@ struct SpeakingTaskPatternsView: View {
                     // 除最后一条外使用 1pt Speaker 分隔线，帮助逐句区分长短表达。
                     if index < patterns.count - 1 {
                         Rectangle()
-                            .fill(Tokens.Colors.border)
+                            .fill(palette.border.color)
                             .frame(height: 1)
                     }
                 }
@@ -64,13 +66,13 @@ struct SpeakingTaskPatternsView: View {
             if reading.isChecking {
                 ProgressView("检查朗读服务…")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
 
             if reading.isReading {
                 Button("停止朗读") { reading.stop() }
                     .designFont(Tokens.Typography.labelSize, relativeTo: .subheadline, weight: .medium)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
             }
 
@@ -78,7 +80,7 @@ struct SpeakingTaskPatternsView: View {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     Text(notice)
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                     Button("重试朗读服务") { Task { await reading.refreshCapability() } }
                         .buttonStyle(.appSecondary)
                         .disabled(reading.isChecking)

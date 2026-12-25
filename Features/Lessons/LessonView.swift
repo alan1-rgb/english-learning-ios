@@ -86,6 +86,8 @@ struct LessonReaderDestinationView: View {
 /// - 若未来或单元测试通过纯值路径直接推入，则自动兜底拉取课文并准备 `DictationModel`。
 @MainActor
 private struct LessonDictationDestinationView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let lessonId: String
     let version: Int
     let initialSentenceIndex: Int
@@ -110,7 +112,7 @@ private struct LessonDictationDestinationView: View {
             } else if failed {
                 VStack(spacing: Tokens.Spacing.sm) {
                     Text("当前课文暂时无法进入听写。")
-                        .foregroundStyle(Tokens.Colors.error)
+                        .foregroundStyle(palette.error.color)
                     Button("重试加载") {
                         failed = false
                         retryCount += 1
@@ -118,11 +120,11 @@ private struct LessonDictationDestinationView: View {
                     .buttonStyle(.appSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Tokens.Colors.background)
+                .background(palette.background.color)
             } else {
                 ProgressView("正在准备听写…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Tokens.Colors.background)
+                    .background(palette.background.color)
             }
         }
         .task(id: retryCount) {
@@ -217,6 +219,8 @@ private struct LessonPage: View {
 
 @MainActor
 private struct LessonReaderContent: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: LessonModel
     @ObservedObject var preferences: TTSReadingPreferences
     @ObservedObject var navigation: LessonNavigationModel
@@ -272,8 +276,8 @@ private struct LessonReaderContent: View {
                 if let toast = toast {
                     Text(toast).designFont(16 * 0.84, relativeTo: .footnote)
                         .padding(.vertical, 10).padding(.horizontal, 16)
-                        .foregroundStyle(Tokens.Colors.background)
-                        .background(Tokens.Colors.textPrimary, in: RoundedRectangle(cornerRadius: 16))
+                        .foregroundStyle(palette.background.color)
+                        .background(palette.textPrimary.color, in: RoundedRectangle(cornerRadius: 16))
                         .frame(maxWidth: geometry.size.width * 0.86)
                         .padding(.bottom, max(0, 164 - geometry.safeAreaInsets.bottom))
                         .allowsHitTesting(false)
@@ -281,9 +285,9 @@ private struct LessonReaderContent: View {
                 }
             }
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas()
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .toolbar(.hidden, for: .navigationBar)
         // 彻底移除原先 3 个同级 `.navigationDestination(isPresented:)`：
@@ -422,7 +426,7 @@ private struct LessonReaderContent: View {
                         if let lesson = model.lesson {
                             if let message = model.completionErrorMessage {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text(message).foregroundStyle(Tokens.Colors.error)
+                                    Text(message).foregroundStyle(palette.error.color)
                                         .accessibilityIdentifier("lesson.completionError")
                                     Button("刷新课文") { Task { await model.retry() } }
                                         .disabled(model.isLoading || model.isSavingCompletion)
@@ -450,7 +454,7 @@ private struct LessonReaderContent: View {
                         } else {
                             if model.isLoading { ProgressView("正在读取课文…") }
                             if let message = model.errorMessage {
-                                Text(message).foregroundStyle(Tokens.Colors.error)
+                                Text(message).foregroundStyle(palette.error.color)
                                 Button("重试加载") { Task { await model.retry() } }
                             }
                         }
@@ -499,20 +503,20 @@ private struct LessonReaderContent: View {
                 // 沿用原型 60×60 浅蓝圆角耳机图标块，与 AppStateView.empty 视觉语言保持统一。
                 Image(systemName: "headphones")
                     .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .frame(width: 60, height: 60)
-                    .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .accessibilityHidden(true)
 
                 VStack(spacing: Tokens.Spacing.xxs) {
                     Text("盲听中")
                         .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .bold)
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                         .multilineTextAlignment(.center)
 
                     Text(lesson.title)
                         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("lesson.blindNotice.title")
@@ -520,7 +524,7 @@ private struct LessonReaderContent: View {
                     if !courseTitle.isEmpty {
                         Text(courseTitle)
                             .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -531,18 +535,18 @@ private struct LessonReaderContent: View {
                     Text("第 \(currentSentence) / \(totalSentences) 句")
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
                         .monospacedDigit()
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                         .padding(.horizontal, Tokens.Spacing.sm)
                         .padding(.vertical, 5)
-                        .background(Tokens.Colors.surfaceBlue, in: Capsule())
+                        .background(palette.surfaceBlue.color, in: Capsule())
                         .accessibilityIdentifier("lesson.blindNotice.progress")
 
                     GeometryReader { bounds in
                         ZStack(alignment: .leading) {
                             Capsule()
-                                .fill(Tokens.Colors.surfaceBlue)
+                                .fill(palette.surfaceBlue.color)
                             Capsule()
-                                .fill(Tokens.Colors.primary)
+                                .fill(palette.primaryFill.color)
                                 .frame(width: max(0, bounds.size.width * progressFraction))
                         }
                     }
@@ -553,7 +557,7 @@ private struct LessonReaderContent: View {
 
                 Text("暂停后可以重复播放当前句，或退出盲听查看原文。")
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -566,7 +570,7 @@ private struct LessonReaderContent: View {
             }
             .frame(maxWidth: .infinity, minHeight: 230)
             .padding(Tokens.Spacing.lg)
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
             // 挂在卡片本身，方便布局回归测试直接校验盲听主卡在可视区内的垂直居中位置。
             .uiLayoutMeasured("lesson.blindNotice")
         }
@@ -582,17 +586,17 @@ private struct LessonReaderContent: View {
             HStack(spacing: Tokens.Spacing.xs) {
                 Image(systemName: "wifi.slash")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .accessibilityHidden(true)
                 Text("离线模式 · 正在阅读本机缓存，联网后可同步最新内容与进度")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Tokens.Spacing.sm)
             .padding(.vertical, Tokens.Spacing.xs)
-            .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+            .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
             .padding(.bottom, Tokens.Spacing.sm)
             .accessibilityIdentifier("lesson.offlineNotice")
         }
@@ -609,7 +613,7 @@ private struct LessonReaderContent: View {
                            onPractice: { panels.practice($0, model: model) }, closeLookup: closePanel)
         LessonGrammarPointsView(lessonId: lesson.id, service: service)
         if let notice = model.speaking.capabilityMessage {
-            Text(notice).foregroundStyle(Tokens.Colors.textPrimary)
+            Text(notice).foregroundStyle(palette.textPrimary.color)
             Button("重试跟读服务") { Task { await model.speaking.refreshCapability() } }
                 .disabled(model.speaking.isChecking)
         }
@@ -660,11 +664,11 @@ private struct LessonReaderContent: View {
                 missingAudio
             }
             if let message = model.audioErrorMessage {
-                Text(message).foregroundStyle(Tokens.Colors.error)
+                Text(message).foregroundStyle(palette.error.color)
                 Button("重试加载音频") { model.retryAudio() }.disabled(model.isLoadingAudio)
             }
             if let message = navigation.errorMessage {
-                Text(message).foregroundStyle(Tokens.Colors.error)
+                Text(message).foregroundStyle(palette.error.color)
                 Button("重试课程目录") { Task { await navigation.load() } }.disabled(navigation.isLoading)
             }
         }

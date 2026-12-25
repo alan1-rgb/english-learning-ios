@@ -594,8 +594,22 @@ private struct AppThemeEnvironmentKey: EnvironmentKey {
     static let defaultValue: AppTheme = .light
 }
 
+private struct AppThemeOverrideKey: EnvironmentKey {
+    static let defaultValue: AppTheme? = nil
+}
+
 extension EnvironmentValues {
     /// 当前视图树生效的方案 B 主题（默认值 `.light`；批次 B1 仅预留骨架，B2 接入根容器切换）。
+    /// 未注入覆盖值时跟随当前视图的系统外观，预览和独立导航宿主也使用同一套色板。
+    var appPalette: ThemePalette {
+        (appThemeOverride ?? (colorScheme == .dark ? .darkOLED : .light)).palette
+    }
+
+    var appThemeOverride: AppTheme? {
+        get { self[AppThemeOverrideKey.self] }
+        set { self[AppThemeOverrideKey.self] = newValue }
+    }
+
     var appTheme: AppTheme {
         get { self[AppThemeEnvironmentKey.self] }
         set { self[AppThemeEnvironmentKey.self] = newValue }

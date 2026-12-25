@@ -4,6 +4,8 @@ import SwiftUI
 /// 所有颜色与圆角均取自 Speaker 令牌，不修改账号会话隔离与子页面业务逻辑。
 @MainActor
 struct MeView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let client: APIClient
     // 从根 Tab 传入同一套依赖；历史页不能另建存储，否则无法跟随账号和课文更新。
     let lessonsService: LessonsService
@@ -82,9 +84,9 @@ struct MeView: View {
                 .padding(.vertical, Tokens.Spacing.md)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Tokens.Colors.background)
-            .foregroundStyle(Tokens.Colors.textPrimary)
-            .tint(Tokens.Colors.primary)
+            .appPageCanvas(grouped: true)
+            .foregroundStyle(palette.textPrimary.color)
+            .tint(palette.accentText.color)
             .designFont(Tokens.Typography.bodySize, relativeTo: .body)
             .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.large)
@@ -180,7 +182,7 @@ struct MeView: View {
             if overviewModel.isLoading && overviewModel.overview == nil && overviewModel.counts == nil {
                 ProgressView("正在读取学习概览…")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
 
             if let message = overviewModel.errorMessage {
@@ -188,14 +190,14 @@ struct MeView: View {
                 HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
                     Text(message)
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: Tokens.Spacing.xs)
                     Button("重试") {
                         Task { await overviewModel.refresh() }
                     }
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .disabled(overviewModel.isLoading)
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, minHeight: Tokens.TabBar.minimumTouchSize)
                 }
@@ -209,7 +211,7 @@ struct MeView: View {
     private var overviewTitle: some View {
         Text("学习概览")
             .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
-            .foregroundStyle(Tokens.Colors.textPrimary)
+            .foregroundStyle(palette.textPrimary.color)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -226,12 +228,12 @@ struct MeView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             Text(value)
                 .designFont(Tokens.Typography.titleSize, relativeTo: .title2, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
             Text(label)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         }
         .accessibilityElement(children: .combine)
     }
@@ -250,7 +252,7 @@ struct MeView: View {
                     }
                 }
             }
-            .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
         }
         .accessibilityIdentifier("me.section.\(section.id)")
     }
@@ -305,6 +307,8 @@ private struct MeOfflineStatusRow: View {
 
 /// 底部信息说明弹层：对应原型中“离线内容”与“导入提示”的底部弹窗交互。
 private struct MeNoticeSheet: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let notice: AppNavigationNotice
     @Environment(\.dismiss) private var dismiss
 
@@ -313,14 +317,14 @@ private struct MeNoticeSheet: View {
             HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
                 Image(systemName: notice.symbol)
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .frame(width: 40, height: 40)
-                    .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                    .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
                     .accessibilityHidden(true)
 
                 Text(notice.title)
                     .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
 
                 Spacer(minLength: Tokens.Spacing.xs)
 
@@ -329,7 +333,7 @@ private struct MeNoticeSheet: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
                         .contentShape(Rectangle())
                 }
@@ -339,7 +343,7 @@ private struct MeNoticeSheet: View {
 
             Text(notice.message)
                 .designFont(Tokens.Typography.bodySize, relativeTo: .body)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 0)
@@ -355,7 +359,7 @@ private struct MeNoticeSheet: View {
         }
         .padding(Tokens.Spacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Tokens.Colors.background)
+        .background(palette.background.color)
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("me.notice.\(notice.id)")

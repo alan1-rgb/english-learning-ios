@@ -5,6 +5,8 @@ import SwiftUI
 /// 布局按原型采用浅蓝卡片、双指标、进度条与全宽主按钮，配色全部取自 Speaker 设计令牌。
 @MainActor
 struct WordsTodayCard: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: TodayModel
     /// 点击“开始今日学习”时由外层传入的跳转动作（打开共享队列的今日闪卡）。
     var onStartStudy: () -> Void = {}
@@ -15,12 +17,12 @@ struct WordsTodayCard: View {
             HStack(alignment: .center, spacing: Tokens.Spacing.xs) {
                 Text("今日学习")
                     .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title3, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                 Spacer(minLength: Tokens.Spacing.xs)
                 if let queue = model.queue {
                     Text(queue.localDate)
                         .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .monospacedDigit()
                 }
                 Button {
@@ -30,7 +32,7 @@ struct WordsTodayCard: View {
                         .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .disabled(model.isLoading)
                 .accessibilityLabel("刷新今日计划")
                 .accessibilityIdentifier("hub.words.today.refresh")
@@ -55,24 +57,24 @@ struct WordsTodayCard: View {
                     value: Double(min(queue.newWordsUsed, queue.dailyNewLimit)),
                     total: Double(max(1, queue.dailyNewLimit))
                 )
-                .tint(Tokens.Colors.primary)
+                .tint(palette.accentText.color)
                 .accessibilityLabel("今日新词进度")
                 .accessibilityValue("\(queue.newWordsUsed) / \(queue.dailyNewLimit)")
 
                 if !queue.schedulingEnabled {
                     Text("自动调度尚未开启，可先查看计划和浏览词条。")
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
                 if queue.items.isEmpty {
                     Text("当前没有待学词，可以选择词书或稍后回来复习。")
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
             } else if model.errorMessage == nil && !model.isLoading {
                 Text("今日计划尚未读取。")
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
 
             if model.isLoading {
@@ -85,7 +87,7 @@ struct WordsTodayCard: View {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     Text(message)
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.error)
+                        .foregroundStyle(palette.error.color)
                         .accessibilityIdentifier("hub.words.today.error")
                     Button("重试今日计划") {
                         Task { await model.refresh() }
@@ -106,12 +108,12 @@ struct WordsTodayCard: View {
             .accessibilityIdentifier("hub.words.flashcards")
         }
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Tokens.Spacing.md)
         // 使用 Speaker 的浅蓝/深蓝语义表面色，不硬编码原型中的渐变色。
-        .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
         .accessibilityIdentifier("hub.words.today")
     }
 
@@ -120,10 +122,10 @@ struct WordsTodayCard: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             Text("已学新词")
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
             Text("\(queue.newWordsUsed) / \(queue.dailyNewLimit)")
                 .designFont(Tokens.Typography.titleLarge.size, relativeTo: .title2, weight: .bold)
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .monospacedDigit()
         }
         .accessibilityElement(children: .combine)
@@ -134,10 +136,10 @@ struct WordsTodayCard: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
             Text("待复习")
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
             Text("\(model.dueCountText) 词")
                 .designFont(Tokens.Typography.titleLarge.size, relativeTo: .title2, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .monospacedDigit()
         }
         .accessibilityElement(children: .combine)

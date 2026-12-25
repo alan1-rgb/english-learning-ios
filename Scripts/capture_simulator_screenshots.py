@@ -24,7 +24,7 @@ class RouteSpec:
     title: str
 
 
-# 有序 29 页完整清单：01 登录页 + 28 个已登录页面/核心状态，覆盖 P1-P11 全部页面。
+# 有序 35 页完整清单：01 登录页 + 34 个已登录页面/核心状态，覆盖 P1-P11 全部页面。
 ROUTES: tuple[RouteSpec, ...] = (
     RouteSpec("01", "login", "登录页（未登录态）"),
     RouteSpec("02", "home", "首页（今日）"),
@@ -55,6 +55,12 @@ ROUTES: tuple[RouteSpec, ...] = (
     RouteSpec("27", "learning-history", "学习历史"),
     RouteSpec("28", "statistics", "学习统计（概览）"),
     RouteSpec("29", "settings", "偏好设置"),
+    RouteSpec("30", "chat-creation", "新建聊天"),
+    RouteSpec("31", "dictionary-browse", "词库浏览"),
+    RouteSpec("32", "notebook-word-detail", "生词详情"),
+    RouteSpec("33", "notebook-practice", "生词闪卡"),
+    RouteSpec("34", "speaking-task-history", "口语历史"),
+    RouteSpec("35", "offline-content", "离线内容"),
 )
 
 ROUTE_MAP = {spec.route_id: spec for spec in ROUTES}

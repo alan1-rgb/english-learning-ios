@@ -4,6 +4,8 @@ import SwiftUI
 /// 偏好面板和成功提示由父页面展示，这里只把用户操作通过回调交出去。
 @MainActor
 struct LessonHeaderView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: LessonModel
     @ObservedObject var preferences: TTSReadingPreferences
     // 舒适排版属于阅读页面的独立状态，不能用账号的“大字号”偏好代替。
@@ -68,7 +70,7 @@ struct LessonHeaderView: View {
                 // fixedSize 只保留完整高度，不申请无限宽度，也不把长课名截成省略号。
                 Text(model.lesson?.title ?? "课文")
                     .designFont(16 * 1.06, relativeTo: .headline, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity)
@@ -134,8 +136,8 @@ struct LessonHeaderView: View {
             .accessibilityIdentifier("lesson.header.tools")
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Tokens.Colors.primary)
-        .background(Tokens.Colors.background)
+        .foregroundStyle(palette.accentText.color)
+        .background(palette.background.color)
         .accessibilityIdentifier("lesson.header")
     }
 
@@ -147,7 +149,7 @@ struct LessonHeaderView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 8)
             .frame(minWidth: 44, minHeight: 44)
-            .background(selected ? Tokens.Colors.surfaceBlue : .clear,
+            .background(selected ? palette.surfaceBlue.color : .clear,
                         in: RoundedRectangle(cornerRadius: 14))
             .contentShape(Rectangle())
     }

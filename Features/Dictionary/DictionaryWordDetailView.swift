@@ -3,6 +3,8 @@ import SwiftUI
 /// 已知词条 ID 的复用入口；课文/闪卡以后可直接导航到此页，或复用下方纯展示组件。
 @MainActor
 struct DictionaryWordDetailView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let wordID: String
     @EnvironmentObject private var session: AuthSession
     @Environment(\.scenePhase) private var scenePhase
@@ -52,7 +54,7 @@ struct DictionaryWordDetailView: View {
                                 }
                             }
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                         }
                     }
 
@@ -100,7 +102,7 @@ struct DictionaryWordDetailView: View {
                 } else if let message = model.errorMessage {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                         Text(message)
-                            .foregroundStyle(Tokens.Colors.error)
+                            .foregroundStyle(palette.error.color)
                         Button("重试加载") { retry += 1 }
                             .buttonStyle(.appSecondary)
                     }
@@ -118,9 +120,9 @@ struct DictionaryWordDetailView: View {
             .padding(.bottom, Tokens.Spacing.xxl)
             .uiLayoutMeasured("dictionary.detail.content")
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .navigationTitle("单词详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -130,7 +132,7 @@ struct DictionaryWordDetailView: View {
                     Task { await notebookState.toggleFavorite() }
                 } label: {
                     Image(systemName: notebookState.favorite ? "bookmark.fill" : "bookmark")
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                         .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
                         .contentShape(Rectangle())
                 }
@@ -180,15 +182,15 @@ struct DictionaryWordDetailView: View {
             VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                 if notebookState.isBusy { ProgressView("正在更新单词状态…") }
                 if let message = notebookState.errorMessage {
-                    Text(message).font(.footnote).foregroundStyle(Tokens.Colors.error)
+                    Text(message).font(.footnote).foregroundStyle(palette.error.color)
                     Button("刷新单词状态") { Task { await notebookState.load() } }
                         .disabled(notebookState.isBusy)
                 }
                 if let notice = notebookState.notice {
-                    Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.primary)
+                    Text(notice).font(.footnote).foregroundStyle(palette.accentText.color)
                 }
                 if let notice = pronunciation.notice {
-                    Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
+                    Text(notice).font(.footnote).foregroundStyle(palette.textSecondary.color)
                 }
             }
         }
@@ -202,6 +204,8 @@ struct DictionaryWordDetailView: View {
 
 /// 单词详情首屏主卡：合并大号词头、整行可点音标发音按钮与中文核心释义，对齐原型首屏层次。
 struct WordDetailPrimaryCard: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let word: DictionaryWord
     let isSpeaking: Bool
     let onPronounce: () -> Void
@@ -210,7 +214,7 @@ struct WordDetailPrimaryCard: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             Text(word.word)
                 .designFont(Tokens.Typography.headlineMedium.size, relativeTo: .largeTitle, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -223,7 +227,7 @@ struct WordDetailPrimaryCard: View {
                     Image(systemName: isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
                         .font(.subheadline.weight(.semibold))
                 }
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -235,11 +239,11 @@ struct WordDetailPrimaryCard: View {
             if word.isYoudao {
                 Text("来源：有道词典")
                     .font(.caption)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
 
             Rectangle()
-                .fill(Tokens.Colors.border)
+                .fill(palette.border.color)
                 .frame(height: 1)
                 .padding(.vertical, Tokens.Spacing.xxs)
 
@@ -247,13 +251,13 @@ struct WordDetailPrimaryCard: View {
             if word.translationLines.isEmpty {
                 Text("暂无中文释义")
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             } else {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     ForEach(Array(word.translationLines.enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -277,6 +281,8 @@ struct WordDetailPrimaryCard: View {
 
 /// 卡外小标题 + Speaker 圆角卡片的分节容器，对应原型里的英文释义、例句区块。
 struct WordDetailSection<Content: View>: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     @ViewBuilder var content: () -> Content
 
@@ -284,7 +290,7 @@ struct WordDetailSection<Content: View>: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             Text(title)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .padding(.horizontal, Tokens.Spacing.xxs)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -295,6 +301,8 @@ struct WordDetailSection<Content: View>: View {
 
 /// 词形变化折叠卡片：按原型默认收起，展开后显示结构化词形及原始词形数据。
 struct WordDetailFormsCard: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let forms: [DictionaryWordForm]
     let rawExchange: String
     @State private var isExpanded = false
@@ -306,10 +314,10 @@ struct WordDetailFormsCard: View {
                     HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
                         Text(form.title)
                             .font(.caption)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                         Text(form.values.joined(separator: "、"))
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                             .textSelection(.enabled)
                     }
                 }
@@ -317,7 +325,7 @@ struct WordDetailFormsCard: View {
                 DisclosureGroup("原始词形数据") {
                     Text(rawExchange)
                         .font(.footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .textSelection(.enabled)
                 }
                 .font(.footnote)
@@ -325,7 +333,7 @@ struct WordDetailFormsCard: View {
             .padding(.top, Tokens.Spacing.xs)
         }
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-        .foregroundStyle(Tokens.Colors.textPrimary)
+        .foregroundStyle(palette.textPrimary.color)
         .speakerCard()
         .accessibilityIdentifier("word.detail.forms")
     }
@@ -334,6 +342,8 @@ struct WordDetailFormsCard: View {
 /// 词条元数据、口音设置与加入词书统一收拢在默认折叠卡片中，避免干扰首屏阅读，同时保留全部功能。
 @MainActor
 private struct WordDetailMoreCard: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let metadata: [DictionaryField]
     @ObservedObject var preferences: TTSReadingPreferences
     @ObservedObject var collection: DictionaryCollectionModel
@@ -348,16 +358,16 @@ private struct WordDetailMoreCard: View {
                         HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
                             Text(field.title)
                                 .font(.caption)
-                                .foregroundStyle(Tokens.Colors.textTertiary)
+                                .foregroundStyle(palette.textSecondary.color)
                             Text(field.value)
                                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                                .foregroundStyle(Tokens.Colors.textPrimary)
+                                .foregroundStyle(palette.textPrimary.color)
                                 .textSelection(.enabled)
                         }
                     }
                 }
                 Rectangle()
-                    .fill(Tokens.Colors.border)
+                    .fill(palette.border.color)
                     .frame(height: 1)
                 DictionaryDetailAccentPicker(preferences: preferences, onChange: onAccentChange)
                 DictionaryCollectionView(model: collection, showsSourceFavorite: false)
@@ -365,7 +375,7 @@ private struct WordDetailMoreCard: View {
             .padding(.top, Tokens.Spacing.xs)
         }
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-        .foregroundStyle(Tokens.Colors.textPrimary)
+        .foregroundStyle(palette.textPrimary.color)
         .speakerCard()
         .accessibilityIdentifier("word.detail.more")
     }
@@ -388,6 +398,8 @@ private struct DictionaryDetailAccentPicker: View {
 
 /// 两种详情共用大单词与紧凑图标行。小屏放不下音标时再折行，不压缩按钮触摸区域。
 struct CompactWordDetailHeader<Controls: View>: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let word: String
     let phonetic: String?
     @ViewBuilder var controls: () -> Controls
@@ -412,42 +424,46 @@ struct CompactWordDetailHeader<Controls: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Tokens.Spacing.sm)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
     }
 
     private var phoneticText: some View {
         Text(DictionaryText.readable(phonetic) ?? "暂无音标")
             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-            .foregroundStyle(Tokens.Colors.textTertiary)
+            .foregroundStyle(palette.textSecondary.color)
             .textSelection(.enabled)
     }
 }
 
 /// 文本区块不采用 List 的默认最小行高；4 点内容间距兼顾紧凑和 Dynamic Type 自然换行。
 struct CompactWordDetailBlock<Content: View>: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(Tokens.Colors.textTertiary)
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(palette.textSecondary.color)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Tokens.Spacing.sm)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
     }
 }
 
 /// 释义和词形展示不依赖会话或网络；生词本与词典同时使用同一套紧凑区块。
 struct DictionaryWordContent: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let word: DictionaryWord
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             CompactWordDetailBlock(title: "中文释义") {
                 if word.translationLines.isEmpty {
-                    Text("暂无中文释义").foregroundStyle(Tokens.Colors.textTertiary)
+                    Text("暂无中文释义").foregroundStyle(palette.textSecondary.color)
                 } else {
                     lines(word.translationLines)
                 }
@@ -460,7 +476,7 @@ struct DictionaryWordContent: View {
                     ForEach(Array(word.forms.enumerated()), id: \.offset) { _, form in
                         // 标签与变化形式同行；多行内容自然长高，不用固定高度裁切长词。
                         HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
-                            Text(form.title).font(.caption).foregroundStyle(Tokens.Colors.textTertiary)
+                            Text(form.title).font(.caption).foregroundStyle(palette.textSecondary.color)
                             Text(form.values.joined(separator: "、")).textSelection(.enabled)
                         }
                     }
@@ -471,7 +487,7 @@ struct DictionaryWordContent: View {
             CompactWordDetailBlock(title: "词条信息") {
                 ForEach(word.metadata) { field in
                     HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
-                        Text(field.title).font(.caption).foregroundStyle(Tokens.Colors.textTertiary)
+                        Text(field.title).font(.caption).foregroundStyle(palette.textSecondary.color)
                         Text(field.value).textSelection(.enabled)
                     }
                 }
@@ -479,7 +495,7 @@ struct DictionaryWordContent: View {
         }
         // 用正文小字号降低常规行高，仍以系统样式缩放，辅助字号不受固定高度限制。
         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-        .foregroundStyle(Tokens.Colors.textPrimary)
+        .foregroundStyle(palette.textPrimary.color)
     }
 
     private func lines(_ values: [String]) -> some View {
@@ -493,6 +509,8 @@ struct DictionaryWordContent: View {
 /// 词典详情与笔记本闪卡共用发音控件，口音偏好和真人失败后的提示保持一致。
 @MainActor
 struct DictionaryPronunciationControls: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let word: DictionaryWord
     @ObservedObject var model: DictionaryPronunciationModel
     @ObservedObject var preferences: TTSReadingPreferences
@@ -516,7 +534,7 @@ struct DictionaryPronunciationControls: View {
             .accessibilityIdentifier("dictionary.pronunciation")
             if let notice = model.notice {
                 // 使用第三级文字色保证浅色背景下的提示文案可读性（textSecondary 在浅色模式下偏淡）。
-                Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.textTertiary)
+                Text(notice).font(.footnote).foregroundStyle(palette.textSecondary.color)
             }
         }
         .onChange(of: preferences.pronunciationAccent) { _ in

@@ -13,6 +13,7 @@ import UIKit
 /// 3. 软件键盘弹出或课文阅读/听写页通过 `RootTabBarHiddenKey` 隐藏底栏时移除 `bar`，
 ///    同时将额外底部安全区增量立刻归零，确保键盘安全区与底栏高度绝不双重叠加。
 struct RootTabLayout<Content: View, Bar: View>: View {
+    @Environment(\.appPalette) private var palette
     let content: Content
     let bar: Bar
     /// 键盘通知中心：生产环境默认使用系统共享的 `.default`，
@@ -108,7 +109,7 @@ struct RootTabLayout<Content: View, Bar: View>: View {
             }
         }
         // 只有底层画布背景延伸至 Home 指示条；页面内容与胶囊底栏仍遵守各自安全区边界。
-        .background(Tokens.Colors.background.ignoresSafeArea(.container, edges: .bottom))
+        .background(palette.background.color.ignoresSafeArea(.container, edges: .bottom))
         .onPreferenceChange(RootTabBarHeightKey.self) { height in
             let normalized = max(0, height)
             // 仅当高度变化超过 0.25pt 时才写回状态，避免亚像素浮点抖动触发多余刷新。
@@ -265,6 +266,8 @@ private final class RootTabSafeAreaBridgeView: UIView {
     /// 弱引用记录由本桥接写入过 `additionalSafeAreaInsets.bottom` 的控制器，
     /// 避免强引用造成内存泄漏，并能在容器替换或卸载时精确清理旧值。
     private let trackedContainers = NSHashTable<UIViewController>.weakObjects()
+    // 只记录桥接自己加的高度，不把系统安全区或其他功能的额外留白算入底栏贡献。
+    private var tabBarContributions: [ObjectIdentifier: CGFloat] = [:]
     /// 记录最近一次上报给 SwiftUI 的桥接状态，避免重复异步回调触发无意义重绘。
     private var lastReportedBridgeStatus: Bool?
     /// 首帧挂载时若子控制器尚未完成 `addChild`，允许在主队列顺延补扫少量次数后自动收敛停止。
@@ -289,6 +292,8 @@ private final class RootTabSafeAreaBridgeView: UIView {
             // 新挂进窗口时重置补扫额度：SwiftUI 的 TabView/NavigationStack 可能在同帧稍晚完成 addChild。
             remainingMountRetries = 3
             applyInsetIfPossible()
+        } else {
+            resetAppliedInsets()
         }
     }
 
@@ -308,18 +313,27 @@ private final class RootTabSafeAreaBridgeView: UIView {
         applyInsetIfPossible()
     }
 
-    /// 将此前同步过的全部容器底部额外安全区清零，用于视图销毁阶段。
+    /// 容器卸载时仅撤销本桥接写入的增量，保留其他功能已经设置的留白。
     func resetAppliedInsets() {
         for controller in trackedContainers.allObjects {
-            if abs(controller.additionalSafeAreaInsets.bottom) > 0.25 {
-                var insets = controller.additionalSafeAreaInsets
-                insets.bottom = 0
-                controller.additionalSafeAreaInsets = insets
-                controller.viewIfLoaded?.setNeedsLayout()
-            }
+            updateInset(on: controller, contribution: 0)
         }
         trackedContainers.removeAllObjects()
+        tabBarContributions.removeAll()
         remainingMountRetries = 0
+        lastReportedBridgeStatus = nil
+    }
+
+    private func updateInset(on controller: UIViewController, contribution: CGFloat) {
+        let id = ObjectIdentifier(controller)
+        let previous = tabBarContributions[id, default: 0]
+        guard abs(contribution - previous) > 0.25 else { return }
+        var insets = controller.additionalSafeAreaInsets
+        insets.bottom += contribution - previous
+        // UIKit 修改安全区时可能同步通知布局；先记录本次增量，避免回调里重复加一次。
+        tabBarContributions[id] = contribution == 0 ? nil : contribution
+        controller.additionalSafeAreaInsets = insets
+        controller.viewIfLoaded?.setNeedsLayout()
     }
 
     private func applyInsetIfPossible() {
@@ -330,26 +344,17 @@ private final class RootTabSafeAreaBridgeView: UIView {
         let targets = topLevelUIKitContainers(in: hostVC)
         let targetIdentifiers = Set(targets.map(ObjectIdentifier.init))
 
-        // 若此前跟踪的容器已不在当前树中，先把它的额外底部安全区复位为 0。
-        for previous in trackedContainers.allObjects where !targetIdentifiers.contains(ObjectIdentifier(previous)) {
-            if abs(previous.additionalSafeAreaInsets.bottom) > 0.25 {
-                var insets = previous.additionalSafeAreaInsets
-                insets.bottom = 0
-                previous.additionalSafeAreaInsets = insets
-                previous.viewIfLoaded?.setNeedsLayout()
-            }
+        // 容器换页时撤销旧容器的增量，然后只在每条分支的最外层容器追加一次。
+        let liveContainers = trackedContainers.allObjects
+        let liveIdentifiers = Set(liveContainers.map(ObjectIdentifier.init))
+        tabBarContributions = tabBarContributions.filter { liveIdentifiers.contains($0.key) }
+        for previous in liveContainers where !targetIdentifiers.contains(ObjectIdentifier(previous)) {
+            updateInset(on: previous, contribution: 0)
             trackedContainers.remove(previous)
         }
-
-        // 将当前实测底栏高度写入每个顶层 UIKit 容器（只写最外一层，由 UIKit 自动向下传播到所有子页与滚动区）。
         for container in targets {
             trackedContainers.add(container)
-            if abs(container.additionalSafeAreaInsets.bottom - desiredBottomInset) > 0.25 {
-                var insets = container.additionalSafeAreaInsets
-                insets.bottom = desiredBottomInset
-                container.additionalSafeAreaInsets = insets
-                container.viewIfLoaded?.setNeedsLayout()
-            }
+            updateInset(on: container, contribution: desiredBottomInset)
         }
 
         let hasUIKitContainer = !targets.isEmpty

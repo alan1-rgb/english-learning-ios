@@ -20,6 +20,8 @@ struct PracticeGridLayout {
 }
 
 struct PracticeEntryGrid: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let expanded: Bool
     let open: (HubRoute) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -48,7 +50,7 @@ struct PracticeEntryGrid: View {
                     .padding(.vertical, expanded ? 16 : 0)
                     .padding(.horizontal, expanded ? 16 : 4)
                     .frame(maxWidth: .infinity, minHeight: layout.minimumHeight)
-                    .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: expanded ? 19 : 17))
+                    .background(palette.card.color, in: RoundedRectangle(cornerRadius: expanded ? 19 : 17))
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier((expanded ? "hub.practice." : "home.quick.") + route.rawValue)
@@ -75,6 +77,8 @@ struct LearningPressStyle: ButtonStyle {
 }
 
 struct LearningTile: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let symbol: String
     var size: CGFloat = 40
     var radius: CGFloat = 13
@@ -82,15 +86,17 @@ struct LearningTile: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: 22))
-            .foregroundStyle(Tokens.Colors.primary)
+            .foregroundStyle(palette.accentText.color)
             .frame(width: size, height: size)
-            .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: radius))
+            .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: radius))
             .accessibilityHidden(true)
     }
 }
 
 /// 只有右侧文字和箭头组成按钮，标题及中间的空隙不会触发导航。
 struct LearningSectionTitle: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     var link: String? = nil
     var identifier: String = ""
@@ -110,7 +116,7 @@ struct LearningSectionTitle: View {
                         Image(systemName: "chevron.right").accessibilityHidden(true)
                     }
                     .designFont(14, relativeTo: .subheadline, weight: .medium)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -125,6 +131,8 @@ struct LearningSectionTitle: View {
 
 /// 课程和更多练习共用一组连续行。只在相邻行之间画分隔线，不在卡片两端重复留白。
 struct LearningGroup<Item: Identifiable, Row: View>: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let items: [Item]
     @ViewBuilder let row: (Item) -> Row
 
@@ -133,13 +141,13 @@ struct LearningGroup<Item: Identifiable, Row: View>: View {
             ForEach(items) { item in
                 if item.id != items.first?.id {
                     // 行间 1pt 分隔线使用 Speaker 边框色令牌，明暗外观自动适配。
-                    Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+                    AppHairline()
                 }
                 row(item)
             }
         }
         .padding(.horizontal, 14)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: 19))
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: 19))
     }
 }
 

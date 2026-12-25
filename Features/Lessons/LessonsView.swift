@@ -15,6 +15,8 @@ enum LessonsRoute: Hashable {
 /// - 搜索态：点放大镜展开搜索框与三档分段筛选，输入关键词后无缝切换至跨页全目录搜索结果。
 @MainActor
 struct LessonsView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: CursorListModel<LessonCourse>
     @StateObject private var search: LessonCatalogSearchModel
     /// 复用首页的最近课文预览模型，获取服务端真实阅读进度百分比与课次，不改任何后端接口。
@@ -178,8 +180,8 @@ struct LessonsView: View {
                     )
                 }
             }
-            .background(Tokens.Colors.background)
-            .foregroundStyle(Tokens.Colors.textPrimary)
+            .appPageCanvas(grouped: true)
+            .foregroundStyle(palette.textPrimary.color)
             .designFont(Tokens.Typography.bodySize, relativeTo: .body)
             .navigationTitle("我的课程")
             .navigationBarTitleDisplayMode(.large)
@@ -202,7 +204,7 @@ struct LessonsView: View {
                     }
                 }
             }
-            .tint(Tokens.Colors.primary)
+            .tint(palette.accentText.color)
             // 统一承接课程目录页与课文阅读页两类值路由，确保清空 path 后可无残留退回「我的课程」根页。
             .navigationDestination(for: LessonsRoute.self) { route in
                 switch route {
@@ -276,6 +278,8 @@ struct LessonsView: View {
 /// - 返回或下拉刷新时始终重新排空保存队列并向服务器刷新完成数。
 @MainActor
 struct CourseLessonsView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let course: LessonCourse
     let service: LessonsService
     @ObservedObject var history: LessonHistoryStore
@@ -345,24 +349,24 @@ struct CourseLessonsView: View {
                 HStack(spacing: Tokens.Spacing.xs) {
                     Text(LessonCatalogCourseSubtitle.statsText(for: currentCourse))
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                     if currentCourse.isCompleted {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Tokens.Colors.success)
+                            .foregroundStyle(palette.success.color)
                             .accessibilityLabel("课程已完成")
                     }
                 }
                 if let description = LessonCatalogCourseSubtitle.trimmedDescription(for: currentCourse) {
                     Text(description)
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let message = coursePages.errorMessage {
                     Text(message)
                         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.error)
+                        .foregroundStyle(palette.error.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -402,7 +406,7 @@ struct CourseLessonsView: View {
                 }
             }
             .background(
-                Tokens.Colors.card,
+                palette.card.color,
                 in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
             )
         }
@@ -416,8 +420,8 @@ struct CourseLessonsView: View {
                 )
             }
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle(showsCourseTitle ? currentCourse.title : "课程目录")
         .navigationBarTitleDisplayMode(.inline)
@@ -431,7 +435,7 @@ struct CourseLessonsView: View {
                 .accessibilityIdentifier("catalog.course.search.open")
             }
         }
-        .tint(Tokens.Colors.primary)
+        .tint(palette.accentText.color)
         // 多页目录滑到底部全部拉完时同步写入会话缓存，供进入课文详情页时零网络复用相邻课列表。
         .onChange(of: model.nextAfterId) { nextAfterId in
             if model.hasLoaded, nextAfterId == nil, model.errorMessage == nil {
@@ -470,6 +474,8 @@ private func flushCatalogProgress(service: LessonsService, history: LessonHistor
 /// 分区标题栏（对齐原型 `.section`：最小高度 45pt、顶部留白 9pt、左侧 18pt 加粗标题）。
 /// 当未展开顶部搜索框时，右侧提供轻量三档记录筛选菜单，既保留超三门筛选策略又不挤占首屏空间。
 private struct CatalogSectionHeader: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let title: String
     @Binding var filter: LessonRecordFilter
     let showsFilterMenu: Bool
@@ -478,7 +484,7 @@ private struct CatalogSectionHeader: View {
         HStack(spacing: Tokens.Spacing.xs) {
             Text(title)
                 .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
 
             Spacer(minLength: Tokens.Spacing.xs)
@@ -504,13 +510,13 @@ private struct CatalogSectionHeader: View {
                             .font(.system(size: 12, weight: .semibold))
                             .accessibilityHidden(true)
                     }
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .padding(.horizontal, filter == .all ? Tokens.Spacing.xs : Tokens.Spacing.sm)
                     .padding(.vertical, 6)
                     .background {
                         if filter != .all {
                             // 启用筛选时用 Speaker 浅蓝胶囊提示当前并非「全部」视图，避免用户误以为丢课。
-                            Capsule().fill(Tokens.Colors.surfaceBlue)
+                            Capsule().fill(palette.surfaceBlue.color)
                         }
                     }
                     .frame(minHeight: 44)
@@ -528,9 +534,11 @@ private struct CatalogSectionHeader: View {
 
 /// 单张圆角分组卡片内的行间 1pt 细分隔线，左侧缩进对齐课文标题起始位置（14pt 内边距 + 40pt 图标块 + 12pt 间距）。
 private struct CatalogGroupDivider: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     var body: some View {
         Rectangle()
-            .fill(Tokens.Colors.border)
+            .fill(palette.border.color)
             .frame(height: 1)
             .padding(.leading, 14 + 40 + Tokens.Spacing.sm)
     }
@@ -539,6 +547,8 @@ private struct CatalogGroupDivider: View {
 /// 展开搜索时挂载在页面顶部的输入栏与三档筛选条。
 /// 复用全站统一的 `SpeakerSegmentedControl` 与 `speakerInputStyle`，关闭后彻底撤出首屏布局。
 private struct CatalogSearchControls: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @Binding var query: String
     @Binding var filter: LessonRecordFilter
     @Binding var showsSearch: Bool
@@ -563,7 +573,7 @@ private struct CatalogSearchControls: View {
                     searchFocused = false
                 }
                 .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .medium)
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .frame(minHeight: 44)
                 .fixedSize()
                 .accessibilityIdentifier("catalog.search.cancel")
@@ -581,9 +591,9 @@ private struct CatalogSearchControls: View {
         }
         .padding(.horizontal, Tokens.Spacing.md)
         .padding(.vertical, Tokens.Spacing.xs)
-        .background(Tokens.Colors.background)
+        .background(palette.background.color)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+            AppHairline()
         }
     }
 }
@@ -592,6 +602,8 @@ private struct CatalogSearchControls: View {
 /// 样式同步为「课程」独立圆角卡片分区与「课文」单张圆角分组卡片。
 @MainActor
 private struct CatalogSearchResultsView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: LessonCatalogSearchModel
     let query: String
     let filter: LessonRecordFilter
@@ -643,7 +655,7 @@ private struct CatalogSearchResultsView: View {
                         }
                     }
                     .background(
-                        Tokens.Colors.card,
+                        palette.card.color,
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
                     )
                 }
@@ -682,9 +694,9 @@ private struct CatalogSearchResultsView: View {
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, 14)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .background(palette.background.color)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .task { await refresh() }
         .refreshable { await refresh(); await model.waitForCurrentLoad() }
         .onDisappear { model.cancel(clearResults: false) }
@@ -693,7 +705,7 @@ private struct CatalogSearchResultsView: View {
     private func searchSectionTitle(_ title: String) -> some View {
         Text(title)
             .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
-            .foregroundStyle(Tokens.Colors.textPrimary)
+            .foregroundStyle(palette.textPrimary.color)
             .frame(minHeight: 45, alignment: .leading)
             .padding(.horizontal, 2)
             .padding(.top, 9)
@@ -712,6 +724,8 @@ private struct CatalogSearchResultsView: View {
 /// 并将旧的 insetGrouped List 升级为符合原型的 ScrollView 卡片流 + 通用 AppStateView 状态卡。
 @MainActor
 private struct CatalogContentScrollView<Item: Decodable & Identifiable, Header: View, ItemsContent: View>: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: CursorListModel<Item>
     let items: [Item]
     let searchKey: String
@@ -787,9 +801,9 @@ private struct CatalogContentScrollView<Item: Decodable & Identifiable, Header: 
             .padding(.bottom, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .background(palette.background.color)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         // task 随页面消失或筛选条件改变而取消；刷新代次由 CursorListModel 隔离旧响应。
         .task(id: searchKey) { await refresh() }
         .refreshable { await refresh() }

@@ -5,6 +5,8 @@ import SwiftUI
 /// 沿用外层 NavigationStack，离页清局；所有配对判分与计时仍由 MatchingModel / MatchingGame 负责。
 @MainActor
 struct MatchingView: View {
+    @Environment(\.appPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var model: MatchingModel
     @State private var roundTask: Task<Void, Never>?
     @State private var requestID = UUID()
@@ -23,26 +25,40 @@ struct MatchingView: View {
     #endif
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: model.game == nil ? Tokens.Spacing.md : Tokens.Spacing.xxs) {
-                if let game = model.game {
-                    roundContent(game)
-                } else {
-                    setupContent
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: model.game == nil ? Tokens.Spacing.md : Tokens.Spacing.xxs) {
+                    if let game = model.game {
+                        if game.isComplete {
+                            statusNotices
+                            bottomFeedback(game)
+                        } else {
+                            roundContent(game)
+                        }
+                    } else {
+                        setupContent
+                    }
                 }
+                // 开局态的 44pt 顶栏按钮已自带视觉留白，不再额外加 2pt 顶距，把空间留给首屏卡片。
+                // 底部仍保留 24pt（Tokens.Spacing.xl），确保滚到底部不紧贴 Tab 栏。
+                .id("matching.top")
+                .padding(.horizontal, Tokens.Spacing.md)
+                .padding(.top, model.game == nil ? Tokens.Spacing.xs : 0)
+                .padding(.bottom, Tokens.Spacing.xl)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // 开局态的 44pt 顶栏按钮已自带视觉留白，不再额外加 2pt 顶距，把空间留给首屏卡片。
-            // 底部仍保留 24pt（Tokens.Spacing.xl），确保滚到底部不紧贴 Tab 栏。
-            .padding(.horizontal, Tokens.Spacing.md)
-            .padding(.top, model.game == nil ? Tokens.Spacing.xs : 0)
-            .padding(.bottom, Tokens.Spacing.xl)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // 新局及换源时回到顶部；普通选词不会改变开局时间，也就不会抢走用户的滚动位置。
+            .onChange(of: model.game?.startedAt) { _ in scroll.scrollTo("matching.top", anchor: .top) }
+            // 结束时用结算页替换不可点击的棋盘，短屏也不必穿过已配对的十多张卡片。
+            .onChange(of: model.game?.isComplete) { done in
+                if done == true { scroll.scrollTo("matching.top", anchor: .top) }
+            }
         }
         // 显式展示滚动指示条，提示 10 词以上对局下方还有待滚动配对行。
         .scrollIndicators(.visible)
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         // 对齐原型及 HubRoute.matching 的标题“词汇配对”。
         .navigationTitle("词汇配对")
@@ -80,7 +96,7 @@ struct MatchingView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
             Text("分别点击一个英文单词和一个中文释义，找出全部配对。再点已选卡片可取消。")
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
 
             configurationCard
 
@@ -100,7 +116,7 @@ struct MatchingView: View {
 
             Text("这是纯本地练习，不影响正式学习排期，不向服务器提交用时或错误数。重新抽词或离开页面后，本局成绩清除。")
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         }
     }
 
@@ -117,25 +133,26 @@ struct MatchingView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 .accessibilityIdentifier("matching.source")
             }
 
-            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+            AppHairline()
 
             VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                 Text("每局词数")
                     .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
-                Picker("每局词数", selection: Binding(get: { model.count }, set: model.changeCount)) {
-                    ForEach(Array(MatchingService.counts), id: \.self) { count in
-                        Text("\(count)").tag(count)
-                    }
+                // 分段控件只在普通字号使用，辅助字号把选项交给系统菜单，避免五个数字挤在一行。
+                Group {
+                    if typeSize.isAccessibilitySize { countPicker.pickerStyle(.menu) }
+                    else { countPicker.pickerStyle(.segmented) }
                 }
-                .pickerStyle(.segmented)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 .accessibilityIdentifier("matching.count")
             }
 
             if model.source == .book {
-                Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+                AppHairline()
 
                 if model.isLoadingBooks {
                     ProgressView("正在读取词书…")
@@ -143,23 +160,23 @@ struct MatchingView: View {
                 } else if model.hasLoadedBooks && model.books.isEmpty {
                     Text("暂无可选词书，请先在生词本中添加词书，或更换来源。")
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
 
                 if let error = model.booksError {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                         Text(error)
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.error)
+                            .foregroundStyle(palette.error.color)
                         Button("重试词书列表") { Task { await model.loadBooks() } }
                             .disabled(model.isLoadingBooks || !model.canConfigure)
                     }
                 }
 
-                HStack {
+                VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                     Text("词书")
                         .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
-                    Spacer()
+                    // 词书名另起一行，让选择器可以使用整张卡片的宽度。
                     Picker("词书", selection: Binding(get: { model.bookID }, set: model.changeBook)) {
                         Text("请选择词书").tag(nil as String?)
                         ForEach(model.books) { book in
@@ -167,6 +184,7 @@ struct MatchingView: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                     .disabled(model.isLoadingBooks)
                     .accessibilityIdentifier("matching.book")
                 }
@@ -177,19 +195,27 @@ struct MatchingView: View {
         .speakerCard()
     }
 
+    private var countPicker: some View {
+        Picker("每局词数", selection: Binding(get: { model.count }, set: model.changeCount)) {
+            ForEach(Array(MatchingService.counts), id: \.self) { count in
+                Text("\(count)").tag(count)
+            }
+        }
+    }
+
     /// 抽词提示与错误信息：词数不足 8 个或实际词数少于请求时给出高对比提示。
     @ViewBuilder
     private var statusNotices: some View {
         if let notice = model.notice {
             Text(notice)
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .accessibilityIdentifier("matching.notice")
         }
         if let error = model.errorMessage {
             Label(error, systemImage: "exclamationmark.triangle.fill")
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.error)
+                .foregroundStyle(palette.error.color)
                 .accessibilityIdentifier("matching.error")
         }
     }
@@ -201,15 +227,18 @@ struct MatchingView: View {
     private func roundContent(_ game: MatchingGame) -> some View {
         // 合并顶头两行到独立紧凑块：两个右侧按钮都保留完整的 44pt 无障碍触控高度，
         // 同时消除旧版两行之间叠加的 16pt 外层间距，为下方配对网格释放约 45pt 宝贵首屏高度。
+        let headerLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: Tokens.Spacing.sm))
         VStack(alignment: .leading, spacing: 0) {
             // 对齐原型 .section 顶部进度行：左“配对进度  X / Y”粗体大字，右“重新开始 >”链接按钮。
-            HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+            headerLayout {
                 Text("配对进度  \(game.matchedIDs.count) / \(game.words.count)")
                     .designFont(Tokens.Typography.titleSmall.size, relativeTo: .title3, weight: .bold)
                     .monospacedDigit()
                     .accessibilityIdentifier("matching.progress")
 
-                Spacer(minLength: Tokens.Spacing.xs)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: Tokens.Spacing.xs) }
 
                 Button(action: startRound) {
                     HStack(spacing: Tokens.Spacing.xxs) {
@@ -218,7 +247,7 @@ struct MatchingView: View {
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption2, weight: .semibold)
                     }
                     .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
-                    .foregroundStyle(model.canStart ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                    .foregroundStyle(model.canStart ? palette.accentText.color : palette.textDisabled.color)
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 }
                 .buttonStyle(.plain)
@@ -227,11 +256,11 @@ struct MatchingView: View {
             }
 
             // 紧凑元信息行：左侧实时显示用时与错配次数，右侧提供随时返回配置卡的“更换来源”入口。
-            HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
+            headerLayout {
                 if game.isComplete {
                     Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .monospacedDigit()
                         .accessibilityIdentifier("matching.result")
                 } else {
@@ -239,17 +268,17 @@ struct MatchingView: View {
                     TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                         Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                             .monospacedDigit()
                     }
                     .accessibilityIdentifier("matching.time")
                 }
 
-                Spacer(minLength: Tokens.Spacing.xs)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: Tokens.Spacing.xs) }
 
                 Button("更换来源") { model.endRound() }
                     .designFont(Tokens.Typography.labelSmall.size, relativeTo: .footnote, weight: .medium)
-                    .foregroundStyle(model.isLoading ? Tokens.Colors.textSecondary : Tokens.Colors.primary)
+                    .foregroundStyle(model.isLoading ? palette.textDisabled.color : palette.accentText.color)
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                     .disabled(model.isLoading)
                     .accessibilityIdentifier("matching.changeSource")
@@ -268,7 +297,8 @@ struct MatchingView: View {
         let rows = MatchingCardPresentation.rows(for: game)
         let firstScreenRowCount = 8
         let rowSpacingReduction: CGFloat = 1.5
-        let firstScrollableRowID = rows.dropFirst(firstScreenRowCount).first?.id
+        // 大字号本就需要纵向滚动，不插入专用于常规字号的折页空隙。
+        let firstScrollableRowID = typeSize.isAccessibilitySize ? nil : rows.dropFirst(firstScreenRowCount).first?.id
         // 前八行之间有 7 道间距，每道收紧 1.5pt，第八行底边就能上移 10.5pt；
         // 卡片高度不变，遇到长释义或大字号时，整行依然可以自然撑高。
         Grid(horizontalSpacing: Tokens.Spacing.sm, verticalSpacing: Tokens.Spacing.xs - rowSpacingReduction) {
@@ -297,7 +327,7 @@ struct MatchingView: View {
         case .playing(let message):
             Text(message)
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.top, Tokens.Spacing.xs)
@@ -305,7 +335,7 @@ struct MatchingView: View {
         case .mismatch(let message):
             Label(message, systemImage: "xmark.circle.fill")
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote, weight: .medium)
-                .foregroundStyle(Tokens.Colors.error)
+                .foregroundStyle(palette.error.color)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.top, Tokens.Spacing.xs)
@@ -315,11 +345,11 @@ struct MatchingView: View {
             VStack(spacing: Tokens.Spacing.sm) {
                 Label(message, systemImage: "checkmark.circle.fill")
                     .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.success)
+                    .foregroundStyle(palette.success.color)
 
                 Text("用时 \(model.timeText) · 错误 \(game.mistakes) 次")
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .monospacedDigit()
 
                 Button(action: startRound) {
@@ -336,6 +366,7 @@ struct MatchingView: View {
                 }
                 .buttonStyle(.appSecondary)
                 .disabled(model.isLoading)
+                .accessibilityIdentifier("matching.changeSource")
             }
             .frame(maxWidth: .infinity)
             .speakerCard()
@@ -343,12 +374,12 @@ struct MatchingView: View {
         }
     }
 
-    /// 单张配对卡片：圆角 16pt、最小高度 84pt，内容居中并可随长释义或大字号自动撑高整行。
-    /// 四态全部采用 Speaker 语义颜色，彻底清除硬编码红蓝值。
+    /// 单张配对卡片：圆角 16pt、最小高度 62pt，内容居中并可随长释义或大字号自动撑高整行。
+    /// 四态全部采用方案 B 语义颜色，彻底清除硬编码红蓝值。
     private func card(_ item: MatchingItem, isWord: Bool, game: MatchingGame) -> some View {
         let state = MatchingCardPresentation.state(itemID: item.id, isWord: isWord, game: game)
         let title = isWord ? item.word : item.meaning
-        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.card)
+        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
 
         return Button {
             if isWord { model.selectWord(item.id) }
@@ -360,10 +391,10 @@ struct MatchingView: View {
                     HStack(spacing: Tokens.Spacing.xxs) {
                         Image(systemName: "checkmark")
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .bold)
-                            .foregroundStyle(Tokens.Colors.success)
+                            .foregroundStyle(palette.success.color)
                         Text(verbatim: title)
                             .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .medium)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -403,25 +434,25 @@ struct MatchingView: View {
 
     private func cardBackground(for state: MatchingCardVisualState) -> Color {
         switch state {
-        case .selected: return Tokens.Colors.primary
-        case .mistaken: return Tokens.Colors.error.opacity(0.08)
-        case .normal, .matched: return Tokens.Colors.card
+        case .selected: return palette.primaryFill.color
+        case .mistaken: return palette.error.color.opacity(0.08)
+        case .normal, .matched: return palette.card.color
         }
     }
 
     private func cardForeground(for state: MatchingCardVisualState) -> Color {
         switch state {
-        case .selected: return Tokens.Colors.onPrimary
-        case .mistaken: return Tokens.Colors.error
-        case .normal, .matched: return Tokens.Colors.textPrimary
+        case .selected: return palette.onPrimary.color
+        case .mistaken: return palette.error.color
+        case .normal, .matched: return palette.textPrimary.color
         }
     }
 
     private func cardBorderColor(for state: MatchingCardVisualState) -> Color? {
         switch state {
         case .selected: return nil
-        case .mistaken: return Tokens.Colors.error
-        case .normal, .matched: return Tokens.Colors.border
+        case .mistaken: return palette.error.color
+        case .normal, .matched: return palette.border.color
         }
     }
 

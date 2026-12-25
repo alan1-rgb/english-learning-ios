@@ -4,6 +4,8 @@ import SwiftUI
 /// 本页沿用 Study / Hub 已有的 NavigationStack，只调整视觉结构与对比度，不改动数据加载或统计逻辑。
 @MainActor
 struct GrammarView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: GrammarListModel
 
     init(service: GrammarService) {
@@ -16,7 +18,7 @@ struct GrammarView: View {
                 // 顶部紧凑说明：保留“首答与重试互不覆盖”的业务提示，并用 textTertiary 保证浅深色可读性。
                 Text("选择语法点查看讲解并做专项练习。汇总含各版本首答与重试，重试不改写首答成绩。")
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
 
                 if let message = model.errorMessage { errorNotice(message) }
                 if let message = model.summaryError { errorNotice(message) }
@@ -40,7 +42,7 @@ struct GrammarView: View {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                         Text(category.name)
                             .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                             .padding(.horizontal, Tokens.Spacing.xxs)
 
                         VStack(spacing: 0) {
@@ -54,19 +56,19 @@ struct GrammarView: View {
                                 ) {
                                     Text("首答：\(row.firstRateText) · 重试：\(row.retryRateText)")
                                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                                        .foregroundStyle(Tokens.Colors.textTertiary)
+                                        .foregroundStyle(palette.textSecondary.color)
                                 }
 
                                 // 除最后一行外，在行底绘制左侧缩进 16pt 的 1pt 细分隔线，贴合 iOS 分组列表习惯。
                                 if index < category.points.count - 1 {
                                     Rectangle()
-                                        .fill(Tokens.Colors.border)
+                                        .fill(palette.border.color)
                                         .frame(height: 1)
                                         .padding(.leading, Tokens.Spacing.md)
                                 }
                             }
                         }
-                        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
                     }
                 }
             }
@@ -75,9 +77,9 @@ struct GrammarView: View {
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, Tokens.Spacing.md)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         // 对齐原型导航标题“语法练习”。
         .navigationTitle("语法练习")

@@ -4,6 +4,8 @@ import SwiftUI
 /// 数据加载、版本冲突刷新与提交幂等确认仍全部由 GrammarDetailModel 负责。
 @MainActor
 struct GrammarDetailView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: GrammarDetailModel
     /// 本地记录当前聚焦的练习题下标；当存在未确认提交时由 GrammarExercisePager 自动锁定对应题。
     @State private var currentExerciseIndex = 0
@@ -20,7 +22,7 @@ struct GrammarDetailView: View {
                 if let notice = model.notice {
                     Text(notice)
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                        .foregroundStyle(Tokens.Colors.primary)
+                        .foregroundStyle(palette.accentText.color)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .speakerCard()
                         .accessibilityIdentifier("grammar.detail.notice")
@@ -40,7 +42,7 @@ struct GrammarDetailView: View {
                 if model.pendingExerciseId != nil {
                     Text("本次答案确认前暂不能修改、切题或再次作答，以免重复记录成绩。")
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
 
                 if let point = model.point {
@@ -53,9 +55,9 @@ struct GrammarDetailView: View {
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, Tokens.Spacing.md)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle("语法详情")
         .navigationBarTitleDisplayMode(.inline)
@@ -71,14 +73,14 @@ struct GrammarDetailView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             Text(point.category)
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
-                .foregroundStyle(Tokens.Colors.primary)
+                .foregroundStyle(palette.accentText.color)
                 .padding(.horizontal, Tokens.Spacing.sm)
                 .padding(.vertical, Tokens.Spacing.xxs)
-                .background(Tokens.Colors.surfaceBlue, in: Capsule())
+                .background(palette.surfaceBlue.color, in: Capsule())
 
             Text(point.title)
                 .designFont(Tokens.Typography.titleMedium.size, relativeTo: .title2, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
         }
@@ -93,26 +95,26 @@ struct GrammarDetailView: View {
                 Text(point.explanation ?? "暂无讲解")
             }
 
-            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+            AppHairline()
 
             contentSection("例句") {
                 if point.examples.isEmpty {
                     Text("暂无例句")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
                 // 例句没有服务端 ID，按数组位置标识，同样的句子出现两次也能完整显示。
                 ForEach(Array(point.examples.enumerated()), id: \.offset) { _, example in
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                         Text(example.text)
-                            .foregroundStyle(Tokens.Colors.textPrimary)
+                            .foregroundStyle(palette.textPrimary.color)
                         Text(example.translation ?? "暂无译文")
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                     }
                 }
             }
 
-            Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+            AppHairline()
 
             contentSection("易错点") {
                 Text(point.commonMistakes ?? "暂无易错点")
@@ -131,7 +133,7 @@ struct GrammarDetailView: View {
 
         if point.exercises.isEmpty {
             Text("暂无练习")
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .speakerCard()
         } else {

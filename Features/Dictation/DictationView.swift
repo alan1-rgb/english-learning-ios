@@ -5,6 +5,8 @@ import SwiftUI
 /// 配色全部来自 Speaker 设计系统（Tokens.Colors）；判分、幂等重试和音频播放仍完全交给原有模型处理。
 @MainActor
 struct DictationView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: DictationModel
     @StateObject private var playback: DictationPlaybackModel
     @Environment(\.scenePhase) private var scenePhase
@@ -40,9 +42,9 @@ struct DictationView: View {
             .padding(.bottom, Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle("逐句听写")
         .navigationBarTitleDisplayMode(.inline)
@@ -73,7 +75,7 @@ struct DictationView: View {
             } else {
                 Text("暂无可听写的句子。")
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,7 +110,7 @@ struct DictationView: View {
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption2, weight: .semibold)
                     }
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .medium)
-                    .foregroundStyle(model.canSelect ? Tokens.Colors.textTertiary : Tokens.Colors.textSecondary)
+                    .foregroundStyle(model.canSelect ? palette.textSecondary.color : palette.textSecondary.color)
                     // 即使视觉上是紧凑的“N / M”文字，仍保留 44pt 最小触控高度方便手指点击。
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 }
@@ -127,7 +129,7 @@ struct DictationView: View {
         } currentValueLabel: {
             Text(DictationPresentation.progressText(completed: completedSentences.count, total: sentenceCount))
                 .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         }
         .progressViewStyle(AppProgressViewStyle())
         .accessibilityIdentifier("dictation.progress")
@@ -149,11 +151,11 @@ struct DictationView: View {
                 Image(systemName: "backward.end.fill")
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
                     .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
-                    .foregroundStyle(canPrev ? Tokens.Colors.textPrimary : Tokens.Colors.textSecondary)
-                    .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                    .foregroundStyle(canPrev ? palette.textPrimary.color : palette.textSecondary.color)
+                    .background(palette.background.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
                     .overlay {
                         RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                            .stroke(Tokens.Colors.border, lineWidth: 1)
+                            .stroke(palette.border.color, lineWidth: 1)
                     }
             }
             .buttonStyle(.plain)
@@ -166,15 +168,15 @@ struct DictationView: View {
                 Image(systemName: "speaker.wave.2.fill")
                     .designFont(Tokens.Typography.titleSize, relativeTo: .title2, weight: .semibold)
                     .frame(maxWidth: .infinity, minHeight: 56)
-                    .foregroundStyle(canPlay ? Tokens.Colors.onPrimary : Tokens.Colors.textSecondary)
+                    .foregroundStyle(canPlay ? palette.onPrimary.color : palette.textSecondary.color)
                     .background(
-                        canPlay ? Tokens.Colors.primary : Tokens.Colors.background,
+                        canPlay ? palette.accentText.color : palette.background.color,
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.button)
                     )
                     .overlay {
                         if !canPlay {
                             RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                                .stroke(Tokens.Colors.border, lineWidth: 1)
+                                .stroke(palette.border.color, lineWidth: 1)
                         }
                     }
                     .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.button))
@@ -190,11 +192,11 @@ struct DictationView: View {
                 Image(systemName: "forward.end.fill")
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
                     .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
-                    .foregroundStyle(canNext ? Tokens.Colors.textPrimary : Tokens.Colors.textSecondary)
-                    .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                    .foregroundStyle(canNext ? palette.textPrimary.color : palette.textSecondary.color)
+                    .background(palette.background.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
                     .overlay {
                         RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                            .stroke(Tokens.Colors.border, lineWidth: 1)
+                            .stroke(palette.border.color, lineWidth: 1)
                     }
             }
             .buttonStyle(.plain)
@@ -222,7 +224,7 @@ struct DictationView: View {
                 } label: {
                     Text("倍速 \(playback.audio.rate.formatted())×")
                         .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
-                        .foregroundStyle(canAdjustRate ? Tokens.Colors.primary : Tokens.Colors.textSecondary)
+                        .foregroundStyle(canAdjustRate ? palette.accentText.color : palette.textSecondary.color)
                         .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 }
                 .disabled(!canAdjustRate)
@@ -235,7 +237,7 @@ struct DictationView: View {
 
             Button("停止") { playback.stop() }
                 .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline, weight: .medium)
-                .foregroundStyle(isAudioActive ? Tokens.Colors.primary : Tokens.Colors.textTertiary)
+                .foregroundStyle(isAudioActive ? palette.accentText.color : palette.textSecondary.color)
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 .disabled(!isAudioActive)
                 .accessibilityIdentifier("dictation.stop")
@@ -248,10 +250,10 @@ struct DictationView: View {
             // TTS 的 isReading 包含联网准备阶段；只有 started 回调设置了句号，才表示已开始发声。
             if playback.audio.isPlaying || playback.reading.currentSentenceIndex != nil {
                 Text("正在播放本句")
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
             } else if playback.reading.isReading {
                 Text("正在准备本句朗读…")
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
 
             if playback.isLoading {
@@ -260,27 +262,27 @@ struct DictationView: View {
             }
             if let error = playback.errorMessage ?? playback.audio.errorMessage {
                 Text(error)
-                    .foregroundStyle(Tokens.Colors.error)
+                    .foregroundStyle(palette.error.color)
                 Button("重试音频") { Task { await playback.load() } }
                     .disabled(playback.isLoading)
             }
             if playback.hasLoaded, playback.media != nil {
                 if !sentence.hasTiming {
                     Text("本句缺少字幕时间轴，请选择其他句子。")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 } else if playback.audio.isReady,
                           DictationMediaRange(sentence: sentence, durationMs: playback.audio.durationMs) == nil {
                     // 有格式正确的字幕不代表音频文件真的包含这一段；避免空播到文件末尾。
                     Text("本句字幕超出音频范围，请选择其他句子。")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
             }
             if playback.hasLoaded, playback.media == nil {
                 Text("本课使用单句朗读，暂不支持慢放。")
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                 if let notice = playback.reading.notice {
                     Text(notice)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                     Button("重试朗读服务") { Task { await playback.reading.refreshCapability() } }
                         .disabled(playback.reading.isChecking)
                 }
@@ -297,7 +299,7 @@ struct DictationView: View {
                 .lineLimit(4...8)
                 .textFieldStyle(.plain)
                 .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($answerFocused)
@@ -306,10 +308,10 @@ struct DictationView: View {
                 .padding(.vertical, Tokens.Spacing.sm)
                 // 预留约四行文字的最小高度，让输入框视觉接近原型 rows="4"。
                 .frame(minHeight: 104, alignment: .topLeading)
-                .background(Tokens.Colors.background, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
+                .background(palette.background.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
                 .overlay {
                     RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                        .stroke(Tokens.Colors.border, lineWidth: 1)
+                        .stroke(palette.border.color, lineWidth: 1)
                 }
                 .accessibilityLabel("你的答案")
                 .accessibilityIdentifier("dictation.answer")
@@ -317,7 +319,7 @@ struct DictationView: View {
             if model.answer.utf16.count > 1_000 {
                 Text("答案过长，请缩短至 1000 个字符以内（部分符号计两个）。")
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .caption)
-                    .foregroundStyle(Tokens.Colors.error)
+                    .foregroundStyle(palette.error.color)
             }
             if model.isSubmitting {
                 ProgressView("正在提交并刷新记录…")
@@ -326,7 +328,7 @@ struct DictationView: View {
             if let error = model.errorMessage {
                 Text(error)
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .caption)
-                    .foregroundStyle(Tokens.Colors.error)
+                    .foregroundStyle(palette.error.color)
                     .accessibilityIdentifier("dictation.error")
             }
         }
@@ -345,7 +347,7 @@ struct DictationView: View {
             .accessibilityIdentifier("dictation.retrySubmission")
         } else if let result = model.result {
             Rectangle()
-                .fill(Tokens.Colors.border)
+                .fill(palette.border.color)
                 .frame(height: 1)
                 .padding(.vertical, Tokens.Spacing.xxs)
 
@@ -367,7 +369,7 @@ struct DictationView: View {
             HStack(spacing: Tokens.Spacing.xs) {
                 // 同时使用图标、颜色与文字表达对错，保证色弱或读屏用户都能准确感知。
                 Image(systemName: result.correct ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(result.correct ? Tokens.Colors.success : Tokens.Colors.error)
+                    .foregroundStyle(result.correct ? palette.success.color : palette.error.color)
                 Text(result.correct ? "听写正确" : "对照原句 · 还有错词")
                     .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
             }
@@ -377,7 +379,7 @@ struct DictationView: View {
             if !result.diff.isEmpty {
                 Text("逐词对照")
                     .designFont(Tokens.Typography.labelSmall.size, relativeTo: .caption, weight: .medium)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                 wordComparison(result.diff)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dictation.diff")
@@ -390,7 +392,7 @@ struct DictationView: View {
                 } label: {
                     Text("查看完整作答")
                         .designFont(Tokens.Typography.labelSmall.size, relativeTo: .caption)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                 }
                 .accessibilityIdentifier("dictation.fullAnswer")
@@ -407,14 +409,14 @@ struct DictationView: View {
             if let translation = DictationPresentation.revealedTranslation(sentence: sentence, result: result) {
                 Text(translation)
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("dictation.translation")
             }
 
             Text(result.firstAttempt ? "本句本版本的首次作答" : "本句本版本的重试作答")
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .caption)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -426,7 +428,7 @@ struct DictationView: View {
             let separator = entry.offset == 0 ? Text("") : Text(" ")
             let word = item.isMatch
                 ? Text(item.text)
-                : Text("〔\(item.label)：\(item.text)〕").bold().foregroundColor(Tokens.Colors.error)
+                : Text("〔\(item.label)：\(item.text)〕").bold().foregroundColor(palette.error.color)
             return text + separator + word
         }
     }
@@ -462,7 +464,7 @@ struct DictationView: View {
             VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                 Text("内容版本 \(model.lesson.version) · 最近 100 条，含不同版本")
                     .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .caption)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                 DictationSummaryView(model: model)
                 Button("刷新历史与统计") {
                     Task {
@@ -478,11 +480,11 @@ struct DictationView: View {
                 }
                 if let error = model.historyError {
                     Text(error)
-                        .foregroundStyle(Tokens.Colors.error)
+                        .foregroundStyle(palette.error.color)
                 }
                 if model.hasLoadedHistory, model.history.isEmpty {
                     Text("本课还没有听写记录。")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
                 ForEach(model.history) { attempt in
                     // 历史列表刻意不展示答案和原文，避免在听写当前句之前通过历史提前看到标准答案。
@@ -490,10 +492,10 @@ struct DictationView: View {
                         Text("第 \(attempt.sentenceIndex + 1) 句 · 版本 \(attempt.contentVersion)")
                         Text("\(attempt.correct ? "答对" : "答错") · \(attempt.firstAttempt ? "首答" : "重试")")
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-                            .foregroundStyle(attempt.correct ? Tokens.Colors.success : Tokens.Colors.error)
+                            .foregroundStyle(attempt.correct ? palette.success.color : palette.error.color)
                         Text(attempt.createdAtText)
                             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .caption)
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                     }
                     .accessibilityElement(children: .combine)
                 }

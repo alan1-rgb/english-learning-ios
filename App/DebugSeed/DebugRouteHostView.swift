@@ -118,6 +118,10 @@ private struct DebugDetailRouteShell: View {
     @StateObject private var speakingTasksStore: SpeakingTasksModel
     @StateObject private var speakingTaskDetail: SpeakingTaskDetailModel
     @StateObject private var wordbookList: WordbookListModel
+    @StateObject private var notebook: NotebookModel
+    @StateObject private var pronunciation: DictionaryPronunciationModel
+    @StateObject private var chatList: ChatListModel
+    @State private var showsChatCreation = true
 
     private let scopedClient: APIClient
     private let lessonsService: LessonsService
@@ -155,6 +159,10 @@ private struct DebugDetailRouteShell: View {
             onCompletion: { _ in }
         ))
         _wordbookList = StateObject(wrappedValue: WordbookListModel(service: wbService))
+        // 路由直达与业务页共用真实模型；所有请求仍通过隔离的离线客户端。
+        _notebook = StateObject(wrappedValue: NotebookModel(service: NotebookService(client: scoped)))
+        _pronunciation = StateObject(wrappedValue: DictionaryPronunciationModel(service: DictionaryService(client: scoped)))
+        _chatList = StateObject(wrappedValue: ChatListModel(service: ChatService(client: scoped)))
     }
 
     var body: some View {
@@ -162,7 +170,7 @@ private struct DebugDetailRouteShell: View {
             NavigationStack(path: $pushedPath) {
                 // 根占位只提供返回层级语义，用户进入截图时直接落在推入的目标页上。
                 Color.clear
-                    .background(Tokens.Colors.background)
+                    .appPageCanvas()
                     .navigationTitle(route.highlightedTab.title)
                     .navigationDestination(for: Bool.self) { _ in
                         destinationView
@@ -229,6 +237,32 @@ private struct DebugDetailRouteShell: View {
                 newConversation: {},
                 showHistory: {}
             )
+
+        case .chatCreation:
+            ChatView(service: chatService, shared: chatList, fromPractice: true)
+                .sheet(isPresented: $showsChatCreation) {
+                    ChatCreationView(model: chatList) { _ in showsChatCreation = false }
+                }
+
+        case .dictionaryBrowse:
+            DictionaryBrowseView(tag: nil, service: dictionaryService)
+
+        case .notebookWordDetail:
+            NotebookWordDetailView(model: notebook, pronunciation: pronunciation)
+                .task {
+                    await notebook.loadIfNeeded()
+                    notebook.selectedWord = notebook.words.first
+                }
+
+        case .notebookPractice:
+            NotebookPracticeView(source: .favorite, service: NotebookService(client: scopedClient))
+
+        case .speakingTaskHistory:
+            SpeakingTaskHistoryView(model: speakingTasksStore)
+                .task { await speakingTasksStore.refreshHistory() }
+
+        case .offlineContent:
+            OfflineContentView(store: runtime.offlineCache, reviewQueue: runtime.offlineReviewQueue)
 
         case .notebook:
             NotebookView(service: NotebookService(client: scopedClient))

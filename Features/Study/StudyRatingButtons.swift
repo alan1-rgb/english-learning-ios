@@ -3,6 +3,8 @@ import SwiftUI
 /// 正式学习与自由练习共用评分按钮区。组件只负责展示按钮与回传点击，不直接发起网络请求。
 /// 间隔由调用方提供：正式学习取后端 FSRS preview，生词本自由练习取本轮队列，二者互不混用。
 struct StudyRatingButtons: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let canRate: Bool
     let intervalText: (StudyRating) -> String
     let identifierPrefix: String
@@ -100,8 +102,8 @@ struct StudyRatingButtons: View {
             }
             .padding(Tokens.Spacing.sm)
             .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize)
-            .foregroundStyle(Tokens.Colors.onPrimary)
-            .background(Tokens.Colors.primary,
+            .foregroundStyle(palette.onPrimary.color)
+            .background(palette.primaryFill.color,
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
         }
     }
@@ -112,16 +114,16 @@ struct StudyRatingButtons: View {
         switch rating {
         case .again:
             // 重来：使用 Speaker 错误语义色的浅底 + 实色文字，强调需要很快再复习。
-            return (Tokens.Colors.error.opacity(0.12), Tokens.Colors.error, nil)
+            return (palette.error.color.opacity(0.12), palette.error.color, nil)
         case .hard:
             // 困难：Speaker 色板无橙色，使用卡片灰底 + 主文字 + 1pt 边框保持克制区分。
-            return (Tokens.Colors.card, Tokens.Colors.textPrimary, Tokens.Colors.border)
+            return (palette.card.color, palette.textPrimary.color, palette.border.color)
         case .good:
             // 良好：默认主推档位，使用 Speaker 主蓝实心底 + 白字。
-            return (Tokens.Colors.primary, Tokens.Colors.onPrimary, nil)
+            return (palette.accentText.color, palette.onPrimary.color, nil)
         case .easy:
             // 简单：使用 Speaker 成功语义色的浅底 + 实色文字，传达轻松掌握。
-            return (Tokens.Colors.success.opacity(0.12), Tokens.Colors.success, nil)
+            return (palette.success.color.opacity(0.12), palette.success.color, nil)
         }
     }
 }

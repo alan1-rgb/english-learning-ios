@@ -3,6 +3,8 @@ import SwiftUI
 /// 标签列表和“浏览全部”共用此页；每个导航目标固定自己的标签与分页状态。
 @MainActor
 struct DictionaryBrowseView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let service: DictionaryService
     @StateObject private var model: DictionaryBrowseModel
     @State private var actionTask: Task<Void, Never>?
@@ -59,18 +61,18 @@ struct DictionaryBrowseView: View {
                         .accessibilityIdentifier("dictionary.browseEnd")
                     } else {
                         Text("已加载全部词条")
-                            .foregroundStyle(Tokens.Colors.textTertiary)
+                            .foregroundStyle(palette.textSecondary.color)
                             .accessibilityIdentifier("dictionary.browseEnd")
                     }
                 }
             }
-            .listRowBackground(Tokens.Colors.card)
+            .listRowBackground(palette.card.color)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         .navigationTitle(model.tag ?? "全部词条")
         .navigationBarTitleDisplayMode(.inline)

@@ -5,6 +5,8 @@ import SwiftUI
 /// 顶栏菜单支持直达词书详情、优先级调整与浏览说明。
 @MainActor
 struct WordbookWordsView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     /// 用单个路由枚举承接词条详情与词书详情的 push，避开 iOS 16 同级多 navigationDestination 冲突。
     private enum Destination: Equatable {
         case word(String)
@@ -51,28 +53,28 @@ struct WordbookWordsView: View {
             if model.book.showsMembershipControls { searchSection }
             if let notice = model.notice {
                 Section {
-                    Text(notice).foregroundStyle(Tokens.Colors.primary)
+                    Text(notice).foregroundStyle(palette.accentText.color)
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             }
             if let message = model.mutationError {
                 Section {
                     Text(message)
-                        .foregroundStyle(Tokens.Colors.error)
+                        .foregroundStyle(palette.error.color)
                         .accessibilityIdentifier("wordbook.mutationError")
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             }
             Section("词书内单词") {
                 if let notice = pronunciation.notice {
                     Text(notice)
                         .font(.footnote)
-                        .foregroundStyle(Tokens.Colors.textTertiary)
-                        .listRowBackground(Tokens.Colors.card)
+                        .foregroundStyle(palette.textSecondary.color)
+                        .listRowBackground(palette.card.color)
                 }
                 ForEach(model.words) { word in
                     wordListRow(word)
-                        .listRowBackground(Tokens.Colors.card)
+                        .listRowBackground(palette.card.color)
                 }
                 if let message = model.errorMessage {
                     AppStateView.error(
@@ -86,7 +88,7 @@ struct WordbookWordsView: View {
                         Task { await model.retry() }
                     }
                     .accessibilityIdentifier("wordbook.error")
-                    .listRowBackground(Tokens.Colors.card)
+                    .listRowBackground(palette.card.color)
                 }
                 if model.isLoading {
                     AppStateView.loading(
@@ -94,7 +96,7 @@ struct WordbookWordsView: View {
                         inCard: false,
                         compact: !model.words.isEmpty
                     )
-                    .listRowBackground(Tokens.Colors.card)
+                    .listRowBackground(palette.card.color)
                 } else if model.hasLoaded && model.words.isEmpty && model.errorMessage == nil {
                     AppStateView.empty(
                         symbol: "book.closed",
@@ -102,26 +104,26 @@ struct WordbookWordsView: View {
                         message: model.tag.isEmpty ? "这本词书还没有单词。" : "当前标签下没有单词。",
                         inCard: false
                     )
-                    .listRowBackground(Tokens.Colors.card)
+                    .listRowBackground(palette.card.color)
                 }
                 if model.hasLoaded && model.nextAfterId != nil && model.errorMessage == nil {
                     // 显式加载按钮继续原样回传服务器游标，不能用标签数量或当前页长判断结束。
                     Button("加载更多（每页 50 词）") { Task { await model.loadMore() } }
                         .disabled(model.isLoading || model.isMutating)
                         .accessibilityIdentifier("wordbook.loadMore")
-                        .listRowBackground(Tokens.Colors.card)
+                        .listRowBackground(palette.card.color)
                 } else if model.hasLoaded && !model.words.isEmpty && model.errorMessage == nil && !model.isLoading {
                     Text("已加载全部单词")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
-                        .listRowBackground(Tokens.Colors.card)
+                        .foregroundStyle(palette.textSecondary.color)
+                        .listRowBackground(palette.card.color)
                 }
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle(model.book.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -268,7 +270,7 @@ struct WordbookWordsView: View {
             } label: {
                 Image(systemName: isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
                     .font(.body)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
                     .contentShape(Rectangle())
             }
@@ -283,7 +285,7 @@ struct WordbookWordsView: View {
                     Button("移出词书", role: .destructive) { pendingRemoval = word }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                         .frame(width: Tokens.TabBar.minimumTouchSize, height: Tokens.TabBar.minimumTouchSize)
                 }
                 .disabled(model.isMutating || model.isLoading)
@@ -311,11 +313,11 @@ struct WordbookWordsView: View {
                     .disabled(model.isSearching || WordbookInput.name(model.searchQuery) == nil)
                 if model.isSearching { ProgressView("正在查词…") }
                 if let message = model.searchError {
-                    Text(message).foregroundStyle(Tokens.Colors.error)
+                    Text(message).foregroundStyle(palette.error.color)
                 }
                 if model.hasSearched && model.searchResults.isEmpty {
                     Text("没有找到匹配的单词，请检查拼写后再试。")
-                        .foregroundStyle(Tokens.Colors.textTertiary)
+                        .foregroundStyle(palette.textSecondary.color)
                 }
                 ForEach(model.searchResults) { word in
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
@@ -331,7 +333,7 @@ struct WordbookWordsView: View {
                 }
             }
         }
-        .listRowBackground(Tokens.Colors.card)
+        .listRowBackground(palette.card.color)
     }
 
     private var filterSection: some View {
@@ -348,20 +350,20 @@ struct WordbookWordsView: View {
             .accessibilityIdentifier("wordbook.tags")
             if tags.isLoading { ProgressView("正在读取标签…") }
             if let message = tags.errorMessage {
-                Text(message).foregroundStyle(Tokens.Colors.error)
+                Text(message).foregroundStyle(palette.error.color)
                 Button("重试读取标签") { Task { await tags.refresh() } }
                     .disabled(tags.isLoading)
             } else if tags.hasLoaded && tags.tags.isEmpty {
                 Text("暂无可用标签")
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
             if let message = model.tagError {
-                Text(message).foregroundStyle(Tokens.Colors.error)
+                Text(message).foregroundStyle(palette.error.color)
             }
         } header: {
             Text("标签")
         }
-        .listRowBackground(Tokens.Colors.card)
+        .listRowBackground(palette.card.color)
     }
 
     private func tagButton(_ value: String, title: String) -> some View {
@@ -374,8 +376,8 @@ struct WordbookWordsView: View {
             .designFont(Tokens.Typography.labelSmall.size, relativeTo: .subheadline)
             .padding(.horizontal, Tokens.Spacing.sm)
             .padding(.vertical, Tokens.Spacing.xs)
-            .foregroundStyle(selected ? Tokens.Colors.onPrimary : Tokens.Colors.textPrimary)
-            .background(selected ? Tokens.Colors.primary : Tokens.Colors.background, in: Capsule())
+            .foregroundStyle(selected ? palette.onPrimary.color : palette.textPrimary.color)
+            .background(selected ? palette.accentText.color : palette.background.color, in: Capsule())
             // 胶囊外观紧凑，实际可点击高度仍达到 44pt；选中同时有勾选和 VoiceOver 状态。
             .frame(minHeight: Tokens.TabBar.minimumTouchSize)
             .contentShape(Rectangle())
@@ -394,7 +396,7 @@ struct WordbookWordsView: View {
                     Text(tags.explanation)
                     Text("标签按原文区分大小写。每次加载 50 词，可使用列表底部的“加载更多”继续浏览。")
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
                 Section("词书成员") {
                     if model.book.showsMembershipControls {
                         Text("展开“搜索并添加单词”可查词并加入本词书。单词旁的更多菜单可移出词书。")
@@ -403,11 +405,11 @@ struct WordbookWordsView: View {
                     }
                     Text(WordbookInput.removalMessage)
                 }
-                .listRowBackground(Tokens.Colors.card)
+                .listRowBackground(palette.card.color)
             }
             .scrollContentBackground(.hidden)
-            .background(Tokens.Colors.background)
-            .foregroundStyle(Tokens.Colors.textPrimary)
+            .background(palette.background.color)
+            .foregroundStyle(palette.textPrimary.color)
             .navigationTitle("词书浏览说明")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -416,12 +418,14 @@ struct WordbookWordsView: View {
                 }
             }
         }
-        .tint(Tokens.Colors.primary)
+        .tint(palette.accentText.color)
     }
 }
 
 /// 普通字号将多行释义合并为紧凑摘要；辅助功能字号允许完整换行，完整原文始终留在详情页。
 private struct WordbookWordRow: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let word: WordbookWord
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -444,12 +448,12 @@ private struct WordbookWordRow: View {
             Text(word.compactSummary)
                 .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .multilineTextAlignment(.leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Tokens.Spacing.xxs)
-        .foregroundStyle(Tokens.Colors.textPrimary)
+        .foregroundStyle(palette.textPrimary.color)
     }
 
     private var wordTitle: some View {
@@ -463,6 +467,6 @@ private struct WordbookWordRow: View {
     private func phonetic(_ value: String) -> some View {
         Text(value)
             .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
-            .foregroundStyle(Tokens.Colors.textTertiary)
+            .foregroundStyle(palette.textSecondary.color)
     }
 }

@@ -164,6 +164,8 @@ final class SpeakingTaskAudioCoordinator: ObservableObject {
 /// 布局与交互严格对齐原型 speaking 页，色彩与字号全部使用 Speaker 设计令牌。
 @MainActor
 struct SpeakingTasksView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: SpeakingTasksModel
     @StateObject private var audio: SpeakingTaskAudioCoordinator
     /// 可选回调：供对话入口透传，在详情页将参考句型带入聊天输入框；默认 nil 不影响原有调用方。
@@ -182,7 +184,7 @@ struct SpeakingTasksView: View {
                 // 顶部单行引导语：对齐原型 `.sub.small`（约 13pt），使用 textTertiary 确保浅深色对比度。
                 Text("先听参考表达，再进入对应场景练习。")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                 if let ttsNotice = audio.notice {
                     ttsNoticeCard(ttsNotice)
                 }
@@ -225,7 +227,7 @@ struct SpeakingTasksView: View {
                         HStack {
                             Text(category.name)
                                 .designFont(Tokens.Typography.titleSmall.size, relativeTo: .title3, weight: .bold)
-                                .foregroundStyle(Tokens.Colors.textPrimary)
+                                .foregroundStyle(palette.textPrimary.color)
                             Spacer(minLength: 0)
                         }
                         .frame(minHeight: 45, alignment: .leading)
@@ -241,7 +243,7 @@ struct SpeakingTasksView: View {
                 // 历史接口最多返回 100 条，放至列表底部保留口径透明，不挤占首屏内容空间。
                 Text("完成次数按已加载的历史记录统计，可查看最近 100 条记录。")
                     .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
                     .padding(.top, Tokens.Spacing.xs)
             }
             // 对齐原型 `.scroll { padding: 8px 16px 14px }`。
@@ -249,9 +251,9 @@ struct SpeakingTasksView: View {
             .padding(.horizontal, Tokens.Spacing.md)
             .padding(.bottom, 14)
         }
-        .background(Tokens.Colors.background)
-        .foregroundStyle(Tokens.Colors.textPrimary)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas(grouped: true)
+        .foregroundStyle(palette.textPrimary.color)
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body)
         .navigationTitle("口语任务")
         .navigationBarTitleDisplayMode(.inline)
@@ -301,21 +303,21 @@ struct SpeakingTasksView: View {
             VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                 Text(row.task.title)
                     .designFont(Tokens.Typography.titleExtraSmall.size, relativeTo: .headline, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                 Text(presentation.statusSummary)
                     .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                    .foregroundStyle(Tokens.Colors.textTertiary)
+                    .foregroundStyle(palette.textSecondary.color)
             }
 
             Text(row.task.scenario)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
                 .lineLimit(3)
 
             if let primaryPattern = presentation.primaryPattern {
                 Text(primaryPattern)
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .bold)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -329,7 +331,7 @@ struct SpeakingTasksView: View {
                         Text(isPlaying ? "停止" : "参考回答")
                     }
                     .designFont(Tokens.Typography.labelSize, relativeTo: .subheadline, weight: .medium)
-                    .foregroundStyle(presentation.canReadPattern ? Tokens.Colors.primary : Tokens.Colors.textTertiary)
+                    .foregroundStyle(presentation.canReadPattern ? palette.accentText.color : palette.textSecondary.color)
                     .frame(minHeight: Tokens.TabBar.minimumTouchSize)
                     .padding(.horizontal, Tokens.Spacing.xxs)
                     .contentShape(Rectangle())
@@ -352,11 +354,11 @@ struct SpeakingTasksView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.primary)
+                    .foregroundStyle(palette.accentText.color)
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .padding(.horizontal, Tokens.Spacing.sm)
                     .background(
-                        Tokens.Colors.surfaceBlue,
+                        palette.surfaceBlue.color,
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.button)
                     )
                     .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.button))
@@ -374,12 +376,12 @@ struct SpeakingTasksView: View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             Text(message)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                .foregroundStyle(Tokens.Colors.textTertiary)
+                .foregroundStyle(palette.textSecondary.color)
             Button("重试朗读服务") {
                 Task { await audio.retryCapability() }
             }
             .designFont(Tokens.Typography.labelSize, relativeTo: .subheadline, weight: .medium)
-            .foregroundStyle(Tokens.Colors.primary)
+            .foregroundStyle(palette.accentText.color)
             .frame(minHeight: Tokens.TabBar.minimumTouchSize)
             .disabled(audio.isChecking)
         }

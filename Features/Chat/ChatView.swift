@@ -12,6 +12,8 @@ private enum ChatRoute: Hashable {
 /// 创建成功后仍由详情页通过 GET 读取正式历史。
 @MainActor
 struct ChatView: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @StateObject private var model: ChatListModel
     @Environment(\.appUndoToast) private var undoToast
     @State private var path: [ChatRoute] = []
@@ -113,8 +115,8 @@ struct ChatView: View {
             bigHeader
             conversationList
         }
-        .background(Tokens.Colors.background)
-        .tint(Tokens.Colors.primary)
+        .appPageCanvas()
+        .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
         // 与现有目录一致：首次读取独立完成，切 Tab 不会把正在检查的能力留在半途。
         .onAppear { Task { await model.refresh() } }
@@ -145,7 +147,7 @@ struct ChatView: View {
             Text("AI 聊天")
                 .designFont(26, relativeTo: .title, weight: .bold)
                 .kerning(-0.8)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Button {
@@ -155,8 +157,8 @@ struct ChatView: View {
                 Image(systemName: "plus")
                     .font(.system(size: 22, weight: .medium))
                     .foregroundStyle(model.canOpenCreation
-                                     ? Tokens.Colors.primary
-                                     : Tokens.Colors.textPrimary.opacity(0.35))
+                                     ? palette.accentText.color
+                                     : palette.textPrimary.color.opacity(0.35))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -170,7 +172,7 @@ struct ChatView: View {
         .padding(.bottom, 10)
         .padding(.leading, 18)
         .padding(.trailing, 10)
-        .background(Tokens.Colors.background)
+        .background(palette.background.color)
     }
 
     /// 主体列表保留原生 `List(.insetGrouped)`，从而原生保留下拉刷新与左滑删除交互。
@@ -179,8 +181,8 @@ struct ChatView: View {
             // 分组 1：独立「口语任务」入口卡片，固定放在顶部，不受对话为空或 AI 未配置影响。
             Section {
                 speakingTasksRowLink
-                    .listRowBackground(Tokens.Colors.card)
-                    .listRowSeparatorTint(Tokens.Colors.border)
+                    .listRowBackground(palette.card.color)
+                    .listRowSeparatorTint(palette.border.color)
                     .accessibilityIdentifier("chat.speakingTasks")
             }
 
@@ -190,7 +192,7 @@ struct ChatView: View {
                     ChatCapabilityNotice(message: message, isChecking: model.isCheckingCapabilities) {
                         Task { await model.refreshCapabilities() }
                     }
-                    .listRowBackground(Tokens.Colors.card)
+                    .listRowBackground(palette.card.color)
                 }
             }
 
@@ -211,14 +213,14 @@ struct ChatView: View {
                     ) {
                         Task { await model.refreshConversations() }
                     }
-                    .listRowBackground(Tokens.Colors.card)
+                    .listRowBackground(palette.card.color)
                 } else if !model.hasLoaded || model.isLoading {
                     AppStateView.loading(
                         message: "正在读取对话…",
                         inCard: false,
                         compact: !model.visibleConversations.isEmpty
                     )
-                    .listRowBackground(Tokens.Colors.card)
+                    .listRowBackground(palette.card.color)
                 } else if model.visibleConversations.isEmpty {
                     AppStateView.empty(
                         symbol: "bubble.left.and.bubble.right",
@@ -231,7 +233,7 @@ struct ChatView: View {
                         switchingScenarioID = nil
                         showsCreation = true
                     }
-                    .listRowBackground(Tokens.Colors.card)
+                    .listRowBackground(palette.card.color)
                 }
             } header: {
                 recentSectionHeader
@@ -239,7 +241,7 @@ struct ChatView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Tokens.Colors.background)
+        .background(palette.background.color)
         .refreshable { await model.refresh() }
     }
 
@@ -248,7 +250,7 @@ struct ChatView: View {
         HStack(alignment: .center, spacing: Tokens.Spacing.xs) {
             Text("最近对话")
                 .designFont(18, relativeTo: .headline, weight: .bold)
-                .foregroundStyle(Tokens.Colors.textPrimary)
+                .foregroundStyle(palette.textPrimary.color)
             Spacer(minLength: 0)
             Button {
                 switchingScenarioID = nil
@@ -261,8 +263,8 @@ struct ChatView: View {
                 }
                 .designFont(Tokens.Typography.labelSize, relativeTo: .subheadline, weight: .medium)
                 .foregroundStyle(model.canOpenCreation
-                                 ? Tokens.Colors.primary
-                                 : Tokens.Colors.textPrimary.opacity(0.35))
+                                 ? palette.accentText.color
+                                 : palette.textPrimary.color.opacity(0.35))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -283,17 +285,17 @@ struct ChatView: View {
                 HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
                     Text(conversation.title)
                         .fontWeight(.bold)
-                        .foregroundStyle(Tokens.Colors.textPrimary)
+                        .foregroundStyle(palette.textPrimary.color)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Text(ChatTimestamp.text(conversation.updatedAt))
                         .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                 }
                 // 后端列表接口仅提供 scenario，这里直接展示真实场景简介而不编造末条消息。
                 Text(conversation.scenario)
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                    .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
                     .lineLimit(2)
             }
         }
@@ -326,10 +328,10 @@ struct ChatView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("口语任务")
                     .fontWeight(.bold)
-                    .foregroundStyle(Tokens.Colors.textPrimary)
+                    .foregroundStyle(palette.textPrimary.color)
                 Text("跟着情景例句练习")
                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                    .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
             }
         }
         .frame(minHeight: 44, alignment: .leading)
@@ -348,7 +350,7 @@ struct ChatView: View {
                     // 手动补上与原生列表行一致的右侧推进指示箭头，保持视觉统一。
                     Image(systemName: "chevron.right")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Tokens.Colors.textPrimary.opacity(0.3))
+                        .foregroundStyle(palette.textPrimary.color.opacity(0.3))
                 }
                 .contentShape(Rectangle())
             }
@@ -365,8 +367,8 @@ struct ChatView: View {
     /// - 练习中心复用外层导航栈时改用 `Button` 切换 `practiceID`，避免触发外层未注册 `String` 路由。
     private func conversationRow(_ conversation: ChatConversationSummary) -> some View {
         conversationRowLink(conversation)
-            .listRowBackground(Tokens.Colors.card)
-            .listRowSeparatorTint(Tokens.Colors.border)
+            .listRowBackground(palette.card.color)
+            .listRowSeparatorTint(palette.border.color)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // 不用 destructive role：避免 SwiftUI 自动消行早于撤销/网络确认。
             // 接入 5 秒 AppUndoToast：先乐观隐藏行，窗口内点「撤销」原位恢复，到期再发 DELETE；
@@ -377,7 +379,7 @@ struct ChatView: View {
                 Label(model.deletingIDs.contains(conversation.id) ? "正在删除…" : "删除",
                       systemImage: "trash")
             }
-            .tint(Tokens.Colors.error)
+            .tint(palette.error.color)
             .disabled(model.deletingIDs.contains(conversation.id))
             .accessibilityIdentifier("chat.delete.\(conversation.id)")
         }
@@ -424,6 +426,8 @@ struct ChatView: View {
 
 /// 两个入口共用相同能力提示，但不把“无法检查”误报成“AI 一定没有配置”。
 struct ChatCapabilityNotice: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let message: String
     let isChecking: Bool
     let retry: () -> Void
@@ -431,7 +435,7 @@ struct ChatCapabilityNotice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
             Text(message)
-                .foregroundStyle(Tokens.Colors.textPrimary.opacity(ChatCompactLayout.secondaryTextOpacity))
+                .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
             if isChecking {
                 ProgressView()
             } else {

@@ -95,6 +95,8 @@ struct NotebookFavoriteButton: View {
 /// 单个掌握勾号按钮：未掌握显示次文字色勾号，已掌握显示 Speaker 成功绿实心勾并禁止重复提交。
 @MainActor
 struct NotebookMasterButton: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     let word: NotebookWord
     @ObservedObject var model: NotebookModel
     let identifierPrefix: String
@@ -107,8 +109,8 @@ struct NotebookMasterButton: View {
             label: isMastered ? "\(word.word) 已掌握" : "标记掌握 \(word.word)",
             hint: isMastered ? "这个单词已经掌握" : "将这个单词移至已掌握",
             identifier: "\(identifierPrefix).master.\(word.id)",
-            tint: isMastered ? Tokens.Colors.success : Tokens.Colors.textTertiary,
-            disabledTint: isMastered ? Tokens.Colors.success : Tokens.Colors.textTertiary
+            tint: isMastered ? palette.success.color : palette.textSecondary.color,
+            disabledTint: isMastered ? palette.success.color : palette.textSecondary.color
         ) {
             AppHaptics.light()
             Task { await model.perform(.master, word: word) }
@@ -137,15 +139,17 @@ struct NotebookWordActions: View {
 /// 弹层或详情内也需要展示写入结果和刷新入口，让用户知道按钮为何暂时不可用。
 @MainActor
 struct NotebookMutationFeedback: View {
+    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
+    @Environment(\.appPalette) private var palette
     @ObservedObject var model: NotebookModel
 
     var body: some View {
         Group {
             if let notice = model.notice {
-                Text(notice).font(.footnote).foregroundStyle(Tokens.Colors.primary)
+                Text(notice).font(.footnote).foregroundStyle(palette.accentText.color)
             }
             if let message = model.mutationError {
-                Text(message).font(.footnote).foregroundStyle(Tokens.Colors.error)
+                Text(message).font(.footnote).foregroundStyle(palette.error.color)
             }
             if model.requiresRefresh && !model.isLoading {
                 Button("刷新最新状态") { Task { await model.refresh() } }
