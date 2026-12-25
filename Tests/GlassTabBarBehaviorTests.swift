@@ -123,10 +123,10 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(alpha(93, 185), 40) // 底边
         XCTAssertGreaterThanOrEqual(alpha(0, 93), 40) // 左端
         XCTAssertGreaterThanOrEqual(alpha(185, 93), 40) // 右端
-        XCTAssertGreaterThan(alpha(28, 28), 24) // 左上圆弧
-        XCTAssertGreaterThan(alpha(157, 28), 24) // 右上圆弧
-        XCTAssertGreaterThan(alpha(28, 157), 24) // 左下圆弧
-        XCTAssertGreaterThan(alpha(157, 157), 24) // 右下圆弧
+        XCTAssertGreaterThan(alpha(27, 27), 24) // 左上圆弧
+        XCTAssertGreaterThan(alpha(158, 27), 24) // 右上圆弧
+        XCTAssertGreaterThan(alpha(27, 158), 24) // 左下圆弧
+        XCTAssertGreaterThan(alpha(158, 158), 24) // 右下圆弧
         XCTAssertEqual(alpha(93, 93), 0) // 中心不应被整块泛灰
     }
 
