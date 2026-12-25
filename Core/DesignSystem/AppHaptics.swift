@@ -188,7 +188,12 @@ final class SystemHapticFeedbackProvider: HapticFeedbackProviding {
             self.selectionGenerator = nil
         }
         if !impactGenerators.isEmpty {
-            retained.append(contentsOf: impactGenerators.values)
+            // Swift 的 `Array.append(contentsOf:)` 要求元素类型严格相等，不能把
+            // `[UIImpactFeedbackGenerator]` 序列直接批量追加到 `[AnyObject]`；
+            // 逐个 `append` 时单个类实例会自动向上转为 `AnyObject`，且不产生额外临时数组。
+            for generator in impactGenerators.values {
+                retained.append(generator)
+            }
             impactGenerators.removeAll()
         }
         if let notificationGenerator {
@@ -228,7 +233,10 @@ final class SystemHapticFeedbackProvider: HapticFeedbackProviding {
         // 避免最后一次刚触发的震动被 deinit 立即截断。
         var retained: [AnyObject] = []
         if let selectionGenerator { retained.append(selectionGenerator) }
-        retained.append(contentsOf: impactGenerators.values)
+        // 同上：逐个追加以把 `UIImpactFeedbackGenerator` 安全转为 `AnyObject`，避免 `append(contentsOf:)` 类型不匹配。
+        for generator in impactGenerators.values {
+            retained.append(generator)
+        }
         if let notificationGenerator { retained.append(notificationGenerator) }
         guard !retained.isEmpty else { return }
         let delay = releaseDelay

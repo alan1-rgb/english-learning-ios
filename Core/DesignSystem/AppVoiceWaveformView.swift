@@ -158,16 +158,20 @@ struct AppRecordingPulseHalo: View {
 
         TimelineView(.animation(paused: paused)) { context in
             let safeLevel: Double = level.isFinite ? Double(min(1, max(0, level))) : 0
-            let phase: Double
-            if paused {
-                phase = 0
-            } else {
+            // 注意：`TimelineView` 的尾随闭包带有 `@ViewBuilder` 属性，
+            // 直接在里面写 `if ... else ...` 给变量赋值时，编译器会把分支语句当作子视图去解析，
+            // 而赋值表达式结果是 `Void`（不遵守 `View` 协议），会导致 `buildExpression` 编译报错。
+            // 用立即执行的普通闭包计算常量 `phase`，可以让其中的 `if` 分支脱离 `@ViewBuilder` 规则。
+            let phase: Double = { () -> Double in
+                if paused {
+                    return 0
+                }
                 // 使用 2.0s 呼吸周期的正弦波实现平滑 `easeInOut` 往复扩缩。
                 let period = max(0.5, Tokens.Motion.recordingPulseDuration)
                 let t = context.date.timeIntervalSinceReferenceDate
                 let angle = (t.truncatingRemainder(dividingBy: period) / period) * .pi * 2
-                phase = (1 - cos(angle)) * 0.5
-            }
+                return (1 - cos(angle)) * 0.5
+            }()
 
             let outerScale: CGFloat = isActive
                 ? (reduceMotion ? 1.12 : (1.0 + CGFloat(phase * 0.22 + safeLevel * 0.14)))
