@@ -164,7 +164,8 @@ final class GlassBackdropSource {
         var alpha = [UInt8](repeating: 0, count: image.width * image.height)
         return alpha.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: image.width, height: image.height,
-                                          bitsPerComponent: 8, bytesPerRow: image.width, space: nil,
+                                          bitsPerComponent: 8, bytesPerRow: image.width,
+                                          space: CGColorSpaceCreateDeviceGray(),
                                           bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
             return bytes.contains { $0 != 0 }
