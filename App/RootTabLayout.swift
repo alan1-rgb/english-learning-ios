@@ -19,6 +19,8 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     /// 键盘通知中心：生产环境默认使用系统共享的 `.default`，
     /// 单元测试可通过重载构造器注入独立实例，避免把模拟键盘事件广播给宿主 App 窗口或受到外部通知干扰。
     private let notificationCenter: NotificationCenter
+    // 状态由根布局持有，不能设成全局单例：退出登录后下一个账号必须拿到一个全新的源。
+    @State private var backdrop = GlassBackdropSource()
     @State private var keyboardVisible = false
     @State private var pageHidesBar = false
     /// 延迟恢复底栏的任务：在课文页 push 听写页的转场帧里，前页 `onDisappear` 与新页 `onAppear` 可能短暂错开，
@@ -82,6 +84,7 @@ struct RootTabLayout<Content: View, Bar: View>: View {
                 .background {
                     RootTabSafeAreaInsetBridge(
                         bottomInset: activeBarInset,
+                        backdrop: backdrop,
                         onBridgeStatusChange: { hasUIKitContainer in
                             if usesUIKitSafeAreaBridge != hasUIKitContainer {
                                 usesUIKitSafeAreaBridge = hasUIKitContainer
@@ -94,6 +97,8 @@ struct RootTabLayout<Content: View, Bar: View>: View {
             // 页面继续遵守系统键盘安全区，聊天输入栏与阅读页播放器直接贴住可用区下沿，不会与底栏高度双重叠加。
             if showsBar {
                 bar
+                    // 只允许栏读取源；页面、Toast 和录音浮层均不在这条环境分支内。
+                    .environment(\.glassBackdrop, backdrop)
                     .background {
                         // 在不影响 bar 自身布局尺寸的前提下实时读取底栏高度（含大字号动态撑高）。
                         GeometryReader { proxy in
@@ -236,16 +241,19 @@ extension EnvironmentValues {
 /// 通过公开 API `UIViewController.additionalSafeAreaInsets.bottom` 把悬浮底栏高度透传给所有子页面与滚动视图。
 private struct RootTabSafeAreaInsetBridge: UIViewRepresentable {
     let bottomInset: CGFloat
+    let backdrop: GlassBackdropSource
     let onBridgeStatusChange: (Bool) -> Void
 
     func makeUIView(context: Context) -> RootTabSafeAreaBridgeView {
         let view = RootTabSafeAreaBridgeView()
+        view.backdrop = backdrop
         view.desiredBottomInset = bottomInset
         view.onBridgeStatusChange = onBridgeStatusChange
         return view
     }
 
     func updateUIView(_ uiView: RootTabSafeAreaBridgeView, context: Context) {
+        uiView.backdrop = backdrop
         uiView.onBridgeStatusChange = onBridgeStatusChange
         uiView.updateDesiredBottomInset(bottomInset)
     }
@@ -260,6 +268,7 @@ private struct RootTabSafeAreaInsetBridge: UIViewRepresentable {
 /// 刻意不设置 `isHidden = true`，确保系统在挂载与尺寸变化时正常触发 `didMoveToWindow` 与 `layoutSubviews`，
 /// 同时关闭交互和无障碍曝光，做到视觉、触摸与 VoiceOver 完全透明。
 private final class RootTabSafeAreaBridgeView: UIView {
+    weak var backdrop: GlassBackdropSource?
     var desiredBottomInset: CGFloat = 0
     var onBridgeStatusChange: ((Bool) -> Void)?
 
@@ -315,6 +324,7 @@ private final class RootTabSafeAreaBridgeView: UIView {
 
     /// 容器卸载时仅撤销本桥接写入的增量，保留其他功能已经设置的留白。
     func resetAppliedInsets() {
+        backdrop?.reset()
         for controller in trackedContainers.allObjects {
             updateInset(on: controller, contribution: 0)
         }
@@ -337,11 +347,18 @@ private final class RootTabSafeAreaBridgeView: UIView {
     }
 
     private func applyInsetIfPossible() {
-        guard window != nil, let hostVC = nearestViewController() else {
+        guard let window, let hostVC = nearestViewController() else {
+            backdrop?.reset()
             return
         }
 
         let targets = topLevelUIKitContainers(in: hostVC)
+        // 采样与安全区是两项独立判断。即使源不唯一或整个栏被隐藏，也不改变下方 inset 的写入规则。
+        if desiredBottomInset > 0 && GlassExperiment.sampling {
+            backdrop?.update(host: hostVC, candidates: targets, window: window)
+        } else {
+            backdrop?.reset()
+        }
         let targetIdentifiers = Set(targets.map(ObjectIdentifier.init))
 
         // 容器换页时撤销旧容器的增量，然后只在每条分支的最外层容器追加一次。

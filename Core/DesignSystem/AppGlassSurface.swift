@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// 按系统版本与无障碍开关自动路由：
 /// 1. `nativeLiquidGlass`：iOS 26+ 且未开启“降低透明度”时，调用系统原生 `.glassEffect` 液态玻璃；
-/// 2. `regularMaterial`：iOS 16–25（或低版本 SDK 编译环境）且未开启“降低透明度”时，使用 `.regularMaterial` + 着墨 + 物理 1px 高光描边 + 轻投影；
+/// 2. `regularMaterial`：iOS 16–25（或低版本 SDK 编译环境）且未开启“降低透明度”时，使用系统材质、独立边光与有条件的局部折射；
 /// 3. `opaqueFallback`：开启“降低透明度”、显式关闭模糊，或表面本身几乎不透明（`alpha >= 0.95`）时，强制退回不透明纯色表面与清晰边框。
 enum GlassRenderMode: Equatable, Hashable, Sendable {
     /// Tier 1：iOS 26+ 原生液态玻璃（`.glassEffect`）。
@@ -92,6 +92,15 @@ enum GlassSurfacePolicy {
         mode == .nativeLiquidGlass ? 0.85 : 1.0
     }
 
+    /// 色板里的强调蓝原本面向页面底色，在蓝色选中底上只有约 3.54～4.45:1。
+    /// 仅调整底栏前景；原生底为 85% 时还要为最亮或最暗的透底留余量，不能修改全站品牌色。
+    static func selectedForeground(palette: ThemePalette, mode: GlassRenderMode) -> ThemeColorSpec {
+        let translucent = mode == .nativeLiquidGlass
+        if palette == .light { return ThemeColorSpec(hex: translucent ? 0x004FB8 : 0x0059C8) }
+        if palette == .darkTinted { return ThemeColorSpec(hex: translucent ? 0x96D6FF : 0x57B6FF) }
+        return ThemeColorSpec(hex: translucent ? 0x79BBFF : 0x61A6FF)
+    }
+
     /// 按无障碍状态决定底栏非选中态图标与标签的前景不透明度：
     /// - 常态保持 0.65，与选中态主蓝形成清晰主次层次；
     /// - 开启“降低透明度”或系统“增强对比度”时自动抬高至 0.85，保证文字与图标在不透明卡片底上更易读。
@@ -105,7 +114,7 @@ enum GlassSurfacePolicy {
 
 /// 为悬浮胶囊容器施加三档自适应材质背景、高光内描边与悬浮投影的视图修饰器。
 ///
-/// 全部基于 SwiftUI 公开 API 实现，严禁操作任何底层私有滤镜或图层。
+/// 全部基于 SwiftUI、UIKit 与 Core Image 公开 API 实现，严禁操作任何底层私有滤镜或图层。
 struct AppGlassCapsuleModifier: ViewModifier {
     let enableBlur: Bool
     let tintAlphaOverride: Double?
@@ -115,6 +124,9 @@ struct AppGlassCapsuleModifier: ViewModifier {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @Environment(\.appPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 当前外观与覆盖配置计算后的着墨透明度。
     private var effectiveTintAlpha: Double {
@@ -161,10 +173,10 @@ struct AppGlassCapsuleModifier: ViewModifier {
         }
     }
 
-    /// Tier 3 不透明降级态的边框颜色：常规使用既有 `Tokens.Colors.border`，
-    /// 当用户同时开启系统“增强对比度”时改用更清晰的 `Tokens.Colors.separator` 强化轮廓。
+    /// Tier 3 不透明降级态的边框颜色：常规使用当前色板的 `border`，
+    /// 当用户同时开启系统“增强对比度”时改用更清晰的 `separator` 强化轮廓。
     private var fallbackBorderColor: Color {
-        colorSchemeContrast == .increased ? Tokens.Colors.separator : Tokens.Colors.border
+        colorSchemeContrast == .increased ? palette.separator.color : palette.border.color
     }
 
     func body(content: Content) -> some View {
@@ -173,7 +185,7 @@ struct AppGlassCapsuleModifier: ViewModifier {
             // Tier 1：iOS 26+ 原生液态玻璃；需用双守卫包裹以确保 Xcode 16 同样可顺利编译。
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                let glassStyle: SwiftUI.Glass = interactive
+                let glassStyle: SwiftUI.Glass = interactive && !reduceMotion
                     ? .regular.tint(glassTintColor).interactive()
                     : .regular.tint(glassTintColor)
                 content
@@ -191,7 +203,7 @@ struct AppGlassCapsuleModifier: ViewModifier {
         case .opaqueFallback:
             // Tier 3：严格移除所有模糊材质与阴影，退回不透明纯色胶囊 + 1pt 清晰实线边框。
             content
-                .background(Tokens.Colors.card, in: Capsule())
+                .background(palette.card.color, in: Capsule())
                 .overlay {
                     Capsule()
                         .strokeBorder(fallbackBorderColor, lineWidth: 1)
@@ -199,10 +211,23 @@ struct AppGlassCapsuleModifier: ViewModifier {
         }
     }
 
-    /// Tier 2（iOS 16–25 标准毛玻璃材质）：
-    /// `.regularMaterial` + 玻璃着墨层 + 物理 1px 高光内描边 + 轻悬浮投影。
+    /// 仅兼容档经过此分支。新背景在按钮下方独立裁剪，不能对整栏使用 clipShape 或变形滤镜。
     @ViewBuilder
     private func regularMaterialSurface(for content: Content) -> some View {
+        if GlassExperiment.legacy {
+            legacyMaterialSurface(for: content)
+        } else {
+            content.background {
+                GlassSurfaceRepresentable(tintAlpha: effectiveTintAlpha)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// B2 旧实现仅供对照和紧急回滚。必须与 UIKit 互斥，避免两次模糊和两道投影。
+    @ViewBuilder
+    private func legacyMaterialSurface(for content: Content) -> some View {
         let hairline = Tokens.Separator.hairlineWidth(displayScale: displayScale)
         let shadowOpacity = colorScheme == .dark
             ? GlassSurfacePolicy.darkShadowOpacity

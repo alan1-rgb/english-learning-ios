@@ -34,11 +34,13 @@ enum AppScrollEdgeEffectMetrics {
 /// 3. **三档无障碍协同**：
 ///    - 正常态：iOS 16–25 铺设「`.ultraThinMaterial` 竖向渐变蒙版 + 背景色四停点柔渐隐」，向上羽化 `20pt`、向下延伸覆盖 Home Indicator；
 ///      iOS 26+ 在系统原生 `.scrollEdgeEffectStyle(.soft, for: .bottom)` 之上保留柔和护边，避免文字直穿液态玻璃；
-///    - `reduceTransparency == true`：彻底关闭所有半透明与渐进磨砂，退回不透明 `Tokens.Colors.background` + 顶部物理 1px `Tokens.Colors.separator` 分界线，杜绝文字重影。
+///    - `reduceTransparency == true`：彻底关闭所有半透明与渐进磨砂，退回不透明 `palette.background.color` + 顶部物理 1px `palette.separator.color` 分界线，杜绝文字重影。
 struct BottomEdgeEffectBackdrop: View {
     /// 业务层是否允许启用模糊/渐进隐没效果，默认 `true`。
     let enableBlur: Bool
 
+    // 护边与根画布共用同一主题：OLED 的黑位是 #000000，不能再使用旧令牌的 #131313。
+    @Environment(\.appPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -57,10 +59,10 @@ struct BottomEdgeEffectBackdrop: View {
         case .opaqueFallback:
             // 降低透明度开启时：改用 100% 不透明背景铺满至 Home Indicator，并在底栏上沿画一条物理 1px 分界线。
             ZStack(alignment: .top) {
-                Tokens.Colors.background
+                palette.background.color
                     .ignoresSafeArea(.container, edges: .bottom)
                 Rectangle()
-                    .fill(Tokens.Colors.separator)
+                    .fill(palette.separator.color)
                     .frame(height: Tokens.Separator.hairlineWidth(displayScale: displayScale))
             }
             .allowsHitTesting(false)
@@ -70,9 +72,9 @@ struct BottomEdgeEffectBackdrop: View {
             // 这里仅在底栏及 Home Indicator 背后叠加极轻的背景柔渐隐护边，增强胶囊文字可读性。
             LinearGradient(
                 stops: [
-                    .init(color: Tokens.Colors.background.opacity(0.0), location: 0.00),
-                    .init(color: Tokens.Colors.background.opacity(0.18), location: 0.45),
-                    .init(color: Tokens.Colors.background.opacity(0.55), location: 1.00),
+                    .init(color: palette.background.color.opacity(0.0), location: 0.00),
+                    .init(color: palette.background.color.opacity(0.18), location: 0.45),
+                    .init(color: palette.background.color.opacity(0.55), location: 1.00),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -100,7 +102,7 @@ struct BottomEdgeEffectBackdrop: View {
 
                 LinearGradient(
                     stops: AppScrollEdgeEffectMetrics.scrimGradientStops.map {
-                        Gradient.Stop(color: Tokens.Colors.background.opacity($0.opacity), location: $0.location)
+                        Gradient.Stop(color: palette.background.color.opacity($0.opacity), location: $0.location)
                     },
                     startPoint: .top,
                     endPoint: .bottom
