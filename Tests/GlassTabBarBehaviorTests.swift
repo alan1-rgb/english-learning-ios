@@ -118,10 +118,15 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         func alpha(_ x: Int, _ y: Int) -> UInt8 {
             data[y * stride + x * 4 + 3]
         }
-        XCTAssertGreaterThan(alpha(93, 0), 0) // 顶边
-        XCTAssertGreaterThan(alpha(93, 185), 0) // 底边
-        XCTAssertGreaterThan(alpha(0, 93), 0) // 左端
-        XCTAssertGreaterThan(alpha(185, 93), 0) // 右端
+        // 白色预乘 alpha 覆盖纯黑时 R′=G′=B′=alpha；门槛 40 高于计划的 ΔY′≥24 下限。
+        XCTAssertGreaterThanOrEqual(alpha(93, 0), 40) // 顶边
+        XCTAssertGreaterThanOrEqual(alpha(93, 185), 40) // 底边
+        XCTAssertGreaterThanOrEqual(alpha(0, 93), 40) // 左端
+        XCTAssertGreaterThanOrEqual(alpha(185, 93), 40) // 右端
+        XCTAssertGreaterThan(alpha(28, 28), 24) // 左上圆弧
+        XCTAssertGreaterThan(alpha(157, 28), 24) // 右上圆弧
+        XCTAssertGreaterThan(alpha(28, 157), 24) // 左下圆弧
+        XCTAssertGreaterThan(alpha(157, 157), 24) // 右下圆弧
         XCTAssertEqual(alpha(93, 93), 0) // 中心不应被整块泛灰
     }
 
