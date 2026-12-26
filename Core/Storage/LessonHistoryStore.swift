@@ -96,6 +96,13 @@ final class LessonHistoryStore: ObservableObject {
         select(nil)
     }
 
+    /// 在创建课文服务时固定账号命名空间。即使以后切换账号，旧请求也只能写回原来的键。
+    /// 完成时间与“最近打开”分开保存，不能因为又打开了一次课文就改写完成时间。
+    var completionDates: LessonCompletionDates? {
+        guard let accountKey = accountKey else { return nil }
+        return LessonCompletionDates(defaults: defaults, accountKey: accountKey)
+    }
+
     func record(_ lesson: LessonDetail, generation expectedGeneration: UUID) {
         // 服务在创建时捕获代次；旧课文请求迟到或旧页面重新出现时，不能写入新账号。
         guard generation == expectedGeneration, let key = accountKey else { return }
@@ -116,5 +123,20 @@ final class LessonHistoryStore: ObservableObject {
 
     private static func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// 只记录本机得到服务器确认的完成事件，不存账号明文、课文内容或播放位置。
+struct LessonCompletionDates {
+    let defaults: UserDefaults
+    let accountKey: String
+
+    subscript(lessonId: String, version: Int) -> Date? {
+        get { defaults.object(forKey: "\(accountKey):completed:\(lessonId):\(version)") as? Date }
+        nonmutating set {
+            let key = "\(accountKey):completed:\(lessonId):\(version)"
+            if let date = newValue { defaults.set(date, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
+        }
     }
 }

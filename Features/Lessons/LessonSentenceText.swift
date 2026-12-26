@@ -5,7 +5,7 @@ import UIKit
 struct LessonSentenceText: View {
     let presentation: LessonSentencePresentation
     let index: Int
-    let comfortable: Bool
+    var current = false
     let largeText: Bool
     var selectedWord: LessonLookupWord? = nil
     var lookupIsPresented = false
@@ -18,11 +18,10 @@ struct LessonSentenceText: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        // 大字号与舒适排版可以叠加。仅当外层环境未达到 .xxxLarge（如独立预览或单测）时才手动补齐大字号倍率。
+        // 大字号只补足外层尚未缩放的场景；已由动态字号环境放大时不再乘第二次倍率。
         let largeScale: CGFloat = (largeText && dynamicTypeSize < .xxxLarge) ? (20.0 / 16) : 1
-        let size = baseSize * largeScale * (comfortable ? 1.12 : 1)
-        LessonInteractiveText(presentation: presentation, index: index,
-                              englishSize: size * 1.12, translationSize: size * 0.9,
+        LessonInteractiveText(presentation: presentation, index: index, current: current,
+                              englishSize: baseSize * largeScale, translationSize: baseSize * largeScale * (14.0 / 16),
                               selectedWord: selectedWord, lookupIsPresented: lookupIsPresented,
                               selectSentence: selectSentence, lookup: lookup, closeLookup: closeLookup)
     }
@@ -32,6 +31,7 @@ struct LessonSentenceText: View {
 struct LessonInteractiveText: UIViewRepresentable {
     let presentation: LessonSentencePresentation
     let index: Int
+    var current = false
     let englishSize: CGFloat
     let translationSize: CGFloat
     var selectedWord: LessonLookupWord? = nil
@@ -77,22 +77,27 @@ struct LessonInteractiveText: UIViewRepresentable {
         // 段落只指定最小高度，让大字和中文回退字体可以继续撑高。换行跟在英文后，
         // 因此 UTF-16 字符位置和查词用的原始英文保持一致。
         let translation = presentation.translation ?? presentation.placeholder
+        // 当前句两种语言同步强调；用字重和字色表达播放位置，不增加图标或背景装饰。
+        let englishColor = current ? UIColor(Tokens.Colors.primary) : UIColor(Tokens.Colors.textPrimary)
         if !english.isEmpty {
             let style = NSMutableParagraphStyle()
-            style.minimumLineHeight = englishSize * 1.5
-            style.paragraphSpacing = translation == nil ? 0 : 4
+            style.minimumLineHeight = englishSize * 1.42
+            style.paragraphSpacing = presentation.english != nil && presentation.translation != nil ? 3 : 0
             result.append(NSAttributedString(string: english + (translation == nil ? "" : "\n"), attributes: [
-                .font: UIFont.systemFont(ofSize: englishSize), .paragraphStyle: style,
-                .foregroundColor: UIColor(Tokens.Colors.textPrimary)
+                .font: UIFont.systemFont(ofSize: englishSize, weight: current ? .bold : .regular),
+                .paragraphStyle: style, .foregroundColor: englishColor
             ]))
         }
         if let translation = translation {
             let style = NSMutableParagraphStyle()
-            style.minimumLineHeight = translationSize * 1.45
+            style.minimumLineHeight = translationSize * 1.38
             let text = presentation.placeholder == nil ? translation : "\(index + 1). \(translation)"
+            let translationColor = current
+                ? UIColor(Tokens.Colors.primary)
+                : UIColor(red: 122.0 / 255, green: 134.0 / 255, blue: 153.0 / 255, alpha: 1)
             result.append(NSAttributedString(string: text, attributes: [
-                .font: UIFont.systemFont(ofSize: translationSize), .paragraphStyle: style,
-                .foregroundColor: UIColor(Tokens.Colors.textPrimary).withAlphaComponent(0.75)
+                .font: UIFont.systemFont(ofSize: translationSize, weight: current ? .bold : .regular),
+                .paragraphStyle: style, .foregroundColor: translationColor
             ]))
         }
         return result

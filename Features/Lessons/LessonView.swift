@@ -206,13 +206,9 @@ private struct LessonPage: View {
     }
 
     var body: some View {
-        // 舒适排版直接绑定到账号本机偏好，实现设置页、课文顶栏与阅读偏好抽屉三处实时双向同步。
+        // 正文固定使用计划定义的紧凑字号；账号的大字号偏好仍由 preferences 单独控制。
         LessonReaderContent(model: model, preferences: session.readingPreferences,
                             navigation: navigation, courseTitle: courseTitle, service: service,
-                            comfortable: Binding(
-                                get: { session.readingPreferences.comfortableReading },
-                                set: { session.readingPreferences.comfortableReading = $0 }
-                            ),
                             entryBlindMode: $entryBlindMode)
     }
 }
@@ -240,7 +236,6 @@ private struct LessonReaderContent: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let courseTitle: String
     let service: LessonsService
-    @Binding var comfortable: Bool
     @Binding var entryBlindMode: Bool?
 
     // 目录和历史仍用账号偏好。专项入口传入的 true / false 在首次绘制时就生效，避免先显示原文。
@@ -252,15 +247,21 @@ private struct LessonReaderContent: View {
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                LessonHeaderView(model: model, preferences: preferences, comfortable: $comfortable,
-                                 openDictation: { openDictation() }, openOptions: { panels.active = .options },
-                                 onCompleted: { notify("本课已完成，已更新学习统计") },
-                                 entryBlindMode: blindBinding)
+                LessonHeaderView(model: model, preferences: preferences, navigation: navigation,
+                                 courseTitle: courseTitle,
+                                 openPractice: {
+                    guard let lesson = model.lesson,
+                          lesson.sentences.indices.contains(model.currentSentenceIndex) else { return }
+                    panels.practice(model.currentSentenceIndex, model: model)
+                                 },
+                                 openPrevious: { selectNeighbor(navigation.previous) },
+                                 openNext: { selectNeighbor(navigation.next) },
+                                 blindMode: blindBinding,
+                                 undoCompletion: { Task { await model.markCompleted(false) } })
                     .disabled(panels.active != nil)
                 lessonContent
-                LessonPlayerControls(model: model, navigation: navigation, audio: model.audio,
-                                     lookAhead: preferences.lookAhead, autoNext: preferences.autoNext,
-                                     showSentences: { panels.active = .sentences },
+                LessonPlayerControls(model: model, audio: model.audio, lookAhead: preferences.lookAhead,
+                                     autoNext: preferences.autoNext,
                                      showSpeed: { panels.active = .speed }, onLoopChange: loopChanged)
                     // 阅读页占用根导航的完整安全区；这里只补到原型小屏 12pt 的最小底边距。
                     .padding(.bottom, geometry.size.width <= 540 ? max(0, 12 - geometry.safeAreaInsets.bottom) : 0)
@@ -339,6 +340,10 @@ private struct LessonReaderContent: View {
             toast = nil
         }
         .onChange(of: model.lesson?.version) { _ in closePanel() }
+        .onChange(of: model.lessonId) { _ in closePanel() }
+        .onChange(of: model.showsCompletionUndo) { shown in
+            if shown { toast = nil }
+        }
         .onChange(of: preferences.lessonLanguage) { _ in closePanel() }
         .onChange(of: preferences.autoNext) { _ in model.suspend() }
         .onChange(of: preferences.readingSpeed) { speed in
@@ -407,13 +412,8 @@ private struct LessonReaderContent: View {
                         panels.practice(source.sentenceIndex, model: model, initial: .explanation)
                     })
                 }
-            case .sentences, .speed, .options:
-                LessonReaderOptions(model: model, audio: model.audio, preferences: preferences,
-                                    comfortable: $comfortable, panels: panels, lesson: lesson,
-                                    loopChanged: loopChanged, settings: {
-                    closePanel()
-                    navigateReader(to: .settings)
-                }, entryBlindMode: blindBinding)
+            case .speed:
+                LessonSpeedOptions(model: model, audio: model.audio, preferences: preferences, panels: panels)
             }
         }
     }
@@ -479,7 +479,6 @@ private struct LessonReaderContent: View {
                 .onChange(of: preferences.lessonLanguage) { _ in center(proxy, available: viewport.size.height) }
                 .onChange(of: blindMode) { _ in center(proxy, available: viewport.size.height) }
                 .onChange(of: preferences.largeText) { _ in center(proxy, available: viewport.size.height) }
-                .onChange(of: comfortable) { _ in center(proxy, available: viewport.size.height) }
                 .onChange(of: typeSize) { _ in center(proxy, available: viewport.size.height) }
             }
         }
@@ -600,17 +599,10 @@ private struct LessonReaderContent: View {
             .padding(.bottom, Tokens.Spacing.sm)
             .accessibilityIdentifier("lesson.offlineNotice")
         }
-        LessonHeaderFlowLayout {
-            if let position = navigation.lessons.firstIndex(where: { $0.id == lesson.id }) {
-                Text(courseTitle.isEmpty ? "第 \(position + 1) 课" : "第 \(position + 1) 课 · \(courseTitle)")
-            } else if !courseTitle.isEmpty { Text(courseTitle) }
-            Text("点词查义 · ✦ 练习")
-        }
-        .font(.footnote).padding(.horizontal, 8).padding(.bottom, 14)
         if lesson.sentences.isEmpty { Text("暂无课文内容。") }
-        LessonSentenceList(model: model, preferences: preferences, lesson: lesson, comfortable: comfortable,
+        LessonSentenceList(model: model, preferences: preferences, lesson: lesson,
                            lookupSelection: panels.lookup, onLookup: { panels.lookUp($0, model: model) },
-                           onPractice: { panels.practice($0, model: model) }, closeLookup: closePanel)
+                           closeLookup: closePanel)
         LessonGrammarPointsView(lessonId: lesson.id, service: service)
         if let notice = model.speaking.capabilityMessage {
             Text(notice).foregroundStyle(palette.textPrimary.color)
@@ -618,6 +610,15 @@ private struct LessonReaderContent: View {
                 .disabled(model.speaking.isChecking)
         }
         ExamplesCapabilityView(model: model.examples)
+    }
+
+    /// 目录模型只会返回真实相邻课文；切换前先结束旧页，再更新导航标识。
+    private func selectNeighbor(_ lesson: LessonSummary?) {
+        guard let lesson = lesson else { return }
+        guard lesson.id == navigation.previous?.id || lesson.id == navigation.next?.id else { return }
+        closePanel()
+        model.deactivate()
+        navigation.select(lesson.id)
     }
 
     private func openDictation(index: Int? = nil) {

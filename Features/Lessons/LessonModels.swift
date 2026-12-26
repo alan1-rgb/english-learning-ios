@@ -98,6 +98,11 @@ struct LessonProgress: Codable, Equatable {
     let sentenceIndex: Int
     let positionMs: Int
     let completed: Bool
+
+    /// 完成状态按正文版本和布尔值确认。网络往返期间播放可能已经前进，不能等位置也相等。
+    func confirms(_ target: LessonProgress) -> Bool {
+        contentVersion == target.contentVersion && completed == target.completed
+    }
 }
 
 /// 课文正文详情快照；遵循 `Codable` 供 O2 经由 `OfflineCacheStore.saveLesson` / `loadLesson` 持久化。

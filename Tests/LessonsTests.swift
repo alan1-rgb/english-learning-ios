@@ -355,6 +355,21 @@ final class LessonContractTests: XCTestCase {
         XCTAssertEqual(harness.requests.count, 1)
     }
 
+    func testSaveRejectsResponseThatDidNotPersistRequestedCompletionTarget() async throws {
+        let harness = try NetworkTestHarness { _ in
+            lessonJSONResponse(#"{"contentVersion":3,"sentenceIndex":1,"positionMs":1500,"completed":true,"updatedAt":"2026-12-06T12:00:00Z"}"#)
+        }
+        let service = lessonsTestService(harness)
+        do {
+            try await service.saveProgress(lessonId: "10", progress: LessonProgress(
+                contentVersion: 3, sentenceIndex: 1, positionMs: 1_500, completed: false
+            ))
+            XCTFail("撤销请求不能把服务端仍为已完成的响应当作成功")
+        } catch APIError.invalidResponse {
+            XCTAssertEqual(harness.requests.count, 1)
+        }
+    }
+
     func testSessionChangePreventsDelayedSaveFromUsingNewAccount() async throws {
         let context = SessionContext()
         let harness = try NetworkTestHarness { _ in

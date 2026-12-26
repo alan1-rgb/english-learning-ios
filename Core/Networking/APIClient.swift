@@ -160,6 +160,15 @@ struct APIClient {
         path: String, method: HTTPMethod, body: Body,
         keyEncodingStrategy: JSONEncoder.KeyEncodingStrategy = .useDefaultKeys
     ) async throws {
+        _ = try await sendForData(path: path, method: method, body: body, keyEncodingStrategy: keyEncodingStrategy)
+    }
+
+    /// 有些 PUT 只返回 204，有些部署还会回传保存后的记录。把原始响应交给业务层，
+    /// 让它在有正文时校验写入结果，同时复用原有的编码、鉴权与 HTTP 错误处理。
+    func sendForData<Body: Encodable>(
+        path: String, method: HTTPMethod, body: Body,
+        keyEncodingStrategy: JSONEncoder.KeyEncodingStrategy = .useDefaultKeys
+    ) async throws -> Data {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = keyEncodingStrategy
         let data: Data
@@ -168,7 +177,7 @@ struct APIClient {
         } catch {
             throw APIError.encoding(error)
         }
-        _ = try await performData(path: path, method: method, queryItems: [], body: data)
+        return try await performData(path: path, method: method, queryItems: [], body: data)
     }
 
     /// 用公开的 URLSession 下载 API 携带 Bearer，AVPlayer 随后读取本机临时文件。

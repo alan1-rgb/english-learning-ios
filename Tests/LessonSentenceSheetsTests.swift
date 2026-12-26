@@ -132,14 +132,19 @@ final class LessonSentenceSheetsTests: XCTestCase {
         try await waitUntil("切句前 面板 已呈现", in: window) {
             self.presentedPanel(window) != nil
         }
-        await fulfillment(of: [started], timeout: 3)
+        // 先让 SwiftUI 的 .task 真正启动并进入可取消请求，再切换目标；只看到面板不等于请求已出发。
+        try await waitUntil("旧句子的自动请求开始", in: window) {
+            exampleRequests(harness).count == 1
+        }
+        await fulfillment(of: [started], timeout: 15)
 
         // 不先关闭 面板，直接改变生产模型目标，覆盖 .task(id: target) 的重新执行。
         examples.open(newTarget)
         try await waitUntil("新版第二句已经自动取得结果", in: window) {
-            examples.target == newTarget && examples.response?.status == "ready" && !examples.isGenerating
+            exampleRequests(harness).count == 2 && examples.target == newTarget &&
+                examples.response?.status == "ready" && !examples.isGenerating
         }
-        await fulfillment(of: [stopped], timeout: 3)
+        await fulfillment(of: [stopped], timeout: 15)
         // 旧视图捕获的 target 即使稍后再次执行，也不能清掉新结果或针对新句子多发请求。
         await examples.generateIfNeeded(for: oldTarget)
         XCTAssertEqual(examples.target, newTarget)
@@ -227,7 +232,7 @@ final class LessonSentenceSheetsTests: XCTestCase {
         }
     }
 
-    func testStarAndWordStopTTSAndPracticeKeepsReaderPosition() async throws {
+    func testWordAndPracticeStopTTSAndKeepReaderPosition() async throws {
         let script = SentenceSheetsHTTP([sentenceSheetsExamples(cached: true)])
         let harness = try NetworkTestHarness { request in
             switch request.url?.path {
@@ -267,18 +272,8 @@ final class LessonSentenceSheetsTests: XCTestCase {
         let position = lessonModel.positionMs
         let group = try XCTUnwrap(groups.first)
         let panels = LessonReaderPanels()
-        let star = LessonSentencePracticeButton(index: 1, current: false) {
-            panels.practice(1, model: lessonModel)
-        }
-        // 测试生产按钮标签在两种状态和辅助大字号下的实际尺寸，不能只看图标宽度。
-        for current in [false, true] {
-            let button = LessonSentencePracticeButton(index: 1, current: current, action: star.action)
-            let size = UIHostingController(rootView: button.dynamicTypeSize(.accessibility3))
-                .sizeThatFits(in: CGSize(width: 320, height: 200))
-            XCTAssertEqual(size.width, 44, accuracy: 0.5)
-            XCTAssertEqual(size.height, 44, accuracy: 0.5)
-        }
-        star.action()
+        // 练习入口由顶栏提供，直接验证现有面板路由仍按当前句索引打开。
+        panels.practice(1, model: lessonModel)
         XCTAssertFalse(reading.isReading)
         XCTAssertTrue(group.disposed)
         XCTAssertNil(reading.currentSentenceIndex)

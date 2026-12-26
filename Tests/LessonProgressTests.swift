@@ -162,6 +162,20 @@ final class LessonProgressSaverTests: XCTestCase {
         saver = nil
     }
 
+    func testCompletionWritesThePositionCapturedAtTheTapEvenWhenStatusWasAlreadySaved() async {
+        var snapshots: [LessonProgress] = []
+        let saver = LessonProgressSaver(delayNanoseconds: 60_000_000_000) { snapshots.append($0) }
+        let earlier = LessonProgress(contentVersion: 1, sentenceIndex: 0, positionMs: 100, completed: true)
+        let atTap = LessonProgress(contentVersion: 1, sentenceIndex: 0, positionMs: 350, completed: true)
+        saver.schedule(earlier)
+        let firstConfirmed = await saver.flushCompletion()
+        XCTAssertTrue(firstConfirmed)
+        saver.schedule(atTap)
+        let tapConfirmed = await saver.flushCompletion()
+        XCTAssertTrue(tapConfirmed)
+        XCTAssertEqual(snapshots, [earlier, atTap], "只要按下按钮时的位置没有保存，就必须把那一刻的快照送到服务器")
+    }
+
     func testCompletionConflictReportsFailureUntilVersionRefresh() async {
         let saver = LessonProgressSaver { _ in
             throw APIError.http(statusCode: 409, code: "CONTENT_VERSION_CONFLICT", message: nil)

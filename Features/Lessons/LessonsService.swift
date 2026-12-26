@@ -178,7 +178,7 @@ struct LessonsService {
         self.offlineCache = offlineCache
         self.offlineAudioCache = offlineCache.map { OfflineAudioCacheAdapter(store: $0) }
         self.client = client.scopedToCurrentSession()
-        progressStore = LessonProgressStore()
+        progressStore = LessonProgressStore(dates: history?.completionDates)
         speakingStore = LessonSpeakingStore()
         dictationStore = DictationSessionStore()
         readerSession = LessonReaderSession()
@@ -196,10 +196,7 @@ struct LessonsService {
     func progressSaver(lessonId: String) -> LessonProgressSaver {
         progressStore.saver(lessonId: lessonId) { [client] progress in
             // 只捕获客户端，不捕获 service/store，避免 store → saver → store 的强引用环。
-            try Self.validateID(lessonId)
-            try await client.sendIgnoringResponse(
-                path: "api/v1/me/lessons/\(lessonId)/progress", method: .put, body: progress
-            )
+            try await Self.putProgress(client: client, lessonId: lessonId, progress: progress)
         }
     }
 
@@ -677,10 +674,19 @@ struct LessonsService {
     }
 
     func saveProgress(lessonId: String, progress: LessonProgress) async throws {
-        try Self.validateID(lessonId)
-        try await client.sendIgnoringResponse(
+        try await Self.putProgress(client: client, lessonId: lessonId, progress: progress)
+    }
+
+    private static func putProgress(client: APIClient, lessonId: String, progress: LessonProgress) async throws {
+        try validateID(lessonId)
+        let data = try await client.sendForData(
             path: "api/v1/me/lessons/\(lessonId)/progress", method: .put, body: progress
         )
+        // 兼容原有的 204。后端返回 Progress 时必须确认目标值，不能把仍为 true 的回包当成撤销成功。
+        // updatedAt 是每次保存位置都会变的更新时间，并非完成时间，不能用它回填历史记录。
+        guard !data.isEmpty else { return }
+        let confirmed = try JSONDecoder().decode(LessonProgress.self, from: data)
+        guard confirmed.confirms(progress) else { throw APIError.invalidResponse }
     }
 
     private func pageQuery(afterId: String?) throws -> [URLQueryItem] {
