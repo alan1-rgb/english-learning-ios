@@ -56,6 +56,8 @@ FORCE_FULL_FILES: frozenset[str] = frozenset({
     ".github/workflows/ios-tests.yml",
     "Scripts/validate_scaffold.py",
     "Scripts/select_xctest_targets.py",
+    "Scripts/xctest_results.py",
+    "Scripts/run_xctest.sh",
     "Tests/MockURLProtocol.swift",
 })
 
@@ -577,6 +579,61 @@ def all_known_test_classes(inventory: Dict[str, List[str]]) -> Set[str]:
     for file_classes in inventory.values():
         classes.update(file_classes)
     return classes
+
+
+def split_full_suite(classes: Set[str], baseline: dict, sha: str) -> List[List[str]]:
+    """只拆同一提交真实跑过的无过滤全量。空列表表示维持原来的单机全量。"""
+    if (not sha or baseline.get("sha") != sha or baseline.get("unfiltered") is not True
+            or not isinstance(baseline.get("tools"), dict) or not baseline["tools"]):
+        return []
+    ids = baseline["ids"]
+    if len(classes) < 2 or len(ids) != baseline["total"] or len(ids) != len(set(ids)):
+        return []
+
+    # 文件名和测试类不是一一对应的。用实际方法 ID 反查类名，静态扫描漏类也不冒险分片。
+    counts = {name: 0 for name in classes}
+    for identifier in ids:
+        name, _, method = identifier.partition("/")
+        if name not in classes or not method:
+            return []
+        counts[name] += 1
+    if not all(counts.values()):
+        return []
+
+    # 优先用 xcresult 里各类的实测秒数。旧版 Xcode 缺耗时字段时，改用真实方法数估重。
+    durations = baseline.get("durations", {})
+    weights = {name: durations.get(name) or counts[name] for name in classes}
+    shards = [[], []]
+    loads = [0.0, 0.0]
+    for name in sorted(classes, key=lambda key: (-weights[key], key)):
+        lighter = 0 if loads[0] <= loads[1] else 1
+        shards[lighter].append(name)
+        loads[lighter] += weights[name]
+    left, right = map(set, shards)
+    if not left or not right or left & right or left | right != classes:
+        return []
+    return shards
+
+
+def prepare_shards(plan: dict, repo_root: Path, baseline_file: Path) -> None:
+    """只在手动 full 调用。基线缺失、损坏或不匹配时本轮自己建立基线，不跑残缺的过滤集。"""
+    if plan["mode"] != "full" or plan["parallel_workers"] != "1":
+        raise ValueError("两片实验只支持手动 full 且 parallel_workers=1。")
+    inventory = scan_test_inventory(repo_root)
+    classes = all_known_test_classes(inventory)
+    try:
+        baseline = json.loads(baseline_file.read_text(encoding="utf-8"))
+        shards = split_full_suite(classes, baseline, plan["head_ref"])
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        shards = []
+    if not shards or len(classes) != sum(map(len, inventory.values())):
+        plan["reason"] += " 无可信同 SHA 基线或类清单，本次回退单机无过滤全量。"
+        return
+    # 不改 full 的 selected_test_classes 和 only_testing_args；只有实验矩阵才读取额外参数文件。
+    plan["shards"] = shards
+    plan["baseline_ids"] = sorted(baseline["ids"])
+    plan["baseline_tools"] = baseline["tools"]
+    plan["reason"] = f"手动 full 两片实验，按同 SHA 基线的 {len(baseline['ids'])} 个测试 ID 验收。"
 
 
 def parse_git_name_status_z(raw_output: str) -> List[ChangedEntry]:
@@ -1146,6 +1203,8 @@ def write_github_outputs(
     single_line_reason = " ".join(str(plan["reason"]).splitlines()).strip()
     pairs = {
         "scope": str(plan["scope"]),
+        # 动态矩阵：只有通过基线核对后才返回两个编号，PR 或回退时始终只有一台机器。
+        "matrix": "[1,2]" if plan.get("shards") else "[1]",
         # 布尔值统一输出小写 true/false，方便 GitHub Actions 表达式直接比较
         "skip_xctest": "true" if plan.get("skip_xctest") else "false",
         "test_class_count": str(plan["test_class_count"]),
@@ -1195,6 +1254,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--only-testing",
         default="",
         help="仅 --mode custom 时生效：逗号分隔的 XCTestCase 类名列表",
+    )
+    parser.add_argument(
+        "--shard-baseline", type=Path,
+        help="仅手动 full 两片实验传入：同 SHA 的无过滤测试清单路径，缺失时先建单机基线",
     )
     parser.add_argument(
         "--parallel-workers",
@@ -1264,6 +1327,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             head_ref=args.head_ref,
             parallel_workers=args.parallel_workers,
         )
+        if args.shard_baseline is not None:
+            prepare_shards(plan, repo_root, args.shard_baseline)
     except ValueError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
@@ -1280,6 +1345,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     only_testing_args: List[str] = list(plan["only_testing_args"])  # type: ignore[arg-type]
     args_text = "\n".join(only_testing_args) + ("\n" if only_testing_args else "")
     args.args_file.write_text(args_text, encoding="utf-8")
+    # 每片独立写入文件，避免在 shell 中拼接参数或误读原本为空的 full 参数文件。
+    for index, names in enumerate(plan.get("shards", []), start=1):
+        path = args.args_file.with_name(f"only-testing-args-{index}.txt")
+        path.write_text("".join(f"-only-testing:{TEST_TARGET_NAME}/{name}\n" for name in names), encoding="utf-8")
 
     # 3. 写出 GITHUB_OUTPUT（如显式传入或处于 GitHub Actions 环境中）
     github_output_path = args.github_output
