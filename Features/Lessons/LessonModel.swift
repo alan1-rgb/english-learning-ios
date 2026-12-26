@@ -17,13 +17,18 @@ final class LessonModel: ObservableObject {
     @Published private(set) var currentSentenceIndex = 0
     @Published private(set) var highlightedSentenceIndex: Int?
     /// 当前音频播放毫秒位置（仅供进度保存、单句循环边界计算与单测读取）：
-    /// 全仓库没有任何 SwiftUI 视图直接渲染 `LessonModel.positionMs`（底部播放器只显示句号），
+    /// 全仓库没有任何 SwiftUI 视图直接渲染 `LessonModel.positionMs`（时间标签直接观察 audio），
     /// 去掉 `@Published` 可避免每 250ms 播放 tick 无意义重绘整棵 `LessonReaderContent` 视图树。
     private(set) var positionMs = 0
     @Published private(set) var completed = false
     // completed 立即保留用户意图；另外两项区分保存中和待重试，避免把网络失败伪装成已同步。
     @Published private(set) var isSavingCompletion = false
     @Published private(set) var completionErrorMessage: String?
+    // 只有手动标记得到确认才给出撤销机会；提示任务与循环提示互不取消。
+    @Published private(set) var showsCompletionUndo = false
+    private var undoTimer: Task<Void, Never>?
+    var completedAt: Date? { saver.completedAt }
+    private(set) var completionTarget = true
     private var audioSentenceEndMs: Int?
     // 服务端允许句子时间重叠，单靠时间反查会总是命中较早一句；显式记住循环句的身份。
     private var audioLoopSentenceIndex: Int?
@@ -271,8 +276,10 @@ final class LessonModel: ObservableObject {
             CrashLogStore.shared.recordBreadcrumb("lesson:open")
             // 正文成功打开后立即写历史；失败或离页的请求不会制造虚假的浏览记录。
             service.recordOpened(lesson)
-            saver.prepare(contentVersion: lesson.version)
             let progress = lesson.restoredProgress
+            clearCompletionUndo()
+            isSavingCompletion = false
+            saver.restore(progress, offline: opened.isOfflineFallback)
             currentSentenceIndex = progress.sentenceIndex
             positionMs = progress.positionMs
             completed = progress.completed
@@ -298,20 +305,43 @@ final class LessonModel: ObservableObject {
         startAudioLoading()
     }
 
-    /// 手动完成仍进入原有串行队列，保证较慢的旧 completed=false 请求不会在最后覆盖它。
-    func markCompleted() async {
+    /// 菜单取消和提示里的撤销都传 false。失败后保留原目标，重试不再对它取反。
+    /// 不暂停、不 seek：采集当前阅读位置即可，不能把播放头拉回标记完成时的旧位置。
+    func markCompleted(_ target: Bool = true) async {
         guard isActive, !isLoading, !isSavingCompletion,
-              !completed || completionErrorMessage != nil,
+              completed != target || completionErrorMessage != nil,
               let lesson = lesson, lesson.sentences.indices.contains(currentSentenceIndex) else { return }
+        clearCompletionUndo()
+        completionTarget = target
+        completed = target
+        scheduleProgress()
+        await confirmCompletion(target, manual: true, version: lesson.version, generation: activationGeneration)
+    }
+
+    private func confirmCompletion(_ target: Bool, manual: Bool, version: Int, generation: UUID) async {
+        guard isActive, activationGeneration == generation, lesson?.version == version else { return }
         isSavingCompletion = true
         completionErrorMessage = nil
-        completed = true
-        scheduleProgress()
-        let saved = await saver.flushCompletion()
+        let saved = await saver.flushCompletion(target)
+        // 同一页面也可能退出后重新激活；旧请求可以完成保存，但不能给新页面弹提示。
+        guard isActive, activationGeneration == generation, lesson?.version == version else { return }
         isSavingCompletion = false
-        if !saved {
+        guard saved else {
             completionErrorMessage = "完成状态尚未同步，请重试；若正文已更新，请刷新课文后重新标记。"
+            return
         }
+        guard manual, target, !Task.isCancelled else { return }
+        showsCompletionUndo = true
+        undoTimer = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+            self?.showsCompletionUndo = false
+        }
+    }
+
+    private func clearCompletionUndo() {
+        undoTimer?.cancel()
+        undoTimer = nil
+        showsCompletionUndo = false
     }
 
     func selectSentence(_ index: Int, lookAhead: Bool = false, autoNext: Bool = false) {
@@ -431,6 +461,8 @@ final class LessonModel: ObservableObject {
         guard !reading.isReading || audio.isPlaying else { return }
         // 半屏使用独立原句播放器；正文的暂停采样或迟到 tick 都不能改动阅读位置。
         guard speaking.target == nil else { return }
+        // 只认“从终点之前到达终点”的边沿。恢复到末尾、撤销后的暂停采样都不是再次播完。
+        let wasBeforeEnd = positionMs < audio.durationMs
         positionMs = min(max(0, milliseconds), LessonProgress.maximumPositionMs)
         // 时间轴是半开区间；单句恰好停在相邻句起点时，仍保留刚读完的句子，不能误跳到下一句。
         let highlightPosition = audioSentenceEndMs.map { min(positionMs, max(0, $0 - 1)) } ?? positionMs
@@ -453,8 +485,14 @@ final class LessonModel: ObservableObject {
         if let index = index, currentSentenceIndex != index {
             currentSentenceIndex = index
         }
-        if audio.durationMs > 0, positionMs >= audio.durationMs, !completed {
+        if wasBeforeEnd, positionMs >= audio.durationMs, !completed, !isSavingCompletion,
+           completionErrorMessage == nil, lesson.sentences.indices.contains(currentSentenceIndex) {
+            // 同步保留自动完成意图，离页补存也能看到；确认结果走同一队列，但不弹手动撤销提示。
             completed = true
+            isSavingCompletion = true
+            Task { [activationGeneration] in
+                await confirmCompletion(true, manual: false, version: lesson.version, generation: activationGeneration)
+            }
         }
         scheduleProgress()
     }
@@ -466,6 +504,8 @@ final class LessonModel: ObservableObject {
         audio.pause()
         isActive = false
         activationGeneration = UUID()
+        clearCompletionUndo()
+        isSavingCompletion = false
         loadTask?.cancel()
         reading.deactivate()
         examples.deactivate()

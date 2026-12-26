@@ -5,9 +5,15 @@ import Foundation
 final class LessonProgressStore {
     private var savers: [String: LessonProgressSaver] = [:]
 
+    private let dates: LessonCompletionDates?
+
+    init(dates: LessonCompletionDates? = nil) {
+        self.dates = dates
+    }
+
     func saver(lessonId: String, save: @escaping (LessonProgress) async throws -> Void) -> LessonProgressSaver {
         if let saver = savers[lessonId] { return saver }
-        let saver = LessonProgressSaver(save: save)
+        let saver = LessonProgressSaver(lessonId: lessonId, dates: dates, save: save)
         savers[lessonId] = saver
         return saver
     }
@@ -24,8 +30,16 @@ final class LessonProgressSaver {
     private var worker: Task<Bool, Never>?
     private var isInvalidated = false
 
-    init(delayNanoseconds: UInt64 = 3_000_000_000,
+    // 由队列而不是页面记录时间：离页后的补存、自动重试也可能是第一次真正成功的写入。
+    private let lessonId: String
+    private let dates: LessonCompletionDates?
+    private var confirmedCompleted = false
+    private(set) var completedAt: Date?
+
+    init(delayNanoseconds: UInt64 = 3_000_000_000, lessonId: String = "", dates: LessonCompletionDates? = nil,
          save: @escaping (LessonProgress) async throws -> Void) {
+        self.lessonId = lessonId
+        self.dates = dates
         self.delayNanoseconds = delayNanoseconds
         self.save = save
     }
@@ -60,23 +74,36 @@ final class LessonProgressSaver {
         return !isInvalidated && latest == saved
     }
 
-    /// 手动完成只等待 completed=true 被确认，不追赶播放期间不断产生的新位置。
-    /// 后续 tick 仍由原来的节流窗口保存；否则慢网络下 flush 的排空循环可能永远追不上播放器。
-    func flushCompletion() async -> Bool {
-        guard let target = latest, target.completed, !isInvalidated else { return false }
+    /// 标记和撤销都排在旧请求之后。先留住按下按钮时的快照，后续 tick 只更新 latest，
+    /// 不让持续播放把这次操作拖成永远排不完的队列。
+    func flushCompletion(_ completed: Bool = true) async -> Bool {
+        guard let target = latest, target.completed == completed, !isInvalidated else { return false }
         cancelTimer()
         if let worker = worker { _ = await worker.value }
-        guard !isInvalidated else { return false }
-        // 在途请求可能已经保存了同版本的完成标记；之后的位置请求失败不应否定这次完成。
-        if saved?.contentVersion == target.contentVersion, saved?.completed == true {
-            // 完成已被自动重试保存，但当前位置可能还没保存；恢复刚才取消的节流窗口。
-            if let latest = latest, latest != saved { schedule(latest) }
-            return true
+        guard !isInvalidated, latest?.confirms(target) == true else { return false }
+        if saved != target {
+            cancelTimer()
+            guard await persistLatest(snapshot: target) else { return false }
         }
-        guard latest?.contentVersion == target.contentVersion, latest?.completed == true else { return false }
-        cancelTimer()
-        // persistLatest 仍使用同一个 worker 串行提交，并为请求期间新增的位置安排正常节流。
-        return await persistLatest()
+        // 另一条离页补存路径也可能刚好接管了 worker；完成操作必须写入按下按钮时的完整位置快照。
+        if let latest = latest, latest != saved { schedule(latest) }
+        return !isInvalidated && saved == target
+    }
+
+    /// GET 已经给出了初始状态，不能把“第一次见到 completed=true”当成刚刚完成。
+    /// 只有在线读到未完成时才能清除旧时间；离线缓存可能早于本机最后一次 PUT。
+    func restore(_ progress: LessonProgress, offline: Bool) {
+        let sameVersion = latest?.contentVersion == progress.contentVersion
+        prepare(contentVersion: progress.contentVersion)
+        if !offline && !isInvalidated {
+            // 同版本也可能已在别处取消。不能用上一次会话的 saved 跳过本次标记请求。
+            latest = nil
+            saved = nil
+        }
+        confirmedCompleted = progress.completed
+        if !offline && !progress.completed { dates?[lessonId, progress.contentVersion] = nil }
+        let local = dates?[lessonId, progress.contentVersion] ?? (sameVersion ? completedAt : nil)
+        completedAt = progress.completed ? local : nil
     }
 
     /// 读取新正文前先 flush，随后才调用本方法。版本改变时解除 409 停写状态并丢弃旧快照。
@@ -86,11 +113,13 @@ final class LessonProgressSaver {
         latest = nil
         saved = nil
         isInvalidated = false
+        confirmedCompleted = false
+        completedAt = nil
     }
 
-    private func persistLatest() async -> Bool {
+    private func persistLatest(snapshot requested: LessonProgress? = nil) async -> Bool {
         if let worker = worker { return await worker.value }
-        guard !isInvalidated, let snapshot = latest, snapshot != saved else { return true }
+        guard !isInvalidated, let snapshot = requested ?? latest, snapshot != saved else { return true }
         let task = Task { [self] in
             defer {
                 worker = nil
@@ -99,6 +128,12 @@ final class LessonProgressSaver {
             }
             do {
                 try await save(snapshot)
+                // 只在服务器确认状态翻转时记时。历史已完成但时间未知时，普通位置 PUT 不补时间。
+                if confirmedCompleted != snapshot.completed {
+                    confirmedCompleted = snapshot.completed
+                    completedAt = snapshot.completed ? Date() : nil
+                    dates?[lessonId, snapshot.contentVersion] = completedAt
+                }
                 saved = snapshot
                 return true
             } catch APIError.http(let status, _, _) where status == 409 {

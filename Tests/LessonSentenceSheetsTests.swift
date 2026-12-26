@@ -227,7 +227,7 @@ final class LessonSentenceSheetsTests: XCTestCase {
         }
     }
 
-    func testStarAndWordStopTTSAndPracticeKeepsReaderPosition() async throws {
+    func testWordAndPracticeStopTTSAndKeepReaderPosition() async throws {
         let script = SentenceSheetsHTTP([sentenceSheetsExamples(cached: true)])
         let harness = try NetworkTestHarness { request in
             switch request.url?.path {
@@ -267,18 +267,8 @@ final class LessonSentenceSheetsTests: XCTestCase {
         let position = lessonModel.positionMs
         let group = try XCTUnwrap(groups.first)
         let panels = LessonReaderPanels()
-        let star = LessonSentencePracticeButton(index: 1, current: false) {
-            panels.practice(1, model: lessonModel)
-        }
-        // 测试生产按钮标签在两种状态和辅助大字号下的实际尺寸，不能只看图标宽度。
-        for current in [false, true] {
-            let button = LessonSentencePracticeButton(index: 1, current: current, action: star.action)
-            let size = UIHostingController(rootView: button.dynamicTypeSize(.accessibility3))
-                .sizeThatFits(in: CGSize(width: 320, height: 200))
-            XCTAssertEqual(size.width, 44, accuracy: 0.5)
-            XCTAssertEqual(size.height, 44, accuracy: 0.5)
-        }
-        star.action()
+        // 练习入口由顶栏提供，直接验证现有面板路由仍按当前句索引打开。
+        panels.practice(1, model: lessonModel)
         XCTAssertFalse(reading.isReading)
         XCTAssertTrue(group.disposed)
         XCTAssertNil(reading.currentSentenceIndex)
