@@ -28,7 +28,7 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     /// 延迟 50ms 确认无新页面请求隐藏后再恢复显示，既消除转场抖动，又保证正常返回目录时无感知恢复底栏。
     @State private var restoreBarTask: Task<Void, Never>?
     /// 实时测得的底栏本体高度（单位 pt）：
-    /// - 支持常规 73pt 悬浮底栏、测试夹具自定义高度（如 58pt / 62pt）以及 Dynamic Type 辅助大字号自动撑高；
+    /// - 支持常规 69pt 悬浮底栏、测试夹具自定义高度（如 58pt / 62pt）以及 Dynamic Type 辅助大字号自动撑高；
     /// - 底栏因键盘或阅读页暂时隐藏时保留最近测量值，恢复显示首帧即可零延迟同步底部安全区。
     @State private var measuredBarHeight: CGFloat = 0
     /// 标记当前 `content` 子树中是否已由 UIKit 容器桥接接管底部安全区：
@@ -242,7 +242,7 @@ extension EnvironmentValues {
         set { self[RootTabSafeBottomKey.self] = newValue }
     }
 
-    /// 根容器当前生效的悬浮底栏占高（单位 pt）：底栏显示时等于实测高度（常规 73pt），
+    /// 根容器当前生效的悬浮底栏占高（单位 pt）：底栏显示时等于实测高度（常规 69pt），
     /// 键盘弹出或阅读页隐藏底栏时自动归零。
     var rootTabBarBottomInset: CGFloat {
         get { self[RootTabBarBottomInsetKey.self] }
