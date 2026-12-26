@@ -540,7 +540,7 @@ final class GlassTabBarBehaviorTests: XCTestCase {
                     .environment(\.colorScheme, scheme)
                 let image = try XCTUnwrap(ImageRenderer(content: dock).cgImage)
                 let context = try XCTUnwrap(CGContext(data: nil, width: 600, height: 73, bitsPerComponent: 8,
-                    bytesPerRow: 600, space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+                    bytesPerRow: 600, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
                 context.draw(image, in: CGRect(x: 0, y: 0, width: 600, height: 73))
                 let alpha = UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: 600 * 73)
                 XCTAssertTrue(alpha.contains { $0 > 0 }, "防止空白渲染产生假通过")
