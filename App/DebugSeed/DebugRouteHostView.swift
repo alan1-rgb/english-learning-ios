@@ -12,6 +12,15 @@ struct DebugRouteHostView: View {
     let runtime: DebugSeedRuntime
 
     var body: some View {
+        // 只在离线宿主显式请求时替换页面。普通截图路由仍走下面的真实业务视图。
+        if ProcessInfo.processInfo.arguments.contains("-G1Fixture") {
+            DebugGlassFixture()
+        } else {
+            routeContent
+        }
+    }
+
+    @ViewBuilder private var routeContent: some View {
         switch runtime.launch.route {
         case .login:
             // login 路由在 AuthRootView 的 .signedOut 阶段已经直接渲染 LoginView，此处仅作完备性兜底。
@@ -99,6 +108,115 @@ struct DebugRouteHostView: View {
         default:
             DebugDetailRouteShell(runtime: runtime, route: runtime.launch.route)
         }
+    }
+}
+
+/// 在同一位置比较空栏、五项栏和无透镜参考图；不挂 Dock 背衬，以免把渐隐误算成边光。
+struct DebugGlassFixture: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+    @Environment(\.accessibilityReduceTransparency) private var reduced
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var selection: AppTab = .home
+    var arguments = ProcessInfo.processInfo.arguments
+
+    var body: some View {
+        RootTabLayout {
+            NavigationStack {
+                if arguments.contains("-G1Grid") {
+                    DebugGlassGrid(dark: scheme == .dark).ignoresSafeArea()
+                } else {
+                    (scheme == .dark ? Color.black : Color.white).ignoresSafeArea()
+                }
+            }
+        } bar: {
+            Group {
+                if arguments.contains("-G1Reference") {
+                    Color.clear.frame(height: Tokens.TabBar.capsuleHeight)
+                } else if arguments.contains("-G1Empty") {
+                    Color.clear.frame(height: Tokens.TabBar.capsuleHeight).appGlassCapsule()
+                } else {
+                    CapsuleTabBar(selection: $selection)
+                }
+            }
+            .frame(maxWidth: Tokens.TabBar.maxWidth)
+            .padding(.horizontal, Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count))
+            .padding(.top, Tokens.TabBar.topSpacing)
+        }
+        .overlay(alignment: .top) {
+            // 按钮处于源容器之外，诊断信息只进控制台，不把字或计数器画在采样带上。
+            Button("首末切换") { selection = selection == .home ? .me : .home }
+        }
+        .onAppear {
+            #if compiler(>=6.2)
+            let compiler = ">=6.2"
+            #else
+            let compiler = "<6.2"
+            #endif
+            let mode = GlassSurfacePolicy.resolve(reduceTransparency: reduced,
+                                                  tintAlpha: GlassSurfacePolicy.defaultTintAlpha(for: scheme))
+            print("G1 iOS=\(UIDevice.current.systemVersion) Swift=\(compiler) scale=\(scale) mode=\(mode) " +
+                  "sampling=\(GlassExperiment.sampling && !still && mode == .regularMaterial) " +
+                  "legacy=\(GlassExperiment.legacy) rim=\(GlassExperiment.highlights) displacement=\(GlassExperiment.displacement)")
+        }
+    }
+}
+
+/// 使用真正的 UIScrollView：只移动内容偏移，不动画玻璃或直接向渲染器塞图。
+private struct DebugGlassGrid: UIViewRepresentable {
+    let dark: Bool
+
+    final class Grid: UIScrollView {
+        let sheet = UIView()
+        private var clock: CADisplayLink?
+        private var start: CFTimeInterval?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            clock?.invalidate()
+            clock = nil
+            start = nil
+            guard window != nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(moveGrid(_:)))
+            link.add(to: .main, forMode: .common)
+            clock = link
+        }
+
+        @objc private func moveGrid(_ link: CADisplayLink) {
+            // 每秒 80pt，正反各 10 秒。使用时间戳而非帧数，60/120Hz 设备可对齐相位。
+            let origin = start ?? link.timestamp
+            start = origin
+            let t = (link.timestamp - origin).truncatingRemainder(dividingBy: 20)
+            contentOffset.y = CGFloat(10 - abs(t - 10)) * 80
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let size = CGSize(width: bounds.width, height: bounds.height + 800)
+            guard contentSize != size else { return }
+            contentSize = size
+            sheet.frame = CGRect(origin: .zero, size: size)
+        }
+    }
+
+    func makeUIView(context: Context) -> Grid {
+        let grid = Grid()
+        grid.addSubview(grid.sheet)
+        grid.contentInsetAdjustmentBehavior = .never
+        grid.showsVerticalScrollIndicator = false
+        return grid
+    }
+
+    func updateUIView(_ grid: Grid, context: Context) {
+        // 黑白相间的横竖特征同时覆盖直边和圆弧；24pt 周期足以区分 3.5pt 位移。
+        let tile = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { context in
+            (dark ? UIColor.black : .white).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+            (dark ? UIColor.white : .black).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 3, height: 24))
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 3))
+        }
+        grid.sheet.backgroundColor = UIColor(patternImage: tile)
     }
 }
 

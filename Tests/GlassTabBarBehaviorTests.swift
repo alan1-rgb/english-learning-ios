@@ -86,6 +86,58 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testFiveItemJumpFixtureKeepsOuterFrameWithAndWithoutMotion() async throws {
+        // 这是外框基线，不从外框不动推断内部选中块一定没越界；后者要单独检查呈现帧。
+        for still in [false, true] {
+            func fixture(_ tab: AppTab) -> some View {
+                CapsuleTabBar(selection: .constant(tab))
+                    .frame(width: 360)
+                    // 系统辅助功能环境值只读；用禁用动画的事务覆盖同一条无中间帧路径。
+                    .transaction { if still { $0.disablesAnimations = true } }
+                    .background(GlassLayoutProbe(identifier: "glass.jump"))
+            }
+            try await withHostedView(fixture(.home)) { window, host in
+                let initial = try self.frame("glass.jump", in: window)
+                for tab in AppTab.allCases + [.home, .me, .home, .home] {
+                    host.rootView = AnyView(fixture(tab))
+                    window.layoutIfNeeded()
+                    XCTAssertEqual(try self.frame("glass.jump", in: window), initial)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testHorizontalBarBaselineAgainstSolidAndStripedCanvases() throws {
+        // 用 390pt 屏幕扣除两侧 15pt 后的尺寸，不再只测试直径 62pt 的圆。
+        let size = CGSize(width: 360, height: 62)
+        for scale: CGFloat in [2, 3] {
+            for dark in [false, true] {
+                let rim = try XCTUnwrap(GlassOptics.rim(size: size, scale: scale, dark: dark, increased: false))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = scale
+                format.opaque = true
+                let canvas = UIGraphicsImageRenderer(size: size, format: format)
+                for striped in [false, true] {
+                    let image = canvas.image { context in
+                        (dark ? UIColor.black : .white).setFill()
+                        context.fill(CGRect(origin: .zero, size: size))
+                        if striped {
+                            (dark ? UIColor.white : .black).setFill()
+                            for x in stride(from: 0, to: 360, by: 24) {
+                                context.fill(CGRect(x: x, y: 0, width: 4, height: 62))
+                            }
+                        }
+                        UIImage(cgImage: rim).draw(in: CGRect(origin: .zero, size: size))
+                    }
+                    XCTAssertEqual(image.cgImage?.width, Int(360 * scale))
+                    XCTAssertEqual(image.cgImage?.height, Int(62 * scale))
+                }
+            }
+        }
+    }
+
     func testGlassOpticsKeepsCenterNeutralAndMovesOnlyTheCurvedBand() {
         let size = CGSize(width: 62, height: 62)
         let center = GlassOptics.sample(CGPoint(x: 31, y: 31), in: size)
