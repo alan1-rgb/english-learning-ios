@@ -739,6 +739,41 @@ class CliEndToEndTests(unittest.TestCase):
             args_by_class.extend(line.rsplit("/", 1)[-1] for line in lines)
         self.assertEqual(set(args_by_class), classes)
 
+    def test_cli_shard_fallback_reports_baseline_lookup_status_consistently(self) -> None:
+        """基线查找失败时，计划 JSON、GitHub 输出和摘要必须说明同一个单片回退原因。"""
+        cases = (
+            ("lookup_failed", "GitHub Actions 基线查询失败"),
+            ("no_candidate", "同 SHA 没有可检索的成功全量候选"),
+            ("download_failed", "候选基线产物下载失败"),
+            ("file_missing", "候选产物缺少非空 manifest-1.json"),
+        )
+        for status, expected_reason in cases:
+            with self.subTest(status=status):
+                plan_file = self.work_dir / f"{status}-plan.json"
+                args_file = self.work_dir / f"{status}-args.txt"
+                output_file = self.work_dir / f"{status}-output.txt"
+                summary_file = self.work_dir / f"{status}-summary.md"
+                proc = self._run_cli([
+                    "--mode", "full", "--head-ref", "same-sha",
+                    "--shard-baseline", str(self.work_dir / "missing-baseline.json"),
+                    "--shard-baseline-status", status,
+                    "--plan-file", str(plan_file), "--args-file", str(args_file),
+                    "--github-output", str(output_file), "--summary-file", str(summary_file),
+                ])
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                plan = json.loads(plan_file.read_text(encoding="utf-8"))
+                output = output_file.read_text(encoding="utf-8")
+                summary = summary_file.read_text(encoding="utf-8")
+                self.assertEqual(plan["baseline_status"], status)
+                self.assertEqual(plan["shard_fallback_reason"], expected_reason)
+                self.assertEqual(plan.get("shards", []), [])
+                self.assertEqual(args_file.read_text(encoding="utf-8"), "")
+                self.assertIn("shards=[1]", output)
+                self.assertIn(f"baseline_status={status}", output)
+                self.assertIn(expected_reason, output)
+                self.assertIn(expected_reason, summary)
+                self.assertIn("相同 SHA 和环境再次发起 full + 2", summary)
+
     def test_cli_invalid_custom_class_returns_nonzero(self) -> None:
         """custom 模式传入不存在的类名时，CLI 必须返回非 0 立即拦截。"""
         plan_file = self.work_dir / "xctest-plan.json"

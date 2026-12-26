@@ -615,8 +615,11 @@ def split_full_suite(classes: Set[str], baseline: dict, sha: str) -> List[List[s
     return shards
 
 
-def prepare_shards(plan: dict, repo_root: Path, baseline_file: Path) -> None:
-    """只在手动 full 调用。基线缺失、损坏或不匹配时本轮自己建立基线，不跑残缺的过滤集。"""
+def prepare_shards(
+    plan: dict, repo_root: Path, baseline_file: Path,
+    baseline_status: str = "selected", baseline_run_id: str = "",
+) -> None:
+    """按可信同 SHA 基线拆片，并把每种安全回退原因写入计划。"""
     if plan["mode"] != "full" or plan["parallel_workers"] != "1":
         raise ValueError("两片实验只支持手动 full 且 parallel_workers=1。")
     inventory = scan_test_inventory(repo_root)
@@ -624,16 +627,52 @@ def prepare_shards(plan: dict, repo_root: Path, baseline_file: Path) -> None:
     try:
         baseline = json.loads(baseline_file.read_text(encoding="utf-8"))
         shards = split_full_suite(classes, baseline, plan["head_ref"])
-    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+    except (OSError, json.JSONDecodeError, KeyError, AttributeError, TypeError):
+        baseline = {}
         shards = []
+
+    # 留下机器可读状态，使计划 JSON、摘要和 GITHUB_OUTPUT 使用同一判定结果。
+    plan["shard_request"] = "requested"
+    plan["baseline_status"] = baseline_status
+    plan["baseline_run_id"] = baseline_run_id
+    if baseline_status != "selected":
+        reason = {
+            "lookup_failed": "GitHub Actions 基线查询失败",
+            "no_candidate": "同 SHA 没有可检索的成功全量候选",
+            "download_failed": "候选基线产物下载失败",
+            "file_missing": "候选产物缺少非空 manifest-1.json",
+        }.get(baseline_status, "基线查找状态未知")
+    elif not baseline:
+        reason = "已选候选未能读取为有效 JSON 基线"
+        plan["baseline_status"] = "file_missing"
+    elif baseline.get("sha") != plan["head_ref"]:
+        reason = "基线 SHA 与本次提交不一致"
+        plan["baseline_status"] = "sha_mismatch"
+    elif baseline.get("unfiltered") is not True:
+        reason = "基线不是无过滤全量结果"
+        plan["baseline_status"] = "filtered"
+    elif not isinstance(baseline.get("tools"), dict) or not baseline["tools"]:
+        reason = "基线缺少工具链信息"
+        plan["baseline_status"] = "tools_missing"
+    elif len(classes) != sum(map(len, inventory.values())):
+        reason = "静态测试类清单存在重复或不一致"
+        plan["baseline_status"] = "class_inventory_mismatch"
+    elif not shards:
+        reason = "基线测试 ID 不完整、重复或无法映射到当前测试类"
+        plan["baseline_status"] = "ids_invalid"
+    else:
+        reason = ""
+
     if not shards or len(classes) != sum(map(len, inventory.values())):
-        plan["reason"] += " 无可信同 SHA 基线或类清单，本次回退单机无过滤全量。"
+        plan["shard_fallback_reason"] = reason
+        plan["reason"] += f" 两片未启用：{reason}；本次执行单机无过滤全量，成功后可在相同 SHA 和环境再次发起 full + 2 建立基线。"
         return
     # 不改 full 的 selected_test_classes 和 only_testing_args；只有实验矩阵才读取额外参数文件。
     plan["shards"] = shards
     plan["baseline_ids"] = sorted(baseline["ids"])
     plan["baseline_tools"] = baseline["tools"]
-    plan["reason"] = f"手动 full 两片实验，按同 SHA 基线的 {len(baseline['ids'])} 个测试 ID 验收。"
+    plan["shard_fallback_reason"] = ""
+    plan["reason"] = f"手动 full 两片实验，基线运行 {baseline_run_id or '未提供'}，按同 SHA 基线的 {len(baseline['ids'])} 个测试 ID 验收。"
 
 
 def parse_git_name_status_z(raw_output: str) -> List[ChangedEntry]:
@@ -1154,6 +1193,14 @@ def render_markdown_summary(plan: Dict[str, object]) -> str:
         f"- **计划测试类数**：{test_class_count} / {total_class_count}",
     ]
 
+    if plan.get("shard_request"):
+        matrix = "[1,2]" if plan.get("shards") else "[1]"
+        lines.extend([
+            f"- **分片请求 / 实际矩阵**：`2` / `{matrix}`",
+            f"- **基线状态 / 运行**：`{plan.get('baseline_status', 'unknown')}` / `{plan.get('baseline_run_id') or '无'}`",
+            f"- **回退原因**：{plan.get('shard_fallback_reason') or '无；基线已通过校验'}",
+        ])
+
     if matched_modules:
         modules_text = ", ".join(f"`{m}`" for m in matched_modules)
         lines.append(f"- **命中 Feature 模块**：{modules_text}")
@@ -1210,6 +1257,10 @@ def write_github_outputs(
         "test_class_count": str(plan["test_class_count"]),
         "total_test_class_count": str(plan["total_test_class_count"]),
         "reason": single_line_reason,
+        "shards": "[1,2]" if plan.get("shards") else "[1]",
+        "baseline_status": str(plan.get("baseline_status", "not_requested")),
+        "baseline_run_id": str(plan.get("baseline_run_id", "")),
+        "shard_fallback_reason": str(plan.get("shard_fallback_reason", "")),
         "args_file": str(args_file),
         "plan_file": str(plan_file),
     }
@@ -1258,6 +1309,17 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--shard-baseline", type=Path,
         help="仅手动 full 两片实验传入：同 SHA 的无过滤测试清单路径，缺失时先建单机基线",
+    )
+    parser.add_argument(
+        "--shard-baseline-status",
+        choices=("selected", "lookup_failed", "no_candidate", "download_failed", "file_missing"),
+        default="selected",
+        help="基线查找步骤的结果，用于区分两片未启用的原因",
+    )
+    parser.add_argument(
+        "--shard-baseline-run-id",
+        default="",
+        help="成功选中的同 SHA 基线运行 ID，仅用于诊断摘要",
     )
     parser.add_argument(
         "--parallel-workers",
@@ -1328,7 +1390,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parallel_workers=args.parallel_workers,
         )
         if args.shard_baseline is not None:
-            prepare_shards(plan, repo_root, args.shard_baseline)
+            prepare_shards(
+                plan, repo_root, args.shard_baseline,
+                baseline_status=args.shard_baseline_status,
+                baseline_run_id=args.shard_baseline_run_id,
+            )
     except ValueError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1

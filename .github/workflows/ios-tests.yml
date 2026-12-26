@@ -99,25 +99,47 @@ jobs:
         run: python3 -I -m unittest discover -s Scripts -p 'test_select_xctest_targets.py' -v
 
       - name: 查找同一提交的无过滤全量基线
+        id: baseline
         if: github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && inputs.shards == '2'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 只查一次近期成功记录，不启动额外工作流；仅单机无过滤 full 才会上传这个名称。
-          # GitHub CLI 可能将未找到 artifact 作为非零退出，逐次试探时不能让缺少基线中断安全回退。
-          set +e
-          runs=$(gh run list --workflow ios-tests.yml --commit "$GITHUB_SHA" --status success \
-            --limit 10 --json databaseId --jq '.[].databaseId')
-          for run in $runs; do
-            candidate="$RUNNER_TEMP/baseline-$run"
-            if gh run download "$run" --name xctest-baseline --dir "$candidate" 2>/dev/null; then
-              mkdir -p "$RUNNER_TEMP/baseline"
-              cp "$candidate/manifest-1.json" "$RUNNER_TEMP/baseline/manifest-1.json"
-              printf '基线运行：%s\n' "$run" >> "$GITHUB_STEP_SUMMARY"
-              break
+          # 分别记录查询、下载和文件检查结果，避免复制失败后仍把候选误报为有效基线。
+          status=selected
+          selected_run=''
+          if ! gh run list --workflow ios-tests.yml --commit "$GITHUB_SHA" --status success \
+            --limit 10 --json databaseId --jq '.[].databaseId' > "$RUNNER_TEMP/baseline-runs.txt"; then
+            status=lookup_failed
+          else
+            runs=$(<"$RUNNER_TEMP/baseline-runs.txt")
+            if [ -z "$runs" ]; then
+              status=no_candidate
+            else
+              status=download_failed
+              while IFS= read -r run; do
+                [ -n "$run" ] || continue
+                candidate="$RUNNER_TEMP/baseline-$run"
+                if ! gh run download "$run" --name xctest-baseline --dir "$candidate" 2>/dev/null; then
+                  continue
+                fi
+                if [ ! -s "$candidate/manifest-1.json" ]; then
+                  status=file_missing
+                  continue
+                fi
+                mkdir -p "$RUNNER_TEMP/baseline"
+                if ! cp "$candidate/manifest-1.json" "$RUNNER_TEMP/baseline/manifest-1.json"; then
+                  status=download_failed
+                  continue
+                fi
+                status=selected
+                selected_run="$run"
+                break
+              done <<< "$runs"
             fi
-          done
-          set -e
+          fi
+          printf 'status=%s\n' "$status" >> "$GITHUB_OUTPUT"
+          printf 'run_id=%s\n' "$selected_run" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "基线查找状态：$status；候选运行：${selected_run:-无}。" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 计算本次 XCTest 范围
         id: test_plan
@@ -128,6 +150,8 @@ jobs:
           INPUT_SCOPE: ${{ inputs.scope || '' }}
           INPUT_ONLY_TESTING: ${{ inputs.only_testing || '' }}
           REQUEST_SHARDS: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && inputs.shards == '2' }}
+          BASELINE_STATUS: ${{ steps.baseline.outputs.status || 'not_requested' }}
+          BASELINE_RUN_ID: ${{ steps.baseline.outputs.run_id || '' }}
           PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
         run: |
           mkdir -p build
@@ -161,7 +185,11 @@ jobs:
             # workflow_dispatch 默认执行全量 XCTest
             SELECT_ARGS+=(--mode full --head-ref "$GITHUB_SHA")
             if [ "$REQUEST_SHARDS" = true ]; then
-              SELECT_ARGS+=(--shard-baseline "$RUNNER_TEMP/baseline/manifest-1.json")
+              SELECT_ARGS+=(
+                --shard-baseline "$RUNNER_TEMP/baseline/manifest-1.json"
+                --shard-baseline-status "$BASELINE_STATUS"
+                --shard-baseline-run-id "$BASELINE_RUN_ID"
+              )
             fi
           fi
 
