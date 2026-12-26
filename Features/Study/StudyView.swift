@@ -335,7 +335,7 @@ struct StudyView: View {
             .studyMeasured("study.progress.scope")
         }
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-        .accessibilityIdentifier("study.progress")
+        .studyMeasured("study.progress")
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboardSignal += 1 })
     }
 

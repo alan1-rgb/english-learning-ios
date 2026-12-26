@@ -34,7 +34,7 @@ struct PracticeCenterView: View {
                 LearningSectionTitle(title: "更多练习", topPadding: Tokens.CompactList.groupSpacing)
                 LearningGroup(items: HubRoute.practiceEntries) { route in
                     Button { open(route) } label: {
-                        LearningRow(symbol: route.symbol, title: route.title, subtitle: route.subtitle)
+                        LearningRow(symbol: route.symbol, title: route.title, subtitle: route.subtitle, compact: true)
                     }
                     .accessibilityIdentifier("hub.practice.\(route.rawValue)")
                 }

@@ -137,10 +137,23 @@ struct LearningRow: View {
     let symbol: String
     let title: String
     let subtitle: String
+    /// 练习中心列表可选用紧凑图标；首页课程行保留原 40pt 图标与 60pt 行高。
+    var compact: Bool = false
 
     var body: some View {
-        HStack(spacing: Tokens.CompactList.iconSpacing) {
-            SettingsListIcon(symbol: symbol)
+        HStack(spacing: compact ? Tokens.CompactList.iconSpacing : Tokens.Spacing.sm) {
+            if compact {
+                SettingsListIcon(symbol: symbol)
+            } else {
+                // 首页课程仍是较宽的课程入口，保留其原图标尺寸，不套用设置列表的 29pt tile。
+                Image(systemName: symbol)
+                    .font(.system(size: 22))
+                    .foregroundStyle(Tokens.Colors.primary)
+                    .frame(width: 40, height: 40)
+                    .background(Tokens.Colors.surfaceBlue, in: RoundedRectangle(cornerRadius: 13))
+                    .accessibilityHidden(true)
+            }
+
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).designFont(15.36, relativeTo: .body, weight: .bold)
                 if !subtitle.isEmpty {
@@ -156,7 +169,7 @@ struct LearningRow: View {
                 .accessibilityHidden(true)
         }
         .padding(.vertical, 8)
-        .frame(minHeight: Tokens.CompactList.minimumRowHeight)
+        .frame(minHeight: compact ? Tokens.CompactList.minimumRowHeight : 60)
         .contentShape(Rectangle())
     }
 }
