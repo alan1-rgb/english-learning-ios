@@ -305,7 +305,7 @@ final class GlassTabBarBehaviorTests: XCTestCase {
 
         let outer = GlassOptics.sample(CGPoint(x: 31, y: 0), in: size)
         let inner = GlassOptics.sample(CGPoint(x: 31, y: 10), in: size)
-        let middle = GlassOptics.sample(CGPoint(x: 31, y: 4), in size)
+        let middle = GlassOptics.sample(CGPoint(x: 31, y: 4), in: size)
         XCTAssertEqual(outer.offset.dy, 0, accuracy: 0.0001)
         XCTAssertEqual(inner.offset.dy, 0, accuracy: 0.0001)
         XCTAssertGreaterThan(abs(middle.offset.dy), 3.0)
