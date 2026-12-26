@@ -148,7 +148,8 @@ struct LessonHeaderView: View {
         return "已完成 · \(time)"
     }
 
-    private func cycleLanguage() {
+    /// A文 按钮直接修改同一份账号偏好，点击顺序固定为双语、原文、译文、双语。
+    func cycleLanguage() {
         switch preferences.lessonLanguage {
         case .bilingual: preferences.lessonLanguage = .english
         case .english: preferences.lessonLanguage = .translation

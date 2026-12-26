@@ -17,6 +17,12 @@ final class LessonHeaderTabsTests: XCTestCase {
                                       undoCompletion: {})
         XCTAssertEqual(LessonReadingLanguage.allCases, [.bilingual, .english, .translation])
         XCTAssertEqual(header.subtitle, "课程名", "目录尚未就绪时不编造课次")
+        header.cycleLanguage()
+        XCTAssertEqual(preferences.lessonLanguage, .english)
+        header.cycleLanguage()
+        XCTAssertEqual(preferences.lessonLanguage, .translation)
+        header.cycleLanguage()
+        XCTAssertEqual(preferences.lessonLanguage, .bilingual)
         preferences.lessonLanguage = .translation
         XCTAssertTrue(preferences.showTranslation)
         preferences.showTranslation = false
