@@ -144,7 +144,8 @@ final class LessonLookupTests: XCTestCase {
             view.attributedText = text.attributedText
             view.layoutIfNeeded()
             let height = view.sizeThatFits(CGSize(width: 1000, height: 1000)).height
-            XCTAssertGreaterThanOrEqual(height, 48)
+            // 新版紧凑正文按 1.42 倍字体行高测量；小于旧固定 48pt 不代表被裁切。
+            XCTAssertGreaterThanOrEqual(height, englishSize * 1.42)
             XCTAssertGreaterThanOrEqual(height, UIFont.systemFont(ofSize: englishSize).lineHeight.rounded(.down))
         }
     }
