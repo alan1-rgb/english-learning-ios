@@ -149,11 +149,9 @@ enum Tokens {
         static let trackingSpec = SpringSpec(response: 0.08, dampingFraction: 0.85, isInteractive: true)
         static let tracking = trackingSpec.animation
 
-        // 方案 B（C5 & 第 6.2 节）正式契约重签：
-        // 历史沿革：旧版曾因 Figma `interactive-tab-bar.json` 锁定为 `Animation.easeOut(duration: 0.30)`；
-        // 自方案 B 批次 B3 起，经设计合并版 C5 与 6.2 裁决正式重签为 `spring(response: 0.32, dampingFraction: 0.82)`，
-        // 使底部 `CapsuleTabBar` 选中胶囊在连续快速切 Tab 时具备自然打断融合手感。
-        static let tabSelectionSpec = SpringSpec(response: 0.32, dampingFraction: 0.82)
+        // 仅调整底栏指示器。response 是弹簧响应参数，不是保证动画在 0.40 秒结束的计时器；
+        // 加大阻尼可减少快速改选时的过冲，最终边界仍由每帧的几何约束保证。
+        static let tabSelectionSpec = SpringSpec(response: 0.40, dampingFraction: 0.88)
         static let tabSelection = tabSelectionSpec.animation
 
         /// 大卡片展开与回位弹簧（等价 iOS 17 `duration: 0.40, bounce: 0.12` → `0.40 / 0.88`）：

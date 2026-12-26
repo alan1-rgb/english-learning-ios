@@ -109,6 +109,61 @@ final class GlassTabBarBehaviorTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectionPresentationFramesStayInsideInnerCapsule() throws {
+        XCTAssertNil(AppMotionPolicy.resolvedAnimation(Tokens.Motion.tabSelection, reduceMotion: true))
+        // 用显式插值帧覆盖中断、过冲、重选和反向。模拟器时钟跳帧也不会遗漏最危险的位置。
+        for screen: CGFloat in [320, 375, 390, 430, 600] {
+            for height: CGFloat in [54, 76] {
+                let inner = CGRect(x: 4, y: 4, width: min(500, screen - 30) - 8, height: height)
+                let item = inner.width / 5
+                XCTAssertGreaterThanOrEqual(item, 44)
+                for scale: CGFloat in [2, 3] {
+                    for rtl in [false, true] {
+                        var shape = TabSelectionShape(center: 0, width: item)
+                        for phase: CGFloat in [0, 0.2, 0.65, 0.4, 0.98, 1.08, 1, 1, 0.7, 0.1, -0.12, 0, 0] {
+                            let t = rtl ? 1 - phase : phase
+                            let x = inner.minX + item / 2 + t * (inner.width - item)
+                            shape.animatableData = AnimatablePair(x, item)
+                            let frame = shape.frame(in: inner)
+                            XCTAssertGreaterThanOrEqual(frame.minX, inner.minX - 0.0001)
+                            XCTAssertLessThanOrEqual(frame.maxX, inner.maxX + 0.0001)
+                            if t == 0 { XCTAssertEqual(frame.minX, 4, accuracy: 1 / scale) }
+                            if t == 1 { XCTAssertEqual(frame.maxX, inner.maxX, accuracy: 1 / scale) }
+                            try assertNoSelectedPixelsOutside(shape, inner: inner, scale: scale)
+                        }
+                        shape.width = 2 * inner.width
+                        XCTAssertEqual(shape.frame(in: inner).width, inner.width)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 先像 SwiftUI 一样只裁选中块，再擦掉允许的范围（外扩恰好 1 个物理像素）。
+    /// 用独立的圆角矩形作参照，剩余任意白色像素都代表有填充越界。
+    @MainActor
+    private func assertNoSelectedPixelsOutside(_ shape: TabSelectionShape, inner: CGRect, scale: CGFloat) throws {
+        let w = Int((inner.maxX + 4) * scale), h = Int((inner.maxY + 4) * scale)
+        let context = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        context.scaleBy(x: scale, y: scale)
+        context.saveGState()
+        context.addPath(Capsule().path(in: inner).cgPath)
+        context.clip()
+        context.setFillColor(gray: 1, alpha: 1)
+        context.addPath(shape.path(in: inner).cgPath)
+        context.fillPath()
+        context.restoreGState()
+        let allowed = inner.insetBy(dx: -1 / scale, dy: -1 / scale)
+        context.setShouldAntialias(false)
+        context.setFillColor(gray: 0, alpha: 1)
+        context.addPath(UIBezierPath(roundedRect: allowed, cornerRadius: allowed.height / 2).cgPath)
+        context.fillPath()
+        let bytes = UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: w * h)
+        XCTAssertFalse(bytes.contains { $0 != 0 })
+    }
+
+    @MainActor
     func testHorizontalBarBaselineAgainstSolidAndStripedCanvases() throws {
         // 用 390pt 屏幕扣除两侧 15pt 后的尺寸，不再只测试直径 62pt 的圆。
         let size = CGSize(width: 360, height: 62)
