@@ -319,7 +319,7 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         // 新峰值落在距边 4–6pt；水平栏横向特征与竖向特征都必须达到计划的 2pt 中位位移。
         for sampleSize in [CGSize(width: 360, height: 62), CGSize(width: 62, height: 360)] {
             var horizontal: [Double] = [], vertical: [Double] = []
-            for edgeDistance: CGFloat in stride(from: 4, through: 6, by: 0.25) {
+            for edgeDistance in stride(from: CGFloat(4), through: CGFloat(6), by: CGFloat(0.25)) {
                 let point = sampleSize.width > sampleSize.height
                     ? CGPoint(x: sampleSize.width / 2, y: edgeDistance)
                     : CGPoint(x: edgeDistance, y: sampleSize.height / 2)
