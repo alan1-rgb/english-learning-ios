@@ -77,23 +77,51 @@ final class ChatCompactLayoutTests: XCTestCase {
         }
     }
 
-    /// 验证非对称气泡形状：用户气泡右下角为 5pt 小圆角（更贴近角点），AI 气泡左下角为 5pt 小圆角。
-    func testAsymmetricBubbleShapeDistinguishesUserAndAssistantTailCorner() {
+    /// 验证尾巴、组位辅角、RTL 镜像及极窄框降级都使用同一个封闭轮廓。
+    func testBubbleTailMirrorsAndGroupPositionsKeepStableGeometry() {
         let rect = CGRect(x: 0, y: 0, width: 200, height: 100)
-        let userPath = ChatBubbleShape(isUser: true).path(in: rect)
-        let assistantPath = ChatBubbleShape(isUser: false).path(in: rect)
+        let user = ChatBubbleShape(isUser: true).path(in: rect)
+        let assistant = ChatBubbleShape(isUser: false).path(in: rect)
+        let rtlUser = ChatBubbleShape(isUser: true, direction: .rightToLeft).path(in: rect)
 
-        // 距离左下/右下角各 3pt 的采样点：20pt 大圆角会裁掉该点，而 5pt 小圆角会包含该点。
-        let nearBottomRight = CGPoint(x: 197, y: 97)
-        let nearBottomLeft = CGPoint(x: 3, y: 97)
-        XCTAssertTrue(userPath.contains(nearBottomRight), "用户气泡右下角应为 5pt 小圆角")
-        XCTAssertFalse(userPath.contains(nearBottomLeft), "用户气泡左下角应为 20pt 大圆角")
-        XCTAssertTrue(assistantPath.contains(nearBottomLeft), "AI 气泡左下角应为 5pt 小圆角")
-        XCTAssertFalse(assistantPath.contains(nearBottomRight), "AI 气泡右下角应为 20pt 大圆角")
+        // 尾尖位于右下/左下的边界以内；反方向底角仍保持 18pt 主圆角。
+        XCTAssertTrue(user.contains(CGPoint(x: 199, y: 97)))
+        XCTAssertFalse(user.contains(CGPoint(x: 3, y: 97)))
+        XCTAssertTrue(assistant.contains(CGPoint(x: 2, y: 94)))
+        XCTAssertFalse(assistant.contains(CGPoint(x: 197, y: 97)))
+        XCTAssertTrue(rtlUser.contains(CGPoint(x: 2, y: 94)))
+        XCTAssertFalse(rtlUser.contains(CGPoint(x: 199, y: 97)))
 
-        // 验证内描边与零尺寸都不会产生无效路径。
-        XCTAssertFalse(ChatBubbleShape(isUser: true).inset(by: 1).path(in: rect).isEmpty)
+        let first = ChatBubbleShape(isUser: true, position: .first).path(in: rect)
+        let middle = ChatBubbleShape(isUser: true, position: .middle).path(in: rect)
+        let last = ChatBubbleShape(isUser: true, position: .last).path(in: rect)
+        XCTAssertFalse(first.contains(CGPoint(x: 199, y: 97)), "组首没有尾巴")
+        XCTAssertFalse(middle.contains(CGPoint(x: 199, y: 97)), "组中没有尾巴")
+        XCTAssertTrue(last.contains(CGPoint(x: 199, y: 97)), "组末保留短尾")
+        XCTAssertFalse(first.contains(CGPoint(x: 198, y: 6)), "组首上角保持 18pt 主角")
+        XCTAssertTrue(last.contains(CGPoint(x: 198, y: 6)), "组末与上一条相连处采用 8pt 辅角")
+        XCTAssertFalse(ChatBubbleShape(isUser: true, position: .single).inset(by: 1).path(in: rect).isEmpty)
+        XCTAssertFalse(ChatBubbleShape(isUser: true).path(in: CGRect(x: 0, y: 0, width: 12, height: 9)).isEmpty)
         XCTAssertTrue(ChatBubbleShape(isUser: true).path(in: .zero).isEmpty)
+    }
+
+    /// 隐藏重复用户文案和转写占位按实际画出的相邻气泡分组，失败轮不产生幽灵 AI 气泡。
+    func testBubbleGroupingUsesOnlyVisibleAdjacentMessages() {
+        var first = ChatTurnState(text: "one", key: UUID())
+        var second = ChatTurnState(text: "two", key: UUID())
+        first.hidesUserMessage = true
+        second.hidesUserMessage = true
+        XCTAssertEqual(ChatBubbleGrouping.position(at: 0, speaker: .assistant, turns: [first, second]), .first)
+        XCTAssertEqual(ChatBubbleGrouping.position(at: 1, speaker: .assistant, turns: [first, second]), .last)
+
+        second.status = .failed
+        XCTAssertEqual(ChatBubbleGrouping.position(at: 0, speaker: .assistant, turns: [first, second]), .single)
+        XCTAssertEqual(ChatBubbleGrouping.position(at: 1, speaker: .assistant, turns: [first, second]), .single)
+        XCTAssertEqual(ChatBubbleGrouping.position(at: 1, speaker: .user, turns: [first, second]), .single)
+
+        first.isTranscribing = true
+        first.hidesUserMessage = false
+        XCTAssertEqual(ChatBubbleGrouping.position(at: 0, speaker: .assistant, turns: [first, second]), .single)
     }
 
     /// 验证已发图片自动换行布局：1 张 80×80 不会撑宽，3 张在窄容器内自动折成两行。
