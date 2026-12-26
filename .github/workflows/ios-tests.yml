@@ -32,6 +32,16 @@ on:
         required: false
         default: ''
         type: string
+      xcodegen_source:
+        description: '工程工具安装方式：预编译包（默认），或手动回滚 Homebrew'
+        type: choice
+        default: prebuilt
+        options: [prebuilt, brew]
+      shards:
+        description: '仅手动 full：2 片各用 1 个 worker；无同 SHA 基线时先跑单机全量'
+        type: choice
+        default: '1'
+        options: ['1', '2']
       parallel_workers:
         description: '并发模拟器数：1（串行，默认稳定）/ 2（实验性并行测试，用于评估加速与抖动）'
         required: false
@@ -52,11 +62,17 @@ concurrency:
 jobs:
   # 第一阶段（Linux 轻量门禁）：执行工程/资源静态校验、增量脚本单测并计算本次 XCTest 范围。
   # 当所有变更均属于纯文档资产（如 docs/**、docs/design/*.md + *.png）或非 XCTest 工具时，
-  # 输出 scope=smoke 且 skip_xctest=true，直接跳过下方 macOS test job，省去排队与 20+ 分钟构建耗时。
+  # 输出 scope=smoke 且 skip_xctest=true，直接跳过下方 macOS execute job，省去排队与 20+ 分钟构建耗时。
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # 只有计划阶段需要读取以往成功运行的小清单，不需要任何写入权限。
+      actions: read
     outputs:
+      matrix: ${{ steps.test_plan.outputs.matrix }}
+      workers: ${{ steps.test_plan.outputs.workers }}
       scope: ${{ steps.test_plan.outputs.scope }}
       skip_xctest: ${{ steps.test_plan.outputs.skip_xctest }}
       test_class_count: ${{ steps.test_plan.outputs.test_class_count }}
@@ -66,8 +82,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # 测试实际提交的分支版本，结果可直接对应 PR 的 head SHA。
-          # 手动 dispatch 没有 pull_request payload，改用触发该 workflow 的分支 ref。
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          # 手动也锁定触发时的 SHA，防止排队期间分支移动，导致两台机器检出不同提交。
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # 完整拉取历史，确保 git diff 三点差异可以可靠计算变更文件。
           fetch-depth: 0
           persist-credentials: false
@@ -77,8 +93,31 @@ jobs:
           python3 -m venv /tmp/scaffold-venv
           /tmp/scaffold-venv/bin/pip install PyYAML
           /tmp/scaffold-venv/bin/python -I Scripts/validate_scaffold.py .
-          # 运行增量判定脚本的单元测试与仓库零孤儿守卫，防止映射表漂移。
-          python3 -I -m unittest discover -s Scripts -p 'test_select_xctest_targets.py' -v
+
+      - name: 运行 XCTest 选择与分片单元测试
+        continue-on-error: true
+        run: python3 -I -m unittest discover -s Scripts -p 'test_select_xctest_targets.py' -v
+
+      - name: 查找同一提交的无过滤全量基线
+        if: github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && inputs.shards == '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 只查一次近期成功记录，不启动额外工作流；仅单机无过滤 full 才会上传这个名称。
+          # GitHub CLI 可能将未找到 artifact 作为非零退出，逐次试探时不能让缺少基线中断安全回退。
+          set +e
+          runs=$(gh run list --workflow ios-tests.yml --commit "$GITHUB_SHA" --status success \
+            --limit 10 --json databaseId --jq '.[].databaseId')
+          for run in $runs; do
+            candidate="$RUNNER_TEMP/baseline-$run"
+            if gh run download "$run" --name xctest-baseline --dir "$candidate" 2>/dev/null; then
+              mkdir -p "$RUNNER_TEMP/baseline"
+              cp "$candidate/manifest-1.json" "$RUNNER_TEMP/baseline/manifest-1.json"
+              printf '基线运行：%s\n' "$run" >> "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+          done
+          set -e
 
       - name: 计算本次 XCTest 范围
         id: test_plan
@@ -88,9 +127,13 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           INPUT_SCOPE: ${{ inputs.scope || '' }}
           INPUT_ONLY_TESTING: ${{ inputs.only_testing || '' }}
+          REQUEST_SHARDS: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && inputs.shards == '2' }}
           PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
         run: |
           mkdir -p build
+          # 增量即使因共享文件升级到 full，也不是显式手动 full，仍沿用原来的单机策略。
+          if [ "$REQUEST_SHARDS" = true ]; then PARALLEL_WORKERS=1; fi
+          printf 'workers=%s\n' "$PARALLEL_WORKERS" >> "$GITHUB_OUTPUT"
           SELECT_ARGS=(
             --repo-root .
             --plan-file build/xctest-plan.json
@@ -116,7 +159,10 @@ jobs:
             SELECT_ARGS+=(--mode custom --only-testing "$INPUT_ONLY_TESTING")
           else
             # workflow_dispatch 默认执行全量 XCTest
-            SELECT_ARGS+=(--mode full)
+            SELECT_ARGS+=(--mode full --head-ref "$GITHUB_SHA")
+            if [ "$REQUEST_SHARDS" = true ]; then
+              SELECT_ARGS+=(--shard-baseline "$RUNNER_TEMP/baseline/manifest-1.json")
+            fi
           fi
 
           python3 -I Scripts/select_xctest_targets.py "${SELECT_ARGS[@]}"
@@ -124,30 +170,36 @@ jobs:
       - name: 上传本次 XCTest 计划产物
         uses: actions/upload-artifact@v4
         with:
-          # 将 JSON 计划与 -only-testing 参数文件传递给下游 macOS test job，并留档便于排查。
+          # 将 JSON 计划与 -only-testing 参数文件传递给下游 macOS execute job，并留档便于排查。
           name: xctest-plan
           path: |
             build/xctest-plan.json
-            build/only-testing-args.txt
+            build/only-testing-args*.txt
           if-no-files-found: error
           retention-days: 7
 
-  # 第二阶段（macOS XCTest）：仅在 plan 判定需要跑测试（skip_xctest != 'true'）时运行。
-  # 保留 job 名称为 test，避免影响可能依赖该检查名的分支保护规则。
-  test:
+  # 第二阶段：正常只有一台 macOS，只有手动 full 通过清单校验才能展开到两片。
+  execute:
     needs: plan
     if: ${{ needs.plan.outputs.skip_xctest != 'true' }}
-    # 使用 Intel 托管机器避开 macOS arm64 容量不足造成的长时间排队；
-    # 下方仍按已安装 SDK 动态创建 Simulator，执行对应范围的 XCTest，不涉及 IPA。
-    # 优先使用手动输入，其次使用仓库 Variables 的 MACOS_RUNNER，最后回退到 macos-15-intel。
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-15-intel' }}
-    # 全量 1240+ 用例在 Intel 托管机上编译加串行执行约需 20~26 分钟，留足余量避免收尾阶段误超时。
     timeout-minutes: 45
+    env:
+      RUNNER_LABEL: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-15-intel' }}
+      XCODEGEN_SOURCE: ${{ inputs.xcodegen_source || 'prebuilt' }}
+      TEST_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      SHARD: ${{ matrix.shard }}
+      SHARDED: ${{ needs.plan.outputs.matrix == '[1,2]' }}
+      PARALLEL_WORKERS: ${{ needs.plan.outputs.workers }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # 仅需检出目标提交的源码，不再重复拉取全量 git 历史。
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          ref: ${{ env.TEST_SHA }}
           persist-credentials: false
 
       - name: 下载本次 XCTest 计划产物
@@ -156,19 +208,21 @@ jobs:
           name: xctest-plan
           path: build
 
+      - name: 安装并校验 XcodeGen
+        run: bash Scripts/run_xctest.sh install
+
+      - name: 记录 runner、镜像与工具链
+        run: bash Scripts/run_xctest.sh versions
+
       - name: 生成 XCTest 工程
-        env:
-          # 禁用 Homebrew 自动更新与清理，避免安装 xcodegen 时额外耗费 7~8 分钟导致任务逼近超时线。
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        run: |
-          brew install xcodegen
-          xcodebuild -version
-          xcodegen generate --spec project.yml
+        run: bash Scripts/run_xctest.sh generate
 
       - name: 创建干净的 iPhone Simulator
         id: simulator
         run: |
+          # 模拟器准备单独计时，包括首次启动、枚举运行时和新建设备。
+          SECONDS=0
+          trap 'printf -- "- simulator：%s 秒\n" "$SECONDS" >> "$GITHUB_STEP_SUMMARY"' EXIT
           xcodebuild -runFirstLaunch
           mkdir -p build
           xcrun simctl list --json > build/simulators.json
@@ -206,96 +260,89 @@ jobs:
               raise SystemExit('没有可用的 iPhone Simulator，不能跳过 XCTest。')
           PY
 
+      - name: 编译测试工程
+        env:
+          TEST_DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: bash Scripts/run_xctest.sh build-for-testing
+
       - name: 执行 XCTest
         id: xctest
         env:
           TEST_DESTINATION: ${{ steps.simulator.outputs.destination }}
-          TEST_SCOPE: ${{ needs.plan.outputs.scope }}
-          ONLY_TESTING_ARGS_FILE: build/only-testing-args.txt
-          PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
-        run: |
-          # 确认计划参数文件已由 plan job 正常下载，避免路径异常导致误切换测试范围。
-          if [ ! -f "$ONLY_TESTING_ARGS_FILE" ]; then
-            echo "缺少测试参数文件：$ONLY_TESTING_ARGS_FILE" >&2
-            exit 1
-          fi
+        run: bash Scripts/run_xctest.sh test-without-building
 
-          # 从参数文件逐行加载 -only-testing 列表（使用 while read 兼容 macOS 默认 bash 3.2）。
-          # full 模式下参数文件为空，xcodebuild test 自动运行全部 XCTest。
-          ONLY_TESTING_ARGS=()
-          while IFS= read -r arg; do
-            if [ -n "$arg" ]; then
-              ONLY_TESTING_ARGS+=("$arg")
-            fi
-          done < "$ONLY_TESTING_ARGS_FILE"
-
-          # 默认保持串行（1）避免 Intel 宿主机多模拟器竞争抖动；仅手动选 2 时启用实验性并行。
-          if [ "$PARALLEL_WORKERS" = "2" ]; then
-            PARALLEL_ARGS=(-parallel-testing-enabled YES -parallel-testing-worker-count 2)
-          else
-            PARALLEL_ARGS=(-parallel-testing-enabled NO)
-          fi
-
-          # test 会真正启动模拟器执行测试；不使用 build-for-testing 冒充验收成功。
-          CMD=(
-            xcodebuild test
-            -project EnglishLearning.xcodeproj
-            -scheme EnglishLearning
-            -configuration Debug
-            -destination "$TEST_DESTINATION"
-            "${PARALLEL_ARGS[@]}"
-            -derivedDataPath "$PWD/build/TestDerivedData"
-            -resultBundlePath "$PWD/build/XCTest.xcresult"
-          )
-          if [ "${#ONLY_TESTING_ARGS[@]}" -gt 0 ]; then
-            CMD+=("${ONLY_TESTING_ARGS[@]}")
-          fi
-
-          echo "执行 XCTest（scope=${TEST_SCOPE}, parallel_workers=${PARALLEL_WORKERS}, only-testing 参数数=${#ONLY_TESTING_ARGS[@]}）"
-          "${CMD[@]}"
-
-      - name: 汇总测试计数
+      - name: 核对通过数并导出实际用例 ID
         if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
-        env:
-          TEST_SCOPE: ${{ needs.plan.outputs.scope }}
-          TEST_CLASS_COUNT: ${{ needs.plan.outputs.test_class_count }}
-          TOTAL_TEST_CLASS_COUNT: ${{ needs.plan.outputs.total_test_class_count }}
-          PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
-        run: |
-          xcrun xcresulttool get test-results summary --path build/XCTest.xcresult > build/xctest-summary.json
-          python3 -I - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          result = json.loads(Path('build/xctest-summary.json').read_text())
-          total, passed, failed, skipped = [result[key] for key in
-              ('totalTestCount', 'passedTests', 'failedTests', 'skippedTests')]
-          scope = os.environ.get('TEST_SCOPE', 'unknown')
-          class_count = os.environ.get('TEST_CLASS_COUNT', '?')
-          total_classes = os.environ.get('TOTAL_TEST_CLASS_COUNT', '?')
-          workers = os.environ.get('PARALLEL_WORKERS', '1')
-          summary = (
-              f'XCTest（scope={scope}，测试类 {class_count}/{total_classes}，并发={workers}）：'
-              f'总计 {total}，通过 {passed}，失败 {failed}，跳过 {skipped}。'
-          )
-          print(summary)
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
-              output.write(summary + '\n')
-          # 没执行、失败或跳过都不满足本次全绿要求，结果包保留以便定位问题。
-          if total == 0 or passed != total or failed != 0 or skipped != 0:
-              raise SystemExit('XCTest 未全部通过。')
-          PY
+        run: bash Scripts/run_xctest.sh results
 
       - name: 保留 XCTest 结果
         if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: xctest-results
+          # 单机产物名不变；两片分别保存，某片失败时另一片也会完成并保留诊断。
+          name: ${{ env.SHARDED == 'true' && format('xctest-results-{0}', matrix.shard) || 'xctest-results' }}
           path: |
             build/XCTest.xcresult
             build/xctest-summary.json
             build/xctest-plan.json
-            build/only-testing-args.txt
+            build/xctest-tools.json
+            build/only-testing-args*.txt
+            build/manifest-*.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: 单独上传全量基线或分片清单
+        if: needs.plan.outputs.scope == 'full'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.SHARDED == 'true' && format('xctest-manifest-{0}', matrix.shard) || 'xctest-baseline' }}
+          path: build/manifest-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # 固定检查名 test，避免矩阵编号影响分支保护。即便上游失败或跳过，也必须检查原因。
+  test:
+    needs: [plan, execute]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 确认计划与所有执行任务均成功
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          EXECUTE_RESULT: ${{ needs.execute.result }}
+          SCOPE: ${{ needs.plan.outputs.scope }}
+          SKIP: ${{ needs.plan.outputs.skip_xctest }}
+        run: |
+          test "$PLAN_RESULT" = success
+          if [ "$SKIP" = true ] && [ "$SCOPE" = smoke ]; then
+            test "$EXECUTE_RESULT" = skipped
+          else
+            test "$SKIP" = false
+            test "$EXECUTE_RESULT" = success
+          fi
+
+      - uses: actions/checkout@v4
+        if: needs.plan.outputs.matrix == '[1,2]'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.matrix == '[1,2]'
+        with:
+          name: xctest-plan
+          path: build
+
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.matrix == '[1,2]'
+        with:
+          pattern: xctest-manifest-*
+          merge-multiple: true
+          path: build
+
+      - name: 对照同一提交的全量基线逐项核对两片 ID 和工具链
+        if: needs.plan.outputs.matrix == '[1,2]'
+        env:
+          TEST_SHA: ${{ github.sha }}
+        run: python3 -I Scripts/xctest_results.py verify

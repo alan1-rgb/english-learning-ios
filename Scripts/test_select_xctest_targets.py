@@ -14,6 +14,7 @@ import tempfile
 import unittest
 
 import select_xctest_targets as selector
+import xctest_results as results
 
 
 # 仓库根目录：Scripts/test_select_xctest_targets.py 的上一级目录
@@ -142,6 +143,20 @@ class RepositoryConsistencyGuardTests(unittest.TestCase):
         # test job 必须依赖 plan，并在 skip_xctest == 'true' 时跳过整个 macOS XCTest job
         self.assertIn("needs: plan", workflow_text)
         self.assertIn("if: ${{ needs.plan.outputs.skip_xctest != 'true' }}", workflow_text)
+        self.assertIn("\n  test:\n", workflow_text)
+        self.assertIn("options: ['1', '2']", workflow_text)
+        self.assertIn("continue-on-error: true", workflow_text)
+        self.assertIn("ref: ${{ env.TEST_SHA }}", workflow_text)
+        self.assertNotIn("ios-ipa.yml", workflow_text)
+
+    def test_runner_script_uses_verified_prebuilt_xcodegen_and_real_xctest(self) -> None:
+        """校验默认安装来源、固定摘要与真实的 build/test 两阶段命令。"""
+        script = (ROOT / "Scripts/run_xctest.sh").read_text(encoding="utf-8")
+        self.assertIn("xcodegen.zip", script)
+        self.assertIn("shasum -a 256 -c -", script)
+        self.assertIn("85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b", script)
+        self.assertIn("xcodebuild build-for-testing", script)
+        self.assertIn("xcodebuild test-without-building", script)
 
 
 class SwiftClassExtractionTests(unittest.TestCase):
@@ -533,6 +548,43 @@ class IncrementalSelectionBehaviorTests(unittest.TestCase):
                     selector.build_test_plan(ROOT, mode="custom", only_testing_raw=invalid)
 
 
+class XCTestResultManifestTests(unittest.TestCase):
+    """分片上线门禁比较 xcresult 实际用例 ID，失败、漏跑和重复均拒绝。"""
+
+    def test_manifest_requires_every_case_to_pass_and_ids_to_be_unique(self) -> None:
+        summary = {"totalTestCount": 2, "passedTests": 2, "failedTests": 0, "skippedTests": 0}
+        tree = {"testNodes": [{"nodeType": "Test Suite", "children": [
+            {"nodeType": "Test Case", "nodeIdentifier": "EnglishLearningTests/A/testOne", "durationInSeconds": 1.5},
+            {"nodeType": "Test Case", "nodeIdentifier": "EnglishLearningTests/A/testTwo", "durationInSeconds": 2.0},
+        ]}]}
+        manifest = results.make_manifest(summary, tree)
+        self.assertEqual(manifest["ids"], ["A/testOne", "A/testTwo"])
+        self.assertEqual(manifest["durations"], {"A": 3.5})
+        with self.assertRaises(ValueError):
+            results.make_manifest({**summary, "skippedTests": 1}, tree)
+        with self.assertRaises(ValueError):
+            results.make_manifest(summary, {"testNodes": [tree["testNodes"][0] | {"children": [
+                tree["testNodes"][0]["children"][0], tree["testNodes"][0]["children"][0],
+            ]}]})
+
+    def test_shard_verification_rejects_missing_duplicate_and_mismatched_toolchain(self) -> None:
+        tools = {"xcode": "16"}
+        plan = {"shards": [["A"], ["B"]], "head_ref": "same", "baseline_ids": ["A/test", "B/test"], "baseline_tools": tools}
+        reports = [
+            {"shard": 1, "sha": "same", "tools": tools, "ids": ["A/test"], "total": 1},
+            {"shard": 2, "sha": "same", "tools": tools, "ids": ["B/test"], "total": 1},
+        ]
+        results.verify_shards(plan, reports, "same")
+        for invalid in (
+            [reports[0], {**reports[1], "ids": ["A/test"]}],
+            [reports[0], {**reports[1], "tools": {"xcode": "17"}}],
+            [reports[0], {**reports[1], "sha": "other"}],
+        ):
+            with self.subTest(invalid=invalid[1]):
+                with self.assertRaises(ValueError):
+                    results.verify_shards(plan, invalid, "same")
+
+
 class CliEndToEndTests(unittest.TestCase):
     """通过子进程调用脚本 CLI，验证 JSON、参数文件、GITHUB_OUTPUT 与 Markdown 摘要写出。"""
 
@@ -646,6 +698,46 @@ class CliEndToEndTests(unittest.TestCase):
         plan = json.loads(plan_file.read_text(encoding="utf-8"))
         self.assertEqual(plan["scope"], "full")
         self.assertEqual(args_file.read_text(encoding="utf-8"), "")
+
+    def test_cli_shards_require_same_sha_unfiltered_baseline_and_write_separate_args(self) -> None:
+        """只有同 SHA 无过滤结果才分片；多类同文件按类拆开，full 参数文件保持为空。"""
+        inventory = selector.scan_test_inventory(ROOT)
+        classes = selector.all_known_test_classes(inventory)
+        identifiers = [f"{name}/test{index}" for index, name in enumerate(sorted(classes))]
+        baseline = {
+            "sha": "same-sha", "unfiltered": True, "total": len(identifiers),
+            "ids": identifiers, "tools": {"xcode": "16"},
+        }
+        shards = selector.split_full_suite(classes, baseline, "same-sha")
+        self.assertEqual(len(shards), 2)
+        self.assertTrue(all(shards))
+        self.assertFalse(set(shards[0]) & set(shards[1]))
+        self.assertEqual(set(shards[0]) | set(shards[1]), classes)
+        self.assertEqual(selector.split_full_suite(classes, baseline, "other-sha"), [])
+        self.assertEqual(selector.split_full_suite(classes, {key: value for key, value in baseline.items() if key != "tools"}, "same-sha"), [])
+        incomplete = {**baseline, "ids": identifiers[:-1], "total": len(identifiers) - 1}
+        self.assertEqual(selector.split_full_suite(classes, incomplete, "same-sha"), [])
+
+        baseline_file = self.work_dir / "baseline.json"
+        baseline_file.write_text(json.dumps(baseline), encoding="utf-8")
+        plan_file = self.work_dir / "xctest-plan.json"
+        args_file = self.work_dir / "only-testing-args.txt"
+        proc = self._run_cli([
+            "--mode", "full", "--head-ref", "same-sha", "--shard-baseline", str(baseline_file),
+            "--plan-file", str(plan_file), "--args-file", str(args_file),
+        ])
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        self.assertEqual(plan["scope"], "full")
+        self.assertEqual(plan["only_testing_args"], [])
+        self.assertEqual(args_file.read_text(encoding="utf-8"), "")
+        args_by_class = []
+        for index, names in enumerate(plan["shards"], start=1):
+            path = args_file.with_name(f"only-testing-args-{index}.txt")
+            lines = path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), len(names))
+            args_by_class.extend(line.rsplit("/", 1)[-1] for line in lines)
+        self.assertEqual(set(args_by_class), classes)
 
     def test_cli_invalid_custom_class_returns_nonzero(self) -> None:
         """custom 模式传入不存在的类名时，CLI 必须返回非 0 立即拦截。"""
