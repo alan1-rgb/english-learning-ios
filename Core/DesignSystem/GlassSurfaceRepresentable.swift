@@ -8,7 +8,7 @@ enum GlassExperiment {
         shouldSample(debugForce: debugSampleFlag, releaseDefault: releaseSamplingEnabled,
                      arguments: ProcessInfo.processInfo.arguments)
     }
-    // 单独保留准入位。后续专门的 Release 提交只翻转这一项，停采样参数始终可用。
+    // 单独保留准入位。关闭采样只需改这一项，运行时停用参数也始终可用。
     static let releaseSamplingEnabled = true
     static let debugSampleFlag = flag("-G1Sample")
     static let displacement = !flag("-G1NoDisplacement")
