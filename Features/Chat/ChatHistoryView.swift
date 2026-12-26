@@ -544,10 +544,15 @@ private struct ChatTurnView: View {
     var body: some View {
         VStack(spacing: Tokens.Spacing.sm) {
             if !turn.hidesUserMessage || turn.status == .failed {
+                // Swift 按存储属性的声明顺序生成初始化方法；即使写了参数名，
+                // 也要先传气泡的组内位置和排版方向，再传模型、服务和重发操作。
                 ChatUserBubble(
-                    turn: turn, model: model, service: service, editResend: editResend,
+                    turn: turn,
                     position: ChatBubbleGrouping.position(at: turnIndex, speaker: .user, turns: turns),
-                    direction: layoutDirection
+                    direction: layoutDirection,
+                    model: model,
+                    service: service,
+                    editResend: editResend
                 )
             }
             if !turn.isTranscribing && turn.status != .failed {

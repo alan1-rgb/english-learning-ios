@@ -84,22 +84,34 @@ final class ChatCompactLayoutTests: XCTestCase {
         let assistant = ChatBubbleShape(isUser: false).path(in: rect)
         let rtlUser = ChatBubbleShape(isUser: true, direction: .rightToLeft).path(in: rect)
 
-        // 尾尖位于右下/左下的边界以内；反方向底角仍保持 18pt 主圆角。
-        XCTAssertTrue(user.contains(CGPoint(x: 199, y: 97)))
-        XCTAssertFalse(user.contains(CGPoint(x: 3, y: 97)))
-        XCTAssertTrue(assistant.contains(CGPoint(x: 2, y: 94)))
-        XCTAssertFalse(assistant.contains(CGPoint(x: 197, y: 97)))
-        XCTAssertTrue(rtlUser.contains(CGPoint(x: 2, y: 94)))
-        XCTAssertFalse(rtlUser.contains(CGPoint(x: 199, y: 97)))
+        // 选在短尾内部、普通 8pt 和 18pt 圆角之外，避免把曲线边界当作尾巴内部。
+        // 左右用同一对镜像点，才能验证改变排版方向后，尾巴确实从一侧移到了另一侧。
+        let rightTail = CGPoint(x: rect.maxX - 1.5, y: rect.maxY - 2)
+        let leftTail = CGPoint(x: rect.minX + 1.5, y: rightTail.y)
+        XCTAssertTrue(user.contains(rightTail))
+        XCTAssertFalse(user.contains(leftTail))
+        XCTAssertTrue(assistant.contains(leftTail))
+        XCTAssertFalse(assistant.contains(rightTail))
+        XCTAssertTrue(rtlUser.contains(leftTail))
+        XCTAssertFalse(rtlUser.contains(rightTail))
 
         let first = ChatBubbleShape(isUser: true, position: .first).path(in: rect)
         let middle = ChatBubbleShape(isUser: true, position: .middle).path(in: rect)
         let last = ChatBubbleShape(isUser: true, position: .last).path(in: rect)
-        XCTAssertFalse(first.contains(CGPoint(x: 199, y: 97)), "组首没有尾巴")
-        XCTAssertFalse(middle.contains(CGPoint(x: 199, y: 97)), "组中没有尾巴")
-        XCTAssertTrue(last.contains(CGPoint(x: 199, y: 97)), "组末保留短尾")
-        XCTAssertFalse(first.contains(CGPoint(x: 198, y: 6)), "组首上角保持 18pt 主角")
-        XCTAssertTrue(last.contains(CGPoint(x: 198, y: 6)), "组末与上一条相连处采用 8pt 辅角")
+        let rtlLast = ChatBubbleShape(isUser: true, position: .last, direction: .rightToLeft).path(in: rect)
+        XCTAssertFalse(first.contains(rightTail), "组首没有尾巴")
+        XCTAssertFalse(middle.contains(rightTail), "组中没有尾巴")
+        XCTAssertTrue(last.contains(rightTail), "组末保留短尾")
+        XCTAssertTrue(rtlLast.contains(leftTail), "从右向左排版时，组末短尾在左侧")
+        XCTAssertFalse(rtlLast.contains(rightTail))
+
+        // 组末要给短尾留出 6pt，正文右边界是 194 而不是 200。
+        // 从各自正文右边界向内取 2pt，才能在同一相对位置比较两种上圆角。
+        let upperCorner = CGPoint(x: rect.maxX - 2, y: rect.minY + 6)
+        let lastUpperCorner = CGPoint(x: upperCorner.x - Tokens.Radius.bubbleTail, y: upperCorner.y)
+        XCTAssertFalse(first.contains(upperCorner), "组首上角保持 18pt 主角")
+        XCTAssertTrue(middle.contains(upperCorner), "组中上角采用 8pt 辅角")
+        XCTAssertTrue(last.contains(lastUpperCorner), "组末与上一条相连处采用 8pt 辅角")
         XCTAssertFalse(ChatBubbleShape(isUser: true, position: .single).inset(by: 1).path(in: rect).isEmpty)
         XCTAssertFalse(ChatBubbleShape(isUser: true).path(in: CGRect(x: 0, y: 0, width: 12, height: 9)).isEmpty)
         XCTAssertTrue(ChatBubbleShape(isUser: true).path(in: .zero).isEmpty)
