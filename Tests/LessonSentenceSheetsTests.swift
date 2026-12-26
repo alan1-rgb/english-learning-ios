@@ -233,7 +233,11 @@ final class LessonSentenceSheetsTests: XCTestCase {
     }
 
     func testWordAndPracticeStopTTSAndKeepReaderPosition() async throws {
-        let script = SentenceSheetsHTTP([sentenceSheetsExamples(cached: true)])
+        let script = SentenceSheetsHTTP([
+            sentenceSheetsExamples(cached: true),
+            // 课文页异步挂载多个阅读面板；为可能重启的自动 task 预留一条同型响应，后面的请求数断言仍会抓住重复 POST。
+            sentenceSheetsExamples(cached: true)
+        ])
         let harness = try NetworkTestHarness { request in
             switch request.url?.path {
             case "/api/v1/lessons/10":

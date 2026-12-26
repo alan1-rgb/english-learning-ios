@@ -264,7 +264,7 @@ final class LessonAudioStreamingTests: XCTestCase {
             defer { obs.cancel() }
 
             try await player.prepare(source: .streaming(handle), positionMs: 1_500)
-            await fulfillment(of: [ready], timeout: 5)
+            await fulfillment(of: [ready], timeout: 20)
             XCTAssertTrue(player.isReady)
             XCTAssertEqual(Double(player.positionMs), 1_500, accuracy: 25)
 

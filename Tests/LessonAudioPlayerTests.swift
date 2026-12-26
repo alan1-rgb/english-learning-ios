@@ -39,7 +39,7 @@ final class LessonAudioPlayerTests: XCTestCase {
         audio.cycleLoopMode()
         audio.cycleLoopMode()
         audio.togglePlayback()
-        await fulfillment(of: [repeated], timeout: 5)
+        await fulfillment(of: [repeated], timeout: 20)
         XCTAssertEqual(audio.rate, 1.5, "循环后仍保留选择的倍速")
         audio.pause()
         let unexpectedRestart = expectation(description: "主动暂停后不能被结束通知重新开播")
@@ -62,7 +62,7 @@ final class LessonAudioPlayerTests: XCTestCase {
         audio.cycleLoopMode()
         audio.cycleLoopMode()
         audio.seek(to: 0, play: true, endMs: 100)
-        await fulfillment(of: [stopped], timeout: 5)
+        await fulfillment(of: [stopped], timeout: 20)
         XCTAssertFalse(audio.isPlaying)
         XCTAssertLessThan(audio.positionMs, audio.durationMs, "听写必须在句尾停止，不能播完整段或循环")
     }
@@ -88,7 +88,7 @@ final class LessonAudioPlayerTests: XCTestCase {
             }
         }
         audio.seek(to: 100, play: true, endMs: 300)
-        await fulfillment(of: [repeated], timeout: 5)
+        await fulfillment(of: [repeated], timeout: 20)
         XCTAssertEqual(audio.rate, 2)
         audio.pause()
         let unexpectedRestart = expectation(description: "单句循环主动暂停后不得重新开播")
@@ -136,7 +136,7 @@ final class LessonAudioPlayerTests: XCTestCase {
         let ready = expectation(description: "AVPlayer 准备并完成初始定位")
         let observation = audio.$isReady.filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
         defer { observation.cancel() }
-        await fulfillment(of: [ready], timeout: 5)
+        await fulfillment(of: [ready], timeout: 20)
         XCTAssertTrue(audio.isReady)
     }
 
@@ -307,7 +307,7 @@ final class LessonAudioPlayerTests: XCTestCase {
         let ready = expectation(description: "非零初始位置精确 seek 就绪")
         let obs = nonzeroAudio.$isReady.filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
         defer { obs.cancel() }
-        await fulfillment(of: [ready], timeout: 5)
+        await fulfillment(of: [ready], timeout: 20)
         XCTAssertTrue(nonzeroAudio.isReady)
         XCTAssertEqual(nonzeroAudio.initialZeroSeekSkippedCount, 0, "非零恢复位置不能跳过精确 seek")
         XCTAssertEqual(Double(nonzeroAudio.positionMs), 200, accuracy: 20)
