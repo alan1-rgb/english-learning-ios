@@ -2,26 +2,22 @@ import SwiftUI
 import UIKit
 
 /// 常驻播放器直接观察 audio，播放状态、循环模式和倍速变化都能立即刷新。
-/// 外层页面负责安全区、提示与面板；这里仅排列顶行、按句滑条和五个播放按钮。
+/// 页面只需传入课文模型、倍速面板回调和循环回调；切句、播放及循环均由这里复用既有模型动作。
 @MainActor
 struct LessonPlayerControls: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
     @ObservedObject var model: LessonModel
-    @ObservedObject var navigation: LessonNavigationModel
     @ObservedObject var audio: LessonAudioPlayer
     let lookAhead: Bool
     let autoNext: Bool
-    let showSentences: () -> Void
     let showSpeed: () -> Void
     let onLoopChange: (LessonLoopMode) -> Void
     @State private var sliderDraft = LessonSentenceSliderDraft()
 
     var body: some View {
         VStack(spacing: 0) {
-            topRow
-            sentenceSlider
-                .padding(.vertical, 3)
+            progressArea
             transportRow
                 .padding(.top, 5)
                 .padding(.bottom, 2)
@@ -47,55 +43,29 @@ struct LessonPlayerControls: View {
         .onDisappear { sliderDraft.cancel() }
     }
 
-    private var topRow: some View {
-        HStack(spacing: 4) {
-            HStack(spacing: 4) {
-                Text(sentenceCountText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .monospacedDigit()
-                    .lessonPlayerMeasured("sentenceCount")
-                // 无论是否加载，都保留 16×16 的位置；转圈不能挤动句数和旁边的按钮。
-                ZStack {
-                    if isLoading {
-                        ProgressView().controlSize(.mini).tint(palette.accentText.color)
-                            .accessibilityLabel("音频加载中")
-                            .accessibilityIdentifier("lesson.player.loading")
-                    }
-                }
-                .frame(width: 16, height: 16)
-                .lessonPlayerMeasured("loadingSlot")
+    /// 时间标签各占一半，中央的细滑条独占下一行；这样时间位数变化不会推动滑条或按钮。
+    private var progressArea: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text(elapsedTimeText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("lesson.player.elapsedTime")
+                    .lessonPlayerMeasured("elapsedTime")
+                Text(durationTimeText)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityIdentifier("lesson.player.durationTime")
+                    .lessonPlayerMeasured("durationTime")
             }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            topButton(.sentences, title: "选句") {
-                HStack(spacing: 4) {
-                    Image(systemName: "list.bullet").font(.system(size: 17))
-                    Text("选句")
-                }
-            }
-            topButton(.loop, title: "循环模式") {
-                HStack(spacing: 4) {
-                    Image(systemName: audio.loopMode.systemImage).font(.system(size: 18))
-                    // 保留三态：整篇循环必须明确显示，不能被误认为已关闭。
-                    if audio.loopMode != .off {
-                        Text(audio.loopMode == .sentence ? "单句" : "整篇")
-                    }
-                }
-                .foregroundStyle(palette.accentText.color)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(audio.loopMode == .off ? Color.clear : palette.surfaceBlue.color,
-                            in: RoundedRectangle(cornerRadius: 14))
-            }
-            .accessibilityValue(audio.loopMode.title)
-            .accessibilityHint("切换关闭、单句循环和整篇循环")
-            topButton(.rate, title: "朗读倍速") {
-                Text("\(audio.rate.formatted())×")
-            }
-            .accessibilityValue("\(audio.rate.formatted()) 倍")
+            .font(.system(size: 12, weight: .regular, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(palette.textSecondary.color)
+            .frame(height: 16)
+
+            sentenceSlider
+                .padding(.top, 2)
         }
-        // 句数以外的三个链接使用原型 0.85em，尽量给窄屏下的三位数句号留出空间。
-        .designFont(16 * 0.85, relativeTo: .body)
-        .lessonPlayerMeasured("topRow")
+        .padding(.vertical, 3)
+        .lessonPlayerMeasured("progress")
     }
 
     private var sentenceSlider: some View {
@@ -126,12 +96,12 @@ struct LessonPlayerControls: View {
             sliderDraft.cancel()
             adjustSentence(direction)
         }
-        .lessonPlayerMeasured("progress")
+        .lessonPlayerMeasured("sentenceSlider")
     }
 
     private var transportRow: some View {
         HStack(spacing: 0) {
-            stepButton(.previousLesson, title: "上一课", symbol: "backward.end.fill")
+            rateButton
             stepButton(.previousSentence, title: "上一句", symbol: "backward.fill")
             Button { perform(.playPause) } label: {
                 Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
@@ -148,24 +118,42 @@ struct LessonPlayerControls: View {
             .frame(minWidth: 0, maxWidth: .infinity)
             .lessonPlayerMeasured("playColumn")
             stepButton(.nextSentence, title: "下一句", symbol: "forward.fill")
-            stepButton(.nextLesson, title: "下一课", symbol: "forward.end.fill")
+            loopButton
         }
         .lessonPlayerMeasured("transportRow")
     }
 
-    private func topButton<Label: View>(_ action: LessonPlayerAction, title: String,
-                                        @ViewBuilder label: () -> Label) -> some View {
-        Button { perform(action) } label: {
-            label()
+    /// 倍速显示在固定的第一个槽位；数字变化时不会改变五个按钮的列宽。
+    private var rateButton: some View {
+        Button { perform(.rate) } label: {
+            Text("\(audio.rate.formatted())×")
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 52)
                 .contentShape(Rectangle())
         }
-        .disabled(!isEnabled(action))
-        .opacity(isEnabled(action) ? 1 : 0.4)
-        .accessibilityLabel(title)
-        .lessonPlayerMeasured(action.rawValue)
+        .disabled(!isEnabled(.rate))
+        .opacity(isEnabled(.rate) ? 1 : 0.4)
+        .accessibilityLabel("朗读倍速")
+        .accessibilityValue("\(audio.rate.formatted()) 倍")
+        .lessonPlayerMeasured("rate")
+    }
+
+    /// 循环模式只通过固定宽度图标和颜色表达，避免「单句／整篇」文字改变按钮宽度。
+    private var loopButton: some View {
+        Button { perform(.loop) } label: {
+            Image(systemName: audio.loopMode.systemImage)
+                .font(.system(size: 19))
+                .foregroundStyle(audio.loopMode == .off ? palette.accentText.color : palette.primaryFill.color)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 52)
+                .contentShape(Rectangle())
+        }
+        .disabled(!isEnabled(.loop))
+        .opacity(isEnabled(.loop) ? 1 : 0.4)
+        .accessibilityLabel("循环模式")
+        .accessibilityValue(audio.loopMode.title)
+        .accessibilityHint("切换关闭、单句循环和整篇循环")
+        .lessonPlayerMeasured("loop")
     }
 
     private func stepButton(_ action: LessonPlayerAction, title: String, symbol: String) -> some View {
@@ -180,7 +168,6 @@ struct LessonPlayerControls: View {
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 52)
             .contentShape(Rectangle())
         }
-        .frame(minWidth: 0, maxWidth: .infinity)
         .disabled(!isEnabled(action))
         .opacity(isEnabled(action) ? 1 : 0.4)
         .accessibilityLabel(title)
@@ -191,22 +178,18 @@ struct LessonPlayerControls: View {
     var sentenceCountText: String {
         "第 \(sentenceCount == 0 ? 0 : model.currentSentenceIndex + 1) / \(sentenceCount) 句"
     }
+    var elapsedTimeText: String { LessonTimeline.timeText(milliseconds: audio.positionMs) }
+    var durationTimeText: String {
+        audio.durationMs > 0 ? LessonTimeline.timeText(milliseconds: audio.durationMs) : "--:--"
+    }
     private var canSelectSentence: Bool { model.isActive && sentenceCount > 0 }
     private var canControlAudio: Bool { model.media != nil && audio.isReady }
-    private var isLoading: Bool {
-        model.isLoading || model.isLoadingAudio ||
-        (model.media != nil && !audio.isReady && audio.errorMessage == nil && model.audioErrorMessage == nil)
-    }
-
-    /// 按钮和无障碍共用边界判断；禁用时保留原位置，动作入口也拦截过期点击。
+    /// 按钮和无障碍共用边界判断；禁用时仍占据固定槽位，动作入口也拦截过期点击。
     func isEnabled(_ action: LessonPlayerAction) -> Bool {
         switch action {
-        case .previousLesson: return navigation.previous != nil
-        case .nextLesson: return navigation.next != nil
         case .previousSentence: return canSelectSentence && model.currentSentenceIndex > 0
         case .nextSentence: return canSelectSentence && model.currentSentenceIndex + 1 < sentenceCount
         case .playPause, .loop, .rate: return canControlAudio
-        case .sentences: return canSelectSentence
         }
     }
 
@@ -214,14 +197,9 @@ struct LessonPlayerControls: View {
     func perform(_ action: LessonPlayerAction) {
         guard isEnabled(action) else { return }
         switch action {
-        case .previousLesson:
-            if let target = navigation.previous { changeLesson(target.id) }
-        case .nextLesson:
-            if let target = navigation.next { changeLesson(target.id) }
         case .previousSentence: selectSentence(model.currentSentenceIndex - 1)
         case .nextSentence: selectSentence(model.currentSentenceIndex + 1)
         case .playPause: model.togglePlayback(autoNext: autoNext)
-        case .sentences: showSentences()
         case .rate: showSpeed()
         case .loop:
             model.cycleLoopMode(autoNext: autoNext)
@@ -252,18 +230,11 @@ struct LessonPlayerControls: View {
         }
         model.selectSentence(index, lookAhead: lookAhead, autoNext: autoNext)
     }
-
-    private func changeLesson(_ id: String) {
-        // 切课前立即停音并提交旧进度，不等待 SwiftUI 稍后发出的页面消失通知。
-        model.deactivate()
-        navigation.select(id)
-    }
 }
 
-/// 枚举只描述播放器入口，不保存任何播放状态；原有模型仍是状态的唯一来源。
+/// 枚举只描述五个播放器入口，不保存任何播放状态；原有模型仍是状态的唯一来源。
 enum LessonPlayerAction: String {
-    case previousLesson, previousSentence, playPause, nextSentence, nextLesson
-    case sentences, loop, rate
+    case rate, previousSentence, playPause, nextSentence, loop
 }
 
 /// 触摸拖动的临时值与模型索引分开，抬手仅提交一次；取消和重复结束回调都不提交。

@@ -85,18 +85,33 @@ final class LessonLookupTests: XCTestCase {
             let content = makeText(language: language).attributedText
             if language != .translation {
                 let style = try XCTUnwrap(content.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
-                XCTAssertEqual(style.minimumLineHeight, 26.88, accuracy: 0.01)
-                XCTAssertEqual(style.paragraphSpacing, language == .bilingual ? 4 : 0)
+                XCTAssertEqual(style.minimumLineHeight, 22.72, accuracy: 0.01)
+                XCTAssertEqual(style.paragraphSpacing, language == .bilingual ? 3 : 0)
                 XCTAssertEqual(style.maximumLineHeight, 0)
             }
             if language != .english {
                 let style = try XCTUnwrap(content.attribute(.paragraphStyle, at: content.length - 1,
                                                             effectiveRange: nil) as? NSParagraphStyle)
-                XCTAssertEqual(style.minimumLineHeight, 20.88, accuracy: 0.01)
+                XCTAssertEqual(style.minimumLineHeight, 19.32, accuracy: 0.01)
                 XCTAssertEqual(style.maximumLineHeight, 0)
             }
             XCTAssertEqual(content.string.contains("\n"), language == .bilingual)
         }
+    }
+
+    func testCurrentSentenceUsesBlueBoldForBothLanguages() throws {
+        let content = makeText(language: .bilingual, current: true).attributedText
+        let englishFont = try XCTUnwrap(content.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        let translationStart = ("Hello, world!" as NSString).length + 1
+        let translationFont = try XCTUnwrap(content.attribute(.font, at: translationStart, effectiveRange: nil) as? UIFont)
+        XCTAssertEqual(englishFont.pointSize, 16, accuracy: 0.01)
+        XCTAssertEqual(translationFont.pointSize, 14, accuracy: 0.01)
+        XCTAssertTrue(englishFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertTrue(translationFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertEqual(content.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor,
+                       UIColor(Tokens.Colors.primary))
+        XCTAssertEqual(content.attribute(.foregroundColor, at: translationStart, effectiveRange: nil) as? UIColor,
+                       UIColor(Tokens.Colors.primary))
     }
 
     func testBilingualTextMeasuresTwoCompactLinesAndSingleLanguageOneLine() {
@@ -108,8 +123,8 @@ final class LessonLookupTests: XCTestCase {
             view.attributedText = makeText(language: language).attributedText
             view.layoutIfNeeded()
             let size = view.sizeThatFits(CGSize(width: 320, height: 1000))
-            XCTAssertEqual(size.height, language == .bilingual ? 51.76 : (language == .english ? 26.88 : 20.88), accuracy: 1,
-                           "双语段间留 4pt，单语不保留译文的占位")
+            XCTAssertEqual(size.height, language == .bilingual ? 45.04 : (language == .english ? 22.72 : 19.32), accuracy: 1,
+                           "双语段间留 3pt，单语不保留译文的占位")
             XCTAssertEqual(view.textContainerInset, .zero, "行外留白不能变成文本内部偏移，否则手柄和命中位置需要额外换算")
             XCTAssertFalse(view.isScrollEnabled)
         }
@@ -122,7 +137,7 @@ final class LessonLookupTests: XCTestCase {
             let text = makeText(language: .english, englishSize: englishSize)
             let paragraph = try XCTUnwrap(text.attributedText.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
                                          as? NSParagraphStyle)
-            XCTAssertEqual(paragraph.minimumLineHeight, englishSize * 1.5)
+            XCTAssertEqual(paragraph.minimumLineHeight, englishSize * 1.42)
             XCTAssertEqual(paragraph.maximumLineHeight, 0)
             let view = LessonSelectionTextView()
             view.frame = CGRect(x: 0, y: 0, width: 1000, height: 300)
@@ -232,8 +247,8 @@ final class LessonLookupTests: XCTestCase {
         let secondGlyph = manager.glyphIndexForCharacter(at: 7)
         let firstLine = manager.lineFragmentRect(forGlyphAt: firstGlyph, effectiveRange: nil)
         let secondLine = manager.lineFragmentRect(forGlyphAt: secondGlyph, effectiveRange: nil)
-        XCTAssertEqual(firstLine.height, 26.88, accuracy: 1)
-        XCTAssertEqual(secondLine.minY - firstLine.minY, 26.88, accuracy: 1,
+        XCTAssertEqual(firstLine.height, 22.72, accuracy: 1)
+        XCTAssertEqual(secondLine.minY - firstLine.minY, 22.72, accuracy: 1,
                        "最小行高应真正拉开相邻英文行，而不只是增高外层视图")
 
         // 用第二行的真实字形中心进行命中，再调用生产长按的选词入口；应选中 world 而不是上一行。
@@ -251,7 +266,7 @@ final class LessonLookupTests: XCTestCase {
         manager.enumerateEnclosingRects(forGlyphRange: selectedGlyphs, withinSelectedGlyphRange: selectedGlyphs,
                                         in: view.textContainer) { rect, _ in expectedRects.append(rect) }
         XCTAssertFalse(expectedRects.isEmpty)
-        // 26.88pt 是小数行高；CALayer 的 frame 由 position 和 bounds 换算，浮点加减不能用 == 比较。
+        // 22.72pt 是小数行高；CALayer 的 frame 由 position 和 bounds 换算，浮点加减不能用 == 比较。
         // 容差仅 0.001pt，远小于一个屏幕像素：实际错行或可见的偏移仍会失败，并输出矩形便于定位。
         let actualRects = (view.layer.sublayers ?? []).filter { $0.backgroundColor != nil }.map(\.frame)
         for rect in expectedRects {
@@ -302,13 +317,40 @@ final class LessonLookupTests: XCTestCase {
         XCTAssertFalse(LessonInteractiveText.Coordinator.shouldIgnoreLongPress(windowX: 120.0))
     }
 
+    func testCompactBilingualTextKeepsMeasuredLineHeightsAndCurrentEmphasis() {
+        let sentence = LessonSentence(text: "This is a deliberately longer sentence that wraps naturally on a phone screen.",
+                                      translation: "这是一句专门用于检查手机屏幕自然换行的较长译文。", startMs: nil, endMs: nil)
+        let text = LessonInteractiveText(
+            presentation: LessonSentencePresentation(sentence: sentence, language: .bilingual),
+            index: 0, current: true, englishSize: 16, translationSize: 14,
+            selectSentence: {}, lookup: { _ in }
+        )
+        let englishStyle = text.attributedText.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let translationStart = (sentence.text as NSString).length + 1
+        let translationStyle = text.attributedText.attribute(.paragraphStyle, at: translationStart, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(englishStyle?.minimumLineHeight ?? 0, 22.72, accuracy: 0.01)
+        XCTAssertEqual(englishStyle?.paragraphSpacing ?? 0, 3, accuracy: 0.01)
+        XCTAssertEqual(translationStyle?.minimumLineHeight ?? 0, 19.32, accuracy: 0.01)
+        XCTAssertEqual(text.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont,
+                       UIFont.systemFont(ofSize: 16, weight: .bold))
+        XCTAssertEqual(text.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor,
+                       UIColor(Tokens.Colors.primary))
+
+        // 390pt 设备扣除正文两侧 16pt 留白后，UITextView 必须完整测量换行后的自然高度。
+        let view = LessonSelectionTextView()
+        view.attributedText = text.attributedText
+        let measured = view.sizeThatFits(CGSize(width: 358, height: .greatestFiniteMagnitude))
+        XCTAssertGreaterThan(measured.height, 22.72 + 19.32 + 3)
+        XCTAssertLessThanOrEqual(measured.width, 358)
+    }
+
     // 默认使用生产字号；允许传入放大的字号和行高，复用同一夹具检查辅助大字体。
-    private func makeText(language: LessonReadingLanguage, englishSize: CGFloat = 17.92,
+    private func makeText(language: LessonReadingLanguage, englishSize: CGFloat = 16, current: Bool = false,
                           select: @escaping () -> Void = {},
                           lookup: @escaping (LessonLookupWord) -> Void = { _ in }) -> LessonInteractiveText {
         let sentence = LessonSentence(text: "Hello, world!", translation: "你好，世界！", startMs: nil, endMs: nil)
         return LessonInteractiveText(presentation: LessonSentencePresentation(sentence: sentence, language: language),
-                                     index: 0, englishSize: englishSize, translationSize: 14.4,
+                                     index: 0, current: current, englishSize: englishSize, translationSize: englishSize * (14.0 / 16),
                                      selectSentence: select, lookup: lookup)
     }
 }
