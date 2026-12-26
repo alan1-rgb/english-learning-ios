@@ -70,8 +70,32 @@ struct SpeakerSectionHeader: View {
     }
 }
 
-/// 分组卡片内的单行入口：左侧 40×40 Speaker 浅蓝圆角图标块、中间标题与可选副标题、右侧箭头。
-/// 最小行高 60pt 对齐原型视觉节奏，同时支持辅助大字号自然增高，避免文字被截断。
+/// 图标块只是视觉元素，点击范围由整行提供。符号仍使用各入口传来的原名，
+/// 只让背景尺寸、圆角和配色在“我的”、离线内容与练习入口之间保持一致。
+struct SettingsListIcon: View {
+    @Environment(\.appPalette) private var palette
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(palette.accentText.color)
+            .frame(width: Tokens.CompactList.iconSize, height: Tokens.CompactList.iconSize)
+            .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.iconRadius))
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// 先给多行文字留出上下间距，最后才约束整行最小高度，避免给 52pt 再叠加内距。
+    func settingsListRow() -> some View {
+        padding(.horizontal, Tokens.CompactList.rowPadding)
+            .padding(.vertical, Tokens.Spacing.xs)
+            .frame(minHeight: Tokens.CompactList.minimumRowHeight)
+    }
+}
+
+/// 分组卡片内的单行入口。副标题和辅助字号可以自然撑高整行，不裁掉文字。
 struct SpeakerGroupRow: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
@@ -80,14 +104,9 @@ struct SpeakerGroupRow: View {
     let symbol: String
 
     var body: some View {
-        HStack(spacing: Tokens.Spacing.sm) {
-            // 统一采用 Speaker 浅蓝表面 + 蓝色图标，不复制原型里的多彩色块。
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(palette.accentText.color)
-                .frame(width: 40, height: 40)
-                .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-                .accessibilityHidden(true)
+        HStack(spacing: Tokens.CompactList.iconSpacing) {
+            SettingsListIcon(symbol: symbol)
+                .uiLayoutProbe("settingsList.icon")
 
             VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                 Text(title)
@@ -102,21 +121,20 @@ struct SpeakerGroupRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .uiLayoutProbe("settingsList.text")
 
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(palette.textSecondary.color)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, Tokens.Spacing.md)
-        .padding(.vertical, Tokens.Spacing.sm)
-        .frame(minHeight: 60)
+        .settingsListRow()
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
 
-/// 分组卡片内的行间细分隔线：左侧缩进对齐文字起始位置（16pt 边距 + 40pt 图标块 + 12pt 间距）。
+/// 分组卡片内的行间细分隔线：左侧缩进对齐文字起始位置（行内距 + 图标块 + 图文间距）。
 struct SpeakerGroupDivider: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
@@ -124,7 +142,7 @@ struct SpeakerGroupDivider: View {
         Rectangle()
             .fill(palette.border.color)
             .frame(height: 1)
-            .padding(.leading, Tokens.Spacing.md + 40 + Tokens.Spacing.sm)
+            .padding(.leading, Tokens.CompactList.textInset)
     }
 }
 

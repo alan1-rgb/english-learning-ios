@@ -7,6 +7,27 @@ import XCTest
 /// 避免仅断言静态常量却漏掉 SwiftUI 实际布局把短气泡撑满或待发区漂浮的问题。
 @MainActor
 final class ChatCompactLayoutTests: XCTestCase {
+    func testConversationHistoryRowUsesCompactListPaddingAndKeepsItsOwnIconSize() async throws {
+        let conversation = ChatConversationSummary(
+            id: "conversation-layout", scenarioId: "daily", title: "At the café",
+            scenario: "Ordering coffee and asking about the menu", goal: "Practice ordering",
+            createdAt: "2026-12-26T09:00:00Z", updatedAt: "2026-12-26T09:05:00Z"
+        )
+        let probe = UIView()
+        let row = ChatConversationRowContent(conversation: conversation)
+            .frame(width: 360)
+            .background(ChatBubbleMeasurement(view: probe))
+        let frame = try await measure(content: row, probe: probe, windowSize: CGSize(width: 360, height: 200))
+
+        XCTAssertEqual(frame.width, 360, accuracy: 1)
+        XCTAssertEqual(frame.height, 60, accuracy: 1, "对话行保持由现有 44pt 内容高度和 8pt 上下内距推导出的实际尺寸")
+        XCTAssertEqual(Tokens.CompactList.pageGutter, 12)
+        XCTAssertEqual(Tokens.CompactList.rowPadding, 12)
+        XCTAssertEqual(Tokens.CompactList.groupSpacing, 12)
+        XCTAssertEqual(Tokens.CompactList.cardRadius, 14)
+        XCTAssertEqual(ChatIconTile(systemName: "bubble.left.and.bubble.right").size, 40)
+    }
+
     /// 验证用户短消息只包裹正文内容并紧贴右侧，不被拉成整行蓝色色块。
     func testShortUserBubbleFitsContentAndAlignsTrailing() async throws {
         let frame = try await measureUserBubble(text: "Hi", width: 320)

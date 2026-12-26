@@ -8,6 +8,26 @@ import XCTest
 /// 真机键盘动画仍需人工验收。
 @MainActor
 final class RootTabLayoutTests: XCTestCase {
+    func testSwiftUIInsetTracksMeasuredDockWithoutNavigationContainer() async throws {
+        // 不放 TabView / NavigationStack，迫使根布局使用 SwiftUI 的 safeAreaInset 分支。
+        let root = RootTabLayout {
+            GeometryReader { proxy in
+                LayoutProbe(identifier: "layout.inset").frame(height: proxy.safeAreaInsets.bottom)
+            }
+        } bar: {
+            RootTabBarDock(selection: .constant(.home), enableBlur: false)
+                .background(LayoutProbe(identifier: "layout.bar"))
+        }
+        try await withHostedView(root) { window, controller in
+            try await self.waitUntil(window, stage: "纯 SwiftUI 内容只收到一次完整避让") {
+                guard let inset = self.optionalFrame("layout.inset", in: window),
+                      let bar = self.optionalFrame("layout.bar", in: window) else { return false }
+                return abs(inset.height - controller.view.safeAreaInsets.bottom - bar.height) < 1
+            }
+            XCTAssertEqual(try self.frame("layout.bar", in: window).height, 73, accuracy: 1)
+        }
+    }
+
     func testNavigationPageFooterStaysAboveTabBar() async throws {
         let notificationCenter = NotificationCenter()
         try await withHostedView(
@@ -477,8 +497,9 @@ private struct LayoutFixture: View {
             }
             .toolbar(.hidden, for: .tabBar)
         } bar: {
-            // 与正式底栏一致：46pt 项目、8pt 内距和仅顶部 4pt 外距。
-            LayoutProbe(identifier: "layout.bar").frame(height: 58)
+            // 让 UIKit 桥接、键盘归零与恢复都走正式 Dock，不用旧的固定高度替身。
+            RootTabBarDock(selection: .constant(.home), enableBlur: false)
+                .background(LayoutProbe(identifier: "layout.bar"))
         }
     }
 

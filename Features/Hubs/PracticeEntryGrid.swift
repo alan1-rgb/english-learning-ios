@@ -14,9 +14,8 @@ struct PracticeGridLayout {
     let large: Bool
 
     var columns: Int { expanded ? (large ? 1 : 2) : 4 }
-    var spacing: CGFloat { expanded ? 12 : 8 }
+    var spacing: CGFloat { expanded ? Tokens.CompactList.groupSpacing : Tokens.Spacing.xs }
     var minimumHeight: CGFloat { expanded ? (large ? 62 : 120) : 88 }
-    var tileSize: CGFloat { expanded ? 46 : 39 }
 }
 
 struct PracticeEntryGrid: View {
@@ -32,8 +31,8 @@ struct PracticeEntryGrid: View {
         LazyVGrid(columns: Array(repeating: column, count: layout.columns), spacing: layout.spacing) {
             ForEach(HubRoute.quickEntries) { route in
                 Button { open(route) } label: {
-                    VStack(spacing: expanded ? 9 : 7) {
-                        LearningTile(symbol: route.symbol, size: layout.tileSize, radius: expanded ? 13 : 14)
+                    VStack(spacing: Tokens.CompactList.iconSpacing) {
+                        SettingsListIcon(symbol: route.symbol)
                         if expanded {
                             Text(route.title)
                                 .font(.body.weight(.medium))
@@ -46,11 +45,11 @@ struct PracticeEntryGrid: View {
                                 .minimumScaleFactor(0.8)
                         }
                     }
-                    // 练习中心 2x2 卡片按原型四边留出 16pt 内边距，避免大字号贴边；首页 4 列保留 4pt 水平呼吸空间。
-                    .padding(.vertical, expanded ? 16 : 0)
-                    .padding(.horizontal, expanded ? 16 : 4)
+                    // 练习中心卡片使用列表内边距，避免大字号贴边；首页 4 列保留 4pt 水平呼吸空间。
+                    .padding(.vertical, expanded ? Tokens.CompactList.rowPadding : 0)
+                    .padding(.horizontal, expanded ? Tokens.CompactList.rowPadding : 4)
                     .frame(maxWidth: .infinity, minHeight: layout.minimumHeight)
-                    .background(palette.card.color, in: RoundedRectangle(cornerRadius: expanded ? 19 : 17))
+                    .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier((expanded ? "hub.practice." : "home.quick.") + route.rawValue)
@@ -73,23 +72,6 @@ struct LearningPressStyle: ButtonStyle {
             ))
             .appAnimation(Tokens.Motion.snappy, value: configuration.isPressed, reduceMotion: reduceMotion)
             .contentShape(Rectangle())
-    }
-}
-
-struct LearningTile: View {
-    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
-    @Environment(\.appPalette) private var palette
-    let symbol: String
-    var size: CGFloat = 40
-    var radius: CGFloat = 13
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 22))
-            .foregroundStyle(palette.accentText.color)
-            .frame(width: size, height: size)
-            .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: radius))
-            .accessibilityHidden(true)
     }
 }
 
@@ -146,8 +128,8 @@ struct LearningGroup<Item: Identifiable, Row: View>: View {
                 row(item)
             }
         }
-        .padding(.horizontal, 14)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: 19))
+        .padding(.horizontal, Tokens.CompactList.rowPadding)
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
     }
 }
 
@@ -157,8 +139,8 @@ struct LearningRow: View {
     let subtitle: String
 
     var body: some View {
-        HStack(spacing: 12) {
-            LearningTile(symbol: symbol)
+        HStack(spacing: Tokens.CompactList.iconSpacing) {
+            SettingsListIcon(symbol: symbol)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).designFont(15.36, relativeTo: .body, weight: .bold)
                 if !subtitle.isEmpty {
@@ -174,7 +156,7 @@ struct LearningRow: View {
                 .accessibilityHidden(true)
         }
         .padding(.vertical, 8)
-        .frame(minHeight: 60)
+        .frame(minHeight: Tokens.CompactList.minimumRowHeight)
         .contentShape(Rectangle())
     }
 }
@@ -190,7 +172,7 @@ struct LearningScroll<Content: View>: View {
                     Color.clear.frame(height: 8).id("learning.top")
                     content()
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Tokens.CompactList.pageGutter)
                 // 底部留白由 14pt 微增至 20pt，确保滑到底部时最后一张卡片与底部 Tab 栏留出清晰呼吸间距。
                 .padding(.bottom, 20)
             }

@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import EnglishLearning
 
@@ -8,6 +10,61 @@ import XCTest
 /// 3. `LessonCatalogLessonStatus`：服务端完成态优先、旧本机已完成记录不冒充当前已完成、跨课程 ID 隔离；
 /// 4. `LessonCatalogCourseSubtitle`：课程完成统计与可选简介去空白逻辑。
 final class LessonCatalogLayoutTests: XCTestCase {
+    @MainActor
+    func testCourseAndLessonRowsUseCompactListSpacingWithoutShrinkingTheirOwnContent() async throws {
+        let course = LessonCourse(
+            id: "course-layout", title: "海岸故事", description: "海边生活", lessonCount: 8, completedCount: 3
+        )
+        let lesson = LessonSummary(
+            id: "lesson-layout", courseId: course.id, title: "A Day by the Sea", currentVersion: 1,
+            updatedAt: "2026-12-26T00:00:00Z", completed: false
+        )
+        let content = VStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
+            CatalogSectionHeader(title: "全部课程", filter: .constant(.all), showsFilterMenu: false)
+            LessonCatalogCourseRow(course: course)
+            LessonCatalogLessonRow(lesson: lesson, number: 1)
+        }
+        .frame(width: 369)
+        .padding(.horizontal, Tokens.CompactList.pageGutter)
+        .uiLayoutProbe("catalog.list")
+        let context = SessionContext()
+        let tokenStore = InMemoryTokenStore(token: "catalog-layout-test")
+        let client = APIClient(tokenStore: tokenStore, notificationCenter: NotificationCenter(), sessionContext: context)
+        let session = AuthSession(tokenStore: tokenStore, service: AuthService(client: client), sessionContext: context)
+        let controller = UIHostingController(rootView: AnyView(content.environmentObject(session)))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        try await waitForCatalogLayout(window) {
+            self.catalogMeasure("catalog.section.title", in: window) != nil &&
+                self.catalogMeasure("catalog.course.row", in: window) != nil &&
+                self.catalogMeasure("catalog.lesson.row", in: window) != nil
+        }
+        let list = try catalogFrame("catalog.list", in: window)
+        let sectionTitle = try catalogFrame("catalog.section.title", in: window)
+        let courseRow = try catalogFrame("catalog.course.row", in: window)
+        let lessonRow = try catalogFrame("catalog.lesson.row", in: window)
+        let artwork = try catalogFrame("catalog.course.artwork", in: window)
+        let icon = try catalogFrame("catalog.lesson.icon", in: window)
+
+        XCTAssertEqual(list.minX, 0, accuracy: 1)
+        XCTAssertEqual(sectionTitle.minX, Tokens.CompactList.pageGutter, accuracy: 1,
+                       "分组标题和课程/课文列表必须共享同一条左对齐线")
+        XCTAssertEqual(courseRow.minX, Tokens.CompactList.pageGutter, accuracy: 1)
+        XCTAssertEqual(courseRow.maxX, 393 - Tokens.CompactList.pageGutter, accuracy: 1)
+        XCTAssertEqual(lessonRow.minX, sectionTitle.minX, accuracy: 1)
+        XCTAssertEqual(courseRow.minX, sectionTitle.minX, accuracy: 1)
+        XCTAssertEqual(lessonRow.minY - courseRow.maxY, Tokens.CompactList.groupSpacing, accuracy: 1)
+        XCTAssertEqual(artwork.size, CGSize(width: 77, height: 75), "课程封面沿用原本的实际结构尺寸")
+        XCTAssertEqual(icon.size, CGSize(width: 40, height: 40), "课文状态图标不套用设置页的 29pt 图标令牌")
+        XCTAssertEqual(Tokens.CompactList.rowPadding, 12)
+        XCTAssertEqual(Tokens.CompactList.cardRadius, 14)
+    }
+
     func testCourseArtworkStyleIsDeterministicAndCoversAllVariants() {
         // 同一个 courseId 重复计算必须得到完全一致的主题样式和场景编号，保证课程卡与目录横幅画面统一。
         let first = LessonCourseArtworkStyle.style(for: "course-coast-101")
@@ -164,6 +221,37 @@ final class LessonCatalogLayoutTests: XCTestCase {
         )
         XCTAssertEqual(LessonCatalogCourseSubtitle.statsText(for: blankDescription), "共 3 课 · 已完成 0 课")
         XCTAssertNil(LessonCatalogCourseSubtitle.trimmedDescription(for: blankDescription))
+    }
+
+    @MainActor
+    private func waitForCatalogLayout(
+        _ window: UIWindow,
+        matches: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            window.layoutIfNeeded()
+            if matches() { return }
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("课程列表测量点未在 5 秒内就位")
+    }
+
+    @MainActor
+    private func catalogMeasure(_ identifier: String, in window: UIWindow) -> UIView? {
+        descendants(window).first { $0.accessibilityIdentifier == "ui.measure.\(identifier)" }
+    }
+
+    @MainActor
+    private func catalogFrame(_ identifier: String, in window: UIWindow) throws -> CGRect {
+        let view = try XCTUnwrap(catalogMeasure(identifier, in: window), "未找到课程列表测量点：\(identifier)")
+        return view.convert(view.bounds, to: window)
+    }
+
+    @MainActor
+    private func descendants(_ view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap { descendants($0) }
     }
 
     private func historyEntry(

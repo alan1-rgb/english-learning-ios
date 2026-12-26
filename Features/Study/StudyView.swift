@@ -53,6 +53,7 @@ struct StudyView: View {
                 GeometryReader { geometry in
                     ZStack { cardContent(size: geometry.size) }
                         .frame(width: geometry.size.width, height: geometry.size.height)
+                        .uiLayoutProbe("study.cardArea")
                         // 动画挂在身份不变的容器上，新旧卡才会共同参加切词转场。
                         .appAnimation(Tokens.Motion.flashcard, value: model.currentCard?.id, reduceMotion: reduceMotion)
                 }
@@ -738,12 +739,11 @@ struct StudyView: View {
                         if model.currentCard?.id == card.id { isSpellingEditing = $0 }
                     }
                 } else {
-                    // 仅在闪卡正面且容器高度大于 440pt 的大屏（如 iPhone 16）下，为正面卡片设置 450pt 舒适最大高度，
-                    // 由外层 ZStack 默认居中对齐，避免卡片被高屏无节制拉伸成巨幅空白灰框；
-                    // 小屏（375×667，size.height ≤ 440）与翻面揭晓释义态保持完全铺满不变，且不引入外层滚动容器。
-                    let frontMaxHeight: CGFloat? = (!model.showsAnswer && size.height > 440)
-                        ? min(size.height, 450)
-                        : nil
+                    // 只重新分配非沉浸正面限高后剩下的空白。外层仍按中心排版，底部多占用
+                    // 两倍的留白就能把中心抬高相应距离；小屏最多用完空白，不压缩卡片或覆盖进度条。
+                    // 沉浸和翻面均显示答案，不设限高也不增加留白；拼写走上面的独立分支。
+                    let frontMaxHeight: CGFloat? = model.showsAnswer ? nil : 450
+                    let spare = max(0, size.height - (frontMaxHeight ?? size.height))
                     StudyFlashcardView(
                         card: card, word: model.word, model: model, width: size.width,
                         isShowingPreviousCard: showingPreviousCard,
@@ -753,6 +753,7 @@ struct StudyView: View {
                         navigate: navigate
                     )
                     .frame(maxHeight: frontMaxHeight)
+                    .padding(.bottom, min(spare, 2 * Tokens.Flashcard.frontLift))
                 }
             }
             .id(card.id)

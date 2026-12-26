@@ -355,8 +355,8 @@ final class StudyPageLayoutTests: XCTestCase {
             notificationCenter: NotificationCenter(), sessionContext: context
         )), sessionContext: context)
         let controller = UIHostingController(rootView: AnyView(content.environmentObject(session)))
-        // 模拟根页已为自绘底栏扣除的空间（按最新 CapsuleTabBar：项高 50 + 上下内边距各 5 + 顶外距 5 = 65pt）。
-        controller.additionalSafeAreaInsets.bottom = 65
+        // 模拟根页已为自绘底栏扣除的空间（按新的 73pt Dock 实测值）。
+        controller.additionalSafeAreaInsets.bottom = Tokens.TabBar.totalDockHeight
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 375, height: 667)

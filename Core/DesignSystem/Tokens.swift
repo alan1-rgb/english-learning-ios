@@ -206,6 +206,8 @@ enum Tokens {
     }
 
     enum Flashcard {
+        /// 非沉浸正面相对居中位置最多上移的距离，实际值由可用空白决定。
+        static let frontLift: CGFloat = 24
         // flashcard-3d 的卡面为 300×400、圆角 16；iPhone 以可用宽度等比放大。
         static let aspectRatio: CGFloat = 300.0 / 400.0
         static let flipAngle: Double = 180
@@ -219,20 +221,37 @@ enum Tokens {
         static let rearAngle: Double = 7
     }
 
+    /// 设置、课程目录和同构的入口行共用；不改闪卡、聊天气泡或全屏表单尺寸。
+    enum CompactList {
+        static let pageGutter: CGFloat = 12
+        static let rowPadding: CGFloat = 12
+        static let minimumRowHeight: CGFloat = 52
+        static let iconSize: CGFloat = 29
+        static let iconRadius: CGFloat = 8
+        static let iconSpacing: CGFloat = 8
+        static let groupSpacing: CGFloat = 12
+        static let headerSpacing: CGFloat = 8
+        static let cardRadius: CGFloat = 14
+        // 分隔线从文字的首字符开始；图标或边距调整后，分隔线会一起移动。
+        static let textInset = rowPadding + iconSize + iconSpacing
+    }
+
     enum TabBar {
-        // 方案 B 批次 B2 单一真值（对齐合并版设计规范 2.3 节 13.x 悬浮液态玻璃胶囊比例）：
-        // - 单项最小高度 54pt + 四边内距各 4pt = 胶囊本体高度 62pt；
-        // - 配合外部顶距 3pt、底距 0pt（紧贴 Home 指示条安全区上沿），总占高精确守住 65pt，
-        //   与首页首条课程行、大屏/小屏闪卡（additionalSafeAreaInsets.bottom = 65）及配对 8 行回归基线零误差对齐；
-        // - 图标 21pt + 2pt 间距 + 12pt 中文标签在 54pt 项内视觉居中，且使用 minHeight 允许 Dynamic Type 大字号自然撑高。
+        // 保留五等分按钮的触摸范围，选中底色只包住实际图文，不参与分配按钮宽度。
+        static let selectionHorizontalPadding: CGFloat = 8
+        static let selectionVerticalPadding: CGFloat = 3
+        static let selectionClearance: CGFloat = 5
+        static let lightSelection = ThemeColorSpec(hex: 0x243B53, alpha: 0.10)
+        static let darkSelection = ThemeColorSpec(hex: 0xFFFFFF, alpha: 0.22)
         static let iconSize: CGFloat = 21
         static let itemSpacing: CGFloat = 2
         static let minimumItemHeight: CGFloat = 54
         static let innerPadding: CGFloat = 4
         static let capsuleHeight: CGFloat = minimumItemHeight + innerPadding * 2 // 62pt
         static let topSpacing: CGFloat = 3
-        static let bottomSpacing: CGFloat = 0
-        static let totalDockHeight: CGFloat = capsuleHeight + topSpacing + bottomSpacing // 65pt
+        // 这 8pt 同时计入内容避让预算和向 Home 区域下探的上限，不能直接当正底部 padding。
+        static let bottomSpacing: CGFloat = 8
+        static let totalDockHeight: CGFloat = capsuleHeight + topSpacing + bottomSpacing // 73pt
         static let minimumTouchSize: CGFloat = 44
         /// 悬浮胶囊最大宽度上限（对齐规范 2.3 节 `min(500.0, availableWidth)`），避免在宽容器中过度拉长。
         static let maxWidth: CGFloat = 500

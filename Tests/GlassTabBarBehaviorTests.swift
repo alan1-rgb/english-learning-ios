@@ -9,8 +9,8 @@ import WebKit
 /// 覆盖范围：
 /// 1. `GlassSurfacePolicy` 三条件无障碍门控（`enableBlur`、`reduceTransparency`、`tintAlpha < 0.95`）与三档渲染路由；
 /// 2. 编译期/运行期液态玻璃双守卫与浅/深色着墨、选中胶囊/非选中态无障碍对比度参数；
-/// 3. `Tokens.TabBar` 单一真值（本体 62pt = 项高 54pt + 内距 4pt×2；顶距 3pt；总占高 65pt；自适应侧距与 500pt 最大宽）；
-/// 4. 真实 `UIWindowScene` 中 `RootTabLayout + RootTabBarDock` 的 65pt 精确占高、贴底安全区、不透明降级零跳变与辅助大字号防遮挡验证。
+/// 3. `Tokens.TabBar` 单一真值（62pt 胶囊、8pt 安全区内下移、73pt 内容避让和 500pt 最大宽）；
+/// 4. 真实 `UIWindowScene` 中 `RootTabLayout + RootTabBarDock` 的 73pt 精确占高、贴底安全区、不透明降级零跳变与辅助大字号防遮挡验证。
 final class GlassTabBarBehaviorTests: XCTestCase {
     // MARK: - 1. 三条件无障碍门控与三档材质路由
 
@@ -120,20 +120,30 @@ final class GlassTabBarBehaviorTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(item, 44)
                 for scale: CGFloat in [2, 3] {
                     for rtl in [false, true] {
-                        var shape = TabSelectionShape(center: 0, width: item)
+                        // 按钮等宽，但两个标签的内容宽高不同，不能用整项宽度冒充着色尺寸。
+                        let button = CGRect(x: inner.minX, y: inner.minY, width: item, height: height)
+                        let content = CGRect(x: 0, y: 0, width: 25, height: height - 19)
+                        var shape = TabSelectionShape(button: button, content: content)
+                        XCTAssertEqual(shape.width, 41)
+                        XCTAssertEqual(shape.height, height - 13)
+                        XCTAssertEqual(shape.frame(in: inner).midX, button.midX, accuracy: 0.001)
                         for phase: CGFloat in [0, 0.2, 0.65, 0.4, 0.98, 1.08, 1, 1, 0.7, 0.1, -0.12, 0, 0] {
                             let t = rtl ? 1 - phase : phase
                             let x = inner.minX + item / 2 + t * (inner.width - item)
-                            shape.animatableData = AnimatablePair(x, item)
+                            shape.animatableData = AnimatablePair(x, AnimatablePair(41 + 9 * t, height - 13 + 3 * t))
                             let frame = shape.frame(in: inner)
                             XCTAssertGreaterThanOrEqual(frame.minX, inner.minX - 0.0001)
                             XCTAssertLessThanOrEqual(frame.maxX, inner.maxX + 0.0001)
-                            if t == 0 { XCTAssertEqual(frame.minX, 4, accuracy: 1 / scale) }
-                            if t == 1 { XCTAssertEqual(frame.maxX, inner.maxX, accuracy: 1 / scale) }
+                            XCTAssertLessThan(frame.width, item)
+                            XCTAssertEqual(frame.midY, inner.midY, accuracy: 0.001)
+                            XCTAssertGreaterThanOrEqual(frame.minY - inner.minY, 5)
+                            if t == 0 || t == 1 { XCTAssertEqual(frame.midX, x, accuracy: 1 / scale) }
                             try assertNoSelectedPixelsOutside(shape, inner: inner, scale: scale)
                         }
+                        shape.height = 2 * inner.height
+                        XCTAssertEqual(shape.frame(in: inner).height, height - 10)
                         shape.width = 2 * inner.width
-                        XCTAssertEqual(shape.frame(in: inner).width, inner.width)
+                        XCTAssertEqual(shape.frame(in: inner).width, min(inner.width, item - Tokens.TabBar.innerPadding))
                     }
                 }
             }
@@ -376,24 +386,24 @@ final class GlassTabBarBehaviorTests: XCTestCase {
     }
 
     func testSelectedTabForegroundKeepsContrastAcrossThemesAndRenderModes() {
-        let cases: [(ThemePalette, ThemeColorSpec)] = [
-            (.light, ThemeColorSpec(hex: 0xE6F2FF)),
-            (.darkOLED, ThemeColorSpec(hex: 0x00254D)),
-            (.darkTinted, ThemeColorSpec(hex: 0x1E3A58)),
-        ]
-        for (palette, selectedSurface) in cases {
-            for mode in [GlassRenderMode.regularMaterial, .opaqueFallback] {
-                let foreground = GlassSurfacePolicy.selectedForeground(palette: palette, mode: mode)
-                XCTAssertGreaterThanOrEqual(foreground.contrastRatio(over: selectedSurface), 4.5)
+        for palette in [ThemePalette.light, .darkOLED, .darkTinted] {
+            let tint = palette == .light
+                ? ThemeColorSpec(hex: 0x243B53, alpha: 0.10)
+                : ThemeColorSpec(hex: 0xFFFFFF, alpha: 0.22)
+            for mode in [GlassRenderMode.regularMaterial, .nativeLiquidGlass, .opaqueFallback] {
+                for increased in [false, true] {
+                    let fill = GlassSurfacePolicy.selectionFill(palette: palette, mode: mode, increasedContrast: increased)
+                    if increased || mode == .opaqueFallback {
+                        XCTAssertEqual(fill.alpha, 1, "降级时不应让滚动内容穿透选中底色")
+                    } else {
+                        XCTAssertEqual(fill, tint)
+                    }
+                    // 核对主题底上的合成效果，不把半透明着色本身当作不透明背景。
+                    for base in [palette.card, palette.background] {
+                        XCTAssertGreaterThanOrEqual(palette.textPrimary.contrastRatio(over: fill.composited(over: base)), 4.5)
+                    }
+                }
             }
-            // 原生蓝底保留 15% 透底，分别用最亮/最暗画布求保守边界，避免只测纯色蓝底。
-            let nativeForeground = GlassSurfacePolicy.selectedForeground(palette: palette, mode: .nativeLiquidGlass)
-            let darkBackdrop = ThemeColorSpec(hex: 0x000000)
-            let lightBackdrop = ThemeColorSpec(hex: 0xFFFFFF)
-            let onDark = selectedSurface.withAlpha(0.85).composited(over: darkBackdrop)
-            let onLight = selectedSurface.withAlpha(0.85).composited(over: lightBackdrop)
-            XCTAssertGreaterThanOrEqual(nativeForeground.contrastRatio(over: onDark), 4.5)
-            XCTAssertGreaterThanOrEqual(nativeForeground.contrastRatio(over: onLight), 4.5)
         }
     }
 
@@ -403,11 +413,6 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         XCTAssertEqual(GlassSurfacePolicy.defaultTintAlpha(for: .dark), 0.025, accuracy: 0.0001)
         XCTAssertLessThan(GlassSurfacePolicy.defaultTintAlpha(for: .light), GlassSurfacePolicy.opaqueAlphaThreshold)
         XCTAssertLessThan(GlassSurfacePolicy.defaultTintAlpha(for: .dark), GlassSurfacePolicy.opaqueAlphaThreshold)
-
-        // 选中态胶囊透明度：原生液态玻璃 0.85，其余两档保持 1.0 不透明蓝底。
-        XCTAssertEqual(GlassSurfacePolicy.selectedCapsuleOpacity(for: .nativeLiquidGlass), 0.85, accuracy: 0.0001)
-        XCTAssertEqual(GlassSurfacePolicy.selectedCapsuleOpacity(for: .regularMaterial), 1.0, accuracy: 0.0001)
-        XCTAssertEqual(GlassSurfacePolicy.selectedCapsuleOpacity(for: .opaqueFallback), 1.0, accuracy: 0.0001)
 
         // 非选中态前景不透明度：常规 0.65，开启降低透明度或增强对比度时抬高至 0.85 强化可读性。
         XCTAssertEqual(
@@ -445,9 +450,56 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         )
     }
 
+    func testConfirmedSystemTabIconMappingsUseOutlineAndFillVariants() {
+        let expected: [(AppTab, String, String)] = [
+            (.home, "house", "house.fill"),
+            (.study, "rectangle.stack", "rectangle.stack.fill"),
+            (.chat, "bubble.left.and.bubble.right", "bubble.left.and.bubble.right.fill"),
+            (.lessons, "book", "book.fill"),
+            (.me, "person.crop.circle", "person.crop.circle.fill"),
+        ]
+        for (tab, outline, fill) in expected {
+            XCTAssertEqual(tab.symbol(isSelected: false), outline)
+            XCTAssertEqual(tab.symbol(isSelected: true), fill)
+        }
+    }
+
+    @MainActor
+    func testSharedSettingsRowMeasuresCompactIconAndKeepsLargeTypeReadable() async throws {
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            let row = SpeakerGroupRow(title: "学习历史", subtitle: "较长的副标题仍然完整显示", symbol: "clock")
+                .uiLayoutProbe("settingsList.row")
+                .dynamicTypeSize(size)
+            try await withHostedView(row) { window, _ in
+                try await self.waitUntil(window, stage: "共享列表行和图标完成布局") {
+                    self.optionalFrame("ui.measure.settingsList.icon", in: window) != nil &&
+                        self.optionalFrame("ui.measure.settingsList.text", in: window) != nil
+                }
+                let rowFrame = try self.frame("ui.measure.settingsList.row", in: window)
+                let iconFrame = try self.frame("ui.measure.settingsList.icon", in: window)
+                XCTAssertEqual(iconFrame.size, CGSize(width: 29, height: 29))
+                XCTAssertGreaterThanOrEqual(rowFrame.height, Tokens.CompactList.minimumRowHeight)
+                XCTAssertTrue(rowFrame.insetBy(dx: -1, dy: -1).contains(iconFrame))
+            }
+        }
+    }
+
+    func testSettingsListTokensMatchCompactLayoutAndRemainTouchSafe() {
+        XCTAssertEqual(Tokens.CompactList.pageGutter, 12)
+        XCTAssertEqual(Tokens.CompactList.rowPadding, 12)
+        XCTAssertEqual(Tokens.CompactList.minimumRowHeight, 52)
+        XCTAssertEqual(Tokens.CompactList.iconSize, 29)
+        XCTAssertEqual(Tokens.CompactList.iconSpacing, 8)
+        XCTAssertEqual(Tokens.CompactList.groupSpacing, 12)
+        XCTAssertEqual(Tokens.CompactList.headerSpacing, 8)
+        XCTAssertEqual(Tokens.CompactList.cardRadius, 14)
+        XCTAssertEqual(Tokens.CompactList.textInset, 49)
+        XCTAssertGreaterThanOrEqual(Tokens.CompactList.minimumRowHeight, Tokens.TabBar.minimumTouchSize)
+    }
+
     // MARK: - 2. Tokens.TabBar 与 EdgeEffect 单一真值守卫
 
-    func testTabBarGeometrySingleSourceOfTruthPreserves65ptBudget() {
+    func testTabBarGeometrySingleSourceOfTruthPreserves73ptBudget() {
         XCTAssertEqual(Tokens.TabBar.iconSize, 21)
         XCTAssertEqual(Tokens.TabBar.itemSpacing, 2)
         XCTAssertEqual(Tokens.TabBar.minimumItemHeight, 54)
@@ -458,11 +510,11 @@ final class GlassTabBarBehaviorTests: XCTestCase {
             "悬浮胶囊本体必须精确对齐规范 2.3 节 62pt（54pt 项高 + 4pt×2 内距）"
         )
         XCTAssertEqual(Tokens.TabBar.topSpacing, 3)
-        XCTAssertEqual(Tokens.TabBar.bottomSpacing, 0)
+        XCTAssertEqual(Tokens.TabBar.bottomSpacing, 8)
         XCTAssertEqual(
             Tokens.TabBar.totalDockHeight,
-            65,
-            "悬浮底栏总占高必须精准守住 65pt，保证首页、闪卡与配对既有首屏布局零退化"
+            73,
+            "内容避让必须包含 8pt 的新增预算"
         )
         XCTAssertEqual(Tokens.TabBar.minimumTouchSize, 44)
         XCTAssertEqual(Tokens.TabBar.maxWidth, 500)
@@ -473,16 +525,35 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         XCTAssertEqual(Tokens.TabBar.horizontalMargin(itemCount: 5), 15)
         XCTAssertEqual(Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count), 15)
 
-        // EdgeEffect 羽化参数与渐变停点单调递增校验。
-        XCTAssertEqual(AppScrollEdgeEffectMetrics.topFeatherHeight, 20)
-        assertMonotonicStops(AppScrollEdgeEffectMetrics.blurMaskStops)
-        assertMonotonicStops(AppScrollEdgeEffectMetrics.scrimGradientStops)
+        XCTAssertEqual(Tokens.TabBar.selectionHorizontalPadding, 8)
+        XCTAssertEqual(Tokens.TabBar.selectionVerticalPadding, 3)
+    }
+
+    /// 宽容器在胶囊左右各有 50pt 空白。读取两侧最外 8pt 的透明度，避开合法的轮廓阴影；
+    /// 旧版铺满 Dock 的渐隐、分隔线和不透明底板都会在这些位置留下像素。
+    @MainActor
+    func testDockLeavesOuterMarginsTransparent() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            for blur in [true, false] {
+                let dock = RootTabBarDock(selection: .constant(.home), enableBlur: blur)
+                    .frame(width: 600, height: 73)
+                    .environment(\.colorScheme, scheme)
+                let image = try XCTUnwrap(ImageRenderer(content: dock).cgImage)
+                let context = try XCTUnwrap(CGContext(data: nil, width: 600, height: 73, bitsPerComponent: 8,
+                    bytesPerRow: 600, space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 600, height: 73))
+                let alpha = UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: 600 * 73)
+                XCTAssertTrue(alpha.contains { $0 > 0 }, "防止空白渲染产生假通过")
+                let outside = alpha.indices.filter { $0 % 600 < 8 || $0 % 600 >= 592 }
+                XCTAssertFalse(outside.contains { alpha[$0] > 1 })
+            }
+        }
     }
 
     // MARK: - 3. 真实 UIWindowScene 悬浮底栏布局、降级与动态字体回归
 
     @MainActor
-    func testRootTabBarDockMeasuresExact65ptHeightAndAvoidsFooterOverlap() async throws {
+    func testRootTabBarDockMeasuresExact73ptHeightAndAvoidsFooterOverlap() async throws {
         let notificationCenter = NotificationCenter()
         try await withHostedView(
             GlassDockLayoutFixture(
@@ -510,14 +581,18 @@ final class GlassTabBarBehaviorTests: XCTestCase {
                 dock.height,
                 Tokens.TabBar.totalDockHeight,
                 accuracy: 1,
-                "BottomEdgeEffectBackdrop 必须留在 .background 内，不得把底栏占高从 65pt 撑大"
+                "BottomEdgeEffectBackdrop 必须留在 .background 内，不得把底栏占高从 73pt 撑大"
             )
-            XCTAssertEqual(dock.width, 393, accuracy: 1, "底栏外壳应铺满屏幕宽度以承载贯通全屏的底部渐隐护边")
-            XCTAssertEqual(dock.maxY, safeBottom, accuracy: 1, "悬浮底栏底边必须紧贴 Home 指示条安全区上沿")
+            XCTAssertEqual(dock.width, 393, accuracy: 1, "透明测量外壳仍占满屏宽")
+            XCTAssertEqual(dock.maxY, safeBottom, accuracy: 1, "测量外壳底边仍锚定安全区上沿")
+            let capsule = try self.frame("ui.measure.tab.capsule", in: window)
+            XCTAssertEqual(capsule.maxY, safeBottom + 8, accuracy: 1, "正底距会反向上移，必须测量可见胶囊")
+            XCTAssertEqual(capsule.height, 62, accuracy: 1)
+            XCTAssertEqual(capsule.minX, 15, accuracy: 1)
             XCTAssertLessThanOrEqual(footer.maxY, dock.minY + 1, "页面底部栏必须完整避让悬浮底栏，不得重叠")
 
             // 验证标准 393pt 屏幕下，5 个 Tab 扣除左右各 15pt 侧距与左右各 4pt 内距后，
-            // 每项可用宽度（71pt）与高度（54pt）均远超 Apple HIG 44×44pt 最小触控目标。
+            // 每项可用宽度（约 71pt）与高度（大于 44pt）均远超 Apple HIG 44×44pt 最小触控目标。
             let horizontalMargin = Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count)
             let itemWidth = (dock.width - horizontalMargin * 2 - Tokens.TabBar.innerPadding * 2) / CGFloat(AppTab.allCases.count)
             XCTAssertGreaterThanOrEqual(itemWidth, Tokens.TabBar.minimumTouchSize)
@@ -545,7 +620,7 @@ final class GlassTabBarBehaviorTests: XCTestCase {
     }
 
     @MainActor
-    func testOpaqueFallbackDockPreservesExact65ptGeometryWithoutLayoutJump() async throws {
+    func testOpaqueFallbackDockPreservesExact73ptGeometryWithoutLayoutJump() async throws {
         // enableBlur = false 与 accessibilityReduceTransparency = true 共同走 GlassRenderMode.opaqueFallback 分支。
         let notificationCenter = NotificationCenter()
         try await withHostedView(
@@ -602,16 +677,6 @@ final class GlassTabBarBehaviorTests: XCTestCase {
     }
 
     // MARK: - 辅助断言与真实窗口生命周期托管
-
-    private func assertMonotonicStops(_ stops: [(location: CGFloat, opacity: Double)]) {
-        XCTAssertGreaterThanOrEqual(stops.count, 2)
-        XCTAssertEqual(stops.first?.location ?? -1, 0, accuracy: 0.0001)
-        XCTAssertEqual(stops.last?.location ?? -1, 1, accuracy: 0.0001)
-        for index in 1..<stops.count {
-            XCTAssertGreaterThanOrEqual(stops[index].location, stops[index - 1].location)
-            XCTAssertGreaterThanOrEqual(stops[index].opacity, stops[index - 1].opacity)
-        }
-    }
 
     @MainActor
     private func withHostedView<Content: View>(

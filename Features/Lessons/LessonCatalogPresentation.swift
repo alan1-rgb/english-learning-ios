@@ -230,9 +230,9 @@ struct LessonResumeCard: View {
                 .background(Tokens.Colors.surfaceBlue, in: Circle())
                 .accessibilityHidden(true)
         }
-        .padding(Tokens.Spacing.sm)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
+        .padding(Tokens.CompactList.rowPadding)
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
@@ -248,6 +248,7 @@ struct LessonCatalogCourseRow: View {
     var body: some View {
         HStack(spacing: 13) {
             LessonCourseArtwork(courseId: course.id, kind: .thumbnail)
+                .uiLayoutProbe("catalog.course.artwork")
 
             VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                 Text(course.title)
@@ -284,9 +285,10 @@ struct LessonCatalogCourseRow: View {
                 .foregroundStyle(Tokens.Colors.textTertiary)
                 .accessibilityHidden(true)
         }
-        .padding(Tokens.Spacing.sm)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
+        .padding(Tokens.CompactList.rowPadding)
+        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous))
+        .uiLayoutProbe("catalog.course.row")
         .accessibilityElement(children: .combine)
     }
 }
@@ -318,6 +320,7 @@ struct LessonCatalogLessonRow: View {
                     in: RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
                 )
                 .accessibilityHidden(true)
+                .uiLayoutProbe("catalog.lesson.icon")
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(text.title)
@@ -347,10 +350,11 @@ struct LessonCatalogLessonRow: View {
                 .foregroundStyle(Tokens.Colors.textTertiary)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Tokens.CompactList.rowPadding)
         .padding(.vertical, 10)
         .frame(minHeight: 60)
         .contentShape(Rectangle())
+        .uiLayoutProbe("catalog.lesson.row")
         .accessibilityElement(children: .combine)
     }
 }

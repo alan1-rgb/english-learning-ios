@@ -39,7 +39,8 @@ struct LearningHistoryView: View {
         let items = visibleItems(from: presentation)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
+            // 只收紧同页各分组之间的距离，概览卡片内部仍沿用原来的布局。
+            VStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                 // 顶部四段筛选控件：全部 / 课文 / 单词 / 对话。
                 SpeakerSegmentedControl(
                     options: LearningHistoryFilter.allCases,
@@ -49,7 +50,7 @@ struct LearningHistoryView: View {
                     accessibilityLabelText: "筛选学习历史类型"
                 )
 
-                VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+                VStack(alignment: .leading, spacing: Tokens.CompactList.headerSpacing) {
                     SpeakerSectionHeader(title: "最近学习")
 
                     if selectedFilter == .lessons, presentation.showsLessonEmptyState(for: selectedFilter) {
@@ -73,7 +74,7 @@ struct LearningHistoryView: View {
                                     }
                                 }
                             }
-                            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
                         }
                     }
 
@@ -88,7 +89,7 @@ struct LearningHistoryView: View {
                     }
                 }
             }
-            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.horizontal, Tokens.CompactList.pageGutter)
             .padding(.vertical, Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }

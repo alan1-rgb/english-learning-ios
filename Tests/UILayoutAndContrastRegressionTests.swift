@@ -146,9 +146,9 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
         await tearDownHost(window, controller: controller, context: context)
     }
 
-    // MARK: - #3a：大屏闪卡正面高度上限居中且严守不泄题
+    // MARK: - #3a：大屏闪卡正面受控上移且严守不泄题
 
-    func testFlashcardFrontOnLargeScreenCentersCardAndNeverLeaksAnswer() async throws {
+    func testFlashcardFrontOnLargeScreenLiftsCardAndNeverLeaksAnswer() async throws {
         let context = SessionContext()
         let (client, session) = makeSeedClient(context: context)
         let study = StudyModel(service: StudyService(client: client))
@@ -179,7 +179,12 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
             XCTAssertNil(studyMeasuredView("study.rating.\(rating.rawValue)", in: window), "闪卡正面绝不能提前显示评分按钮")
         }
 
-        // 大屏（393×852）正面卡片应受 450pt 舒适高度上限约束，避免拉成巨幅空白灰框。
+        // 正面卡片保持舒适高度上限；只移动卡片本身，header、mode 和 progress 都留在原位。
+        let areaFrame = try measuredFrame("study.cardArea", in: window)
+        let progressFrame = try studyMeasuredFrame("study.progress", in: window)
+        XCTAssertGreaterThanOrEqual(cardFrame.minY, progressFrame.maxY - 1, "上移不得撞进进度行")
+        XCTAssertEqual(cardFrame.midY, areaFrame.midY - Tokens.Flashcard.frontLift, accuracy: 2,
+                       "只在有足够空白时，非沉浸正面卡片中心上移 24pt")
         XCTAssertGreaterThanOrEqual(cardFrame.height, 320, "大屏闪卡正面高度应舒展")
         XCTAssertLessThanOrEqual(cardFrame.height, 452, "大屏闪卡正面高度应受 450pt 舒适上限约束，实际为 \(cardFrame.height)")
         XCTAssertLessThanOrEqual(cardFrame.maxY, tabBarFrame.minY + 1, "闪卡底部不得越过底栏")

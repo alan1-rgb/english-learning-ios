@@ -22,17 +22,20 @@ enum AppTab: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    // 只使用 iOS 16 已提供的系统符号，避免引入外部图标资源或更高版本 API。
-    // 单词入口全站统一使用闪卡叠层图标（rectangle.on.rectangle），避免首页与其他 Tab 切换时图标跳变。
-    var symbol: String {
+    /// 图标使用 iOS 16 可用的 SF Symbols outline/fill 变体；各名称均在 SF Symbols 1.0 目录内：
+    /// TabView 的辅助功能标签也根据实际选中状态报告对应名称，不加载外部图片。
+    func symbol(isSelected: Bool) -> String {
         switch self {
-        case .home: return "house"
-        case .study: return "rectangle.on.rectangle"
-        case .lessons: return "book"
-        case .chat: return "bubble.left.and.bubble.right"
-        case .me: return "person.crop.circle"
+        case .home: return isSelected ? "house.fill" : "house"
+        case .study: return isSelected ? "rectangle.stack.fill" : "rectangle.stack"
+        case .chat: return isSelected ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
+        case .lessons: return isSelected ? "book.fill" : "book"
+        case .me: return isSelected ? "person.crop.circle.fill" : "person.crop.circle"
         }
     }
+
+    /// 供隐藏的系统 TabView 标签使用；可见底栏直接按 selection 调用 `symbol(isSelected:)`。
+    var symbol: String { symbol(isSelected: false) }
 
     // 页面实例由 RootTabView 注入业务模型；枚举仅描述导航，不自行创建网络依赖。
 }

@@ -157,7 +157,7 @@ struct LessonsView: View {
                         )
                     } content: { courses in
                         // 每门课程独立成一张 Speaker 圆角灰卡，卡片之间保持原型 14pt 垂直间距。
-                        LazyVStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                             ForEach(courses) { course in
                                 NavigationLink(value: LessonsRoute.course(course)) {
                                     LessonCatalogCourseRow(course: course)
@@ -370,7 +370,7 @@ struct CourseLessonsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.horizontal, 2)
+            .padding(.horizontal, 0)
             .padding(.top, 10)
 
             // 「课程目录」分区头：按原型位于封面下方，右侧承载默认态的三档筛选菜单。
@@ -407,7 +407,7 @@ struct CourseLessonsView: View {
             }
             .background(
                 palette.card.color,
-                in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
+                in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous)
             )
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -471,9 +471,9 @@ private func flushCatalogProgress(service: LessonsService, history: LessonHistor
     }
 }
 
-/// 分区标题栏（对齐原型 `.section`：最小高度 45pt、顶部留白 9pt、左侧 18pt 加粗标题）。
+/// 分区标题栏（最小高度 45pt、顶部留白 9pt）；外层 gutter 由课程列表统一提供 12pt。
 /// 当未展开顶部搜索框时，右侧提供轻量三档记录筛选菜单，既保留超三门筛选策略又不挤占首屏空间。
-private struct CatalogSectionHeader: View {
+struct CatalogSectionHeader: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
     let title: String
@@ -485,6 +485,7 @@ private struct CatalogSectionHeader: View {
             Text(title)
                 .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
                 .foregroundStyle(palette.textPrimary.color)
+                .uiLayoutProbe("catalog.section.title")
                 .accessibilityAddTraits(.isHeader)
 
             Spacer(minLength: Tokens.Spacing.xs)
@@ -527,7 +528,7 @@ private struct CatalogSectionHeader: View {
             }
         }
         .frame(minHeight: 45)
-        .padding(.horizontal, 2)
+        .padding(.horizontal, 0)
         .padding(.top, 9)
     }
 }
@@ -540,7 +541,7 @@ private struct CatalogGroupDivider: View {
         Rectangle()
             .fill(palette.border.color)
             .frame(height: 1)
-            .padding(.leading, 14 + 40 + Tokens.Spacing.sm)
+            .padding(.leading, Tokens.CompactList.rowPadding + 40 + Tokens.Spacing.sm)
     }
 }
 
@@ -619,7 +620,7 @@ private struct CatalogSearchResultsView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if !courses.isEmpty {
                     searchSectionTitle("课程")
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                         ForEach(courses) { course in
                             NavigationLink(value: LessonsRoute.course(course)) {
                                 LessonCatalogCourseRow(course: course)
@@ -656,7 +657,7 @@ private struct CatalogSearchResultsView: View {
                     }
                     .background(
                         palette.card.color,
-                        in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous)
                     )
                 }
 
@@ -690,7 +691,7 @@ private struct CatalogSearchResultsView: View {
                     .padding(.top, Tokens.Spacing.xs)
                 }
             }
-            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.horizontal, Tokens.CompactList.pageGutter)
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, 14)
         }
@@ -796,7 +797,7 @@ private struct CatalogContentScrollView<Item: Decodable & Identifiable, Header: 
                     .padding(.top, Tokens.Spacing.xs)
                 }
             }
-            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.horizontal, Tokens.CompactList.pageGutter)
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, 14)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -272,7 +272,8 @@ private struct OfflineContentSectionsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
+            // 只收紧同页各分组之间的距离，概览卡片内部仍沿用原来的布局。
+            VStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                 if !presentation.isBound {
                     AppStateView.empty(
                         symbol: "person.crop.circle.badge.exclamationmark",
@@ -289,7 +290,7 @@ private struct OfflineContentSectionsView: View {
 
                 scopeFooter
             }
-            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.horizontal, Tokens.CompactList.pageGutter)
             .padding(.vertical, Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -593,7 +594,7 @@ private struct OfflineContentSectionsView: View {
     // MARK: - 区块 2：已缓存内容清单
 
     private var cachedEntriesSection: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+        VStack(alignment: .leading, spacing: Tokens.CompactList.headerSpacing) {
             SpeakerSectionHeader(title: "已缓存内容")
 
             if presentation.entries.isEmpty {
@@ -613,20 +614,15 @@ private struct OfflineContentSectionsView: View {
                         }
                     }
                 }
-                .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
                 .accessibilityIdentifier("offline.entries.list")
             }
         }
     }
 
     private func entryRow(_ entry: OfflineCacheEntry) -> some View {
-        HStack(alignment: .center, spacing: Tokens.Spacing.sm) {
-            Image(systemName: entry.kind.symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(palette.accentText.color)
-                .frame(width: 40, height: 40)
-                .background(palette.surfaceBlue.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-                .accessibilityHidden(true)
+        HStack(alignment: .center, spacing: Tokens.CompactList.iconSpacing) {
+            SettingsListIcon(symbol: entry.kind.symbol)
 
             VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                 HStack(spacing: Tokens.Spacing.xs) {
@@ -650,28 +646,27 @@ private struct OfflineContentSectionsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, Tokens.Spacing.md)
-        .padding(.vertical, Tokens.Spacing.sm)
-        .frame(minHeight: 60)
+        .settingsListRow()
         .accessibilityElement(children: .combine)
     }
 
     // MARK: - 区块 3：缓存管理（只清当前账号可再生缓存，严格保护待同步评分）
 
     private var managementSection: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+        VStack(alignment: .leading, spacing: Tokens.CompactList.headerSpacing) {
             SpeakerSectionHeader(title: "缓存管理")
 
             VStack(spacing: 0) {
                 Button(role: .destructive, action: onRequestClear) {
-                    HStack(spacing: Tokens.Spacing.sm) {
+                    HStack(spacing: Tokens.CompactList.iconSpacing) {
+                        // 危险操作保留原有红色和禁用态，只共享图标外框尺寸。
                         Image(systemName: "trash")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(presentation.canClear ? palette.error.color : palette.textSecondary.color)
-                            .frame(width: 40, height: 40)
+                            .frame(width: Tokens.CompactList.iconSize, height: Tokens.CompactList.iconSize)
                             .background(
                                 (presentation.canClear ? palette.error.color.opacity(0.12) : palette.border.color),
-                                in: RoundedRectangle(cornerRadius: Tokens.Radius.button)
+                                in: RoundedRectangle(cornerRadius: Tokens.CompactList.iconRadius)
                             )
                             .accessibilityHidden(true)
 
@@ -686,16 +681,14 @@ private struct OfflineContentSectionsView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.horizontal, Tokens.Spacing.md)
-                    .padding(.vertical, Tokens.Spacing.sm)
-                    .frame(minHeight: 60)
+                    .settingsListRow()
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!presentation.canClear || isClearPending)
                 .accessibilityIdentifier("offline.clear")
             }
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
         }
     }
 
