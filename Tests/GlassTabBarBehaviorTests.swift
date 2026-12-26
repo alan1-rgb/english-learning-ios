@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import XCTest
+import WebKit
 @testable import EnglishLearning
 
 /// 方案 B 批次 B2（悬浮胶囊底栏与液态玻璃）行为与布局回归测试。
@@ -266,14 +267,33 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         XCTAssertLessThanOrEqual(centerDelta, 2)
     }
 
+    @MainActor
+    func testBackdropSourceRejectsSecureAndSpecialRenderingViews() throws {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 500, width: 390, height: 300))
+        root.addSubview(scroll)
+        XCTAssertEqual(GlassBackdropSource.scrollViews(in: root, intersecting: CGRect(x: 10, y: 600, width: 370, height: 65))?.count ?? 0, 1)
+
+        let secure = UITextField(frame: CGRect(x: 20, y: 610, width: 120, height: 44))
+        secure.isSecureTextEntry = true
+        root.addSubview(secure)
+        XCTAssertNil(GlassBackdropSource.scrollViews(in: root, intersecting: CGRect(x: 10, y: 600, width: 370, height: 65)))
+        secure.removeFromSuperview()
+
+        let web = WKWebView(frame: CGRect(x: 20, y: 610, width: 120, height: 44))
+        root.addSubview(web)
+        XCTAssertNil(GlassBackdropSource.scrollViews(in: root, intersecting: CGRect(x: 10, y: 600, width: 370, height: 65)))
+    }
+
     func testSamplingGateKeepsDebugAblationAndReleaseKillSwitchIndependent() {
         #if DEBUG
-        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: false, arguments: []))
-        XCTAssertTrue(GlassExperiment.shouldSample(debugForce: true, arguments: ["-G1Sample"]))
-        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: true, arguments: ["-G1NoSampling"]))
+        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: false, releaseDefault: false, arguments: []))
+        XCTAssertTrue(GlassExperiment.shouldSample(debugForce: true, releaseDefault: false, arguments: ["-G1Sample"]))
+        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: true, releaseDefault: true, arguments: ["-G1NoSampling"]))
         #else
-        XCTAssertTrue(GlassExperiment.shouldSample(debugForce: false, arguments: []))
-        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: true, arguments: ["-G1NoSampling"]))
+        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: false, releaseDefault: false, arguments: []))
+        XCTAssertTrue(GlassExperiment.shouldSample(debugForce: true, releaseDefault: true, arguments: []))
+        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: true, releaseDefault: true, arguments: ["-G1NoSampling"]))
         #endif
     }
 

@@ -5,22 +5,25 @@ import SwiftUI
 enum GlassExperiment {
     static let legacy = flag("-G1Legacy")
     static var sampling: Bool {
-        shouldSample(debugForce: debugSampleFlag, arguments: ProcessInfo.processInfo.arguments)
+        shouldSample(debugForce: debugSampleFlag, releaseDefault: releaseSamplingEnabled,
+                     arguments: ProcessInfo.processInfo.arguments)
     }
+    // 单独保留准入位。后续专门的 Release 提交只翻转这一项，停采样参数始终可用。
+    static let releaseSamplingEnabled = false
     static let debugSampleFlag = flag("-G1Sample")
     static let displacement = !flag("-G1NoDisplacement")
     static let highlights = !flag("-G1NoRim")
     // 原生交互变形由系统控制，保留单独关闭附加光层的入口，便于排查双轮廓。
     static let nativeRim = !ProcessInfo.processInfo.arguments.contains("-G1NoNativeRim")
 
-    /// DEBUG 默认静态，内部包可用 -G1Sample 做 A/B；Release 默认滚动采样，-G1NoSampling 可立即停用。
-    /// 两个入口相互独立，停用开关优先，避免误把 DEBUG 强制开关带进正式构建。
-    static func shouldSample(debugForce: Bool, arguments: [String]) -> Bool {
+    /// DEBUG 默认静态，内部包可用 -G1Sample 做 A/B；Release 是否采样由独立准入位控制。
+    /// -G1NoSampling 在两种构建中都优先停采，避免把 DEBUG 强制开关带入正式构建。
+    static func shouldSample(debugForce: Bool, releaseDefault: Bool, arguments: [String]) -> Bool {
         guard !arguments.contains("-G1NoSampling") else { return false }
         #if DEBUG
         return debugForce
         #else
-        return true
+        return releaseDefault
         #endif
     }
 
