@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import XCTest
+import WebKit
 @testable import EnglishLearning
 
 /// 方案 B 批次 B2（悬浮胶囊底栏与液态玻璃）行为与布局回归测试。
@@ -86,6 +87,216 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testFiveItemJumpFixtureKeepsOuterFrameWithAndWithoutMotion() async throws {
+        // 这是外框基线，不从外框不动推断内部选中块一定没越界；后者要单独检查呈现帧。
+        for still in [false, true] {
+            func fixture(_ tab: AppTab) -> some View {
+                CapsuleTabBar(selection: .constant(tab))
+                    .frame(width: 360)
+                    // 系统辅助功能环境值只读；用禁用动画的事务覆盖同一条无中间帧路径。
+                    .transaction { if still { $0.disablesAnimations = true } }
+                    .background(GlassLayoutProbe(identifier: "glass.jump"))
+            }
+            try await withHostedView(fixture(.home)) { window, host in
+                let initial = try self.frame("glass.jump", in: window)
+                for tab in AppTab.allCases + [.home, .me, .home, .home] {
+                    host.rootView = AnyView(fixture(tab))
+                    window.layoutIfNeeded()
+                    XCTAssertEqual(try self.frame("glass.jump", in: window), initial)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSelectionPresentationFramesStayInsideInnerCapsule() throws {
+        XCTAssertNil(AppMotionPolicy.resolvedAnimation(Tokens.Motion.tabSelection, reduceMotion: true))
+        // 用显式插值帧覆盖中断、过冲、重选和反向。模拟器时钟跳帧也不会遗漏最危险的位置。
+        for screen: CGFloat in [320, 375, 390, 430, 600] {
+            for height: CGFloat in [54, 76] {
+                let inner = CGRect(x: 4, y: 4, width: min(500, screen - 30) - 8, height: height)
+                let item = inner.width / 5
+                XCTAssertGreaterThanOrEqual(item, 44)
+                for scale: CGFloat in [2, 3] {
+                    for rtl in [false, true] {
+                        var shape = TabSelectionShape(center: 0, width: item)
+                        for phase: CGFloat in [0, 0.2, 0.65, 0.4, 0.98, 1.08, 1, 1, 0.7, 0.1, -0.12, 0, 0] {
+                            let t = rtl ? 1 - phase : phase
+                            let x = inner.minX + item / 2 + t * (inner.width - item)
+                            shape.animatableData = AnimatablePair(x, item)
+                            let frame = shape.frame(in: inner)
+                            XCTAssertGreaterThanOrEqual(frame.minX, inner.minX - 0.0001)
+                            XCTAssertLessThanOrEqual(frame.maxX, inner.maxX + 0.0001)
+                            if t == 0 { XCTAssertEqual(frame.minX, 4, accuracy: 1 / scale) }
+                            if t == 1 { XCTAssertEqual(frame.maxX, inner.maxX, accuracy: 1 / scale) }
+                            try assertNoSelectedPixelsOutside(shape, inner: inner, scale: scale)
+                        }
+                        shape.width = 2 * inner.width
+                        XCTAssertEqual(shape.frame(in: inner).width, inner.width)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 先像 SwiftUI 一样只裁选中块，再擦掉允许的范围（外扩恰好 1 个物理像素）。
+    /// 用独立的圆角矩形作参照，剩余任意白色像素都代表有填充越界。
+    @MainActor
+    private func assertNoSelectedPixelsOutside(_ shape: TabSelectionShape, inner: CGRect, scale: CGFloat) throws {
+        let w = Int((inner.maxX + 4) * scale), h = Int((inner.maxY + 4) * scale)
+        let context = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        context.scaleBy(x: scale, y: scale)
+        context.saveGState()
+        context.addPath(Capsule().path(in: inner).cgPath)
+        context.clip()
+        context.setFillColor(gray: 1, alpha: 1)
+        context.addPath(shape.path(in: inner).cgPath)
+        context.fillPath()
+        context.restoreGState()
+        let allowed = inner.insetBy(dx: -1 / scale, dy: -1 / scale)
+        context.setShouldAntialias(false)
+        context.setFillColor(gray: 0, alpha: 1)
+        context.addPath(UIBezierPath(roundedRect: allowed, cornerRadius: allowed.height / 2).cgPath)
+        context.fillPath()
+        let bytes = UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: w * h)
+        XCTAssertFalse(bytes.contains { $0 != 0 })
+    }
+
+    /// 在同一张纯底上合成实际兼容空栏，开关只影响光层。离屏绘制不保证包含系统 GPU
+    /// 的全部材质效果，因此这里验证自绘层的最终像素，不把结果当作 OLED 或原生验收。
+    @MainActor
+    func testHorizontalBarCompositedRimOnBlackAndWhite() async throws {
+        let size = CGSize(width: 360, height: 62)
+        for scale: CGFloat in [2, 3] {
+            for dark in [false, true] {
+                let bar = GlassSurfaceView(frame: CGRect(origin: .zero, size: size))
+                bar.configure(GlassSurfaceConfiguration(
+                    canvas: (dark ? ThemePalette.darkOLED : .light).background, dark: dark,
+                    scale: scale, increased: false, tintAlpha: dark ? 0.025 : 0.10,
+                    sampling: false, displacement: false, highlights: true
+                ), source: nil)
+                bar.layoutIfNeeded()
+                let rim = try XCTUnwrap(bar.subviews.flatMap { $0.subviews }.compactMap { $0 as? GlassRimView }.first)
+                rim.layoutIfNeeded()
+                // 等待一次后台绘制完成，不按固定毫秒数猜测 CI 主机速度。
+                await rim.finishDrawing()
+                XCTAssertNotNil(rim.layer.contents)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = scale
+                format.opaque = true
+                format.preferredRange = .standard
+                let canvas = UIGraphicsImageRenderer(size: size, format: format)
+                func screenshot(_ enabled: Bool) throws -> GlassPixels {
+                    rim.isHidden = !enabled
+                    let image = canvas.image { context in
+                        (dark ? UIColor.black : .white).setFill()
+                        context.fill(bar.bounds)
+                        bar.layer.render(in: context.cgContext)
+                    }
+                    return try GlassPixels(XCTUnwrap(image.cgImage))
+                }
+                let on = try screenshot(true), off = try screenshot(false)
+                try checkContour(on: on, off: off, scale: scale, dark: dark)
+                bar.disconnect()
+            }
+        }
+        // 超过单边或面积上限时不分配大图；等于面积上限仍可由正常路径处理。
+        XCTAssertNil(GlassOptics.rim(size: CGSize(width: 1400, height: 62), scale: 3, dark: true, increased: false))
+        XCTAssertNil(GlassOptics.rim(size: CGSize(width: 600, height: 600), scale: 2, dark: false, increased: false))
+    }
+
+    private func checkContour(on: GlassPixels, off: GlassPixels, scale: CGFloat, dark: Bool) throws {
+        // 独立于生产 sample() 构造 360×62pt 外轮廓。顺时针走一圈，左右端各取中间 30°，
+        // 剩下四段圆弧和两段直边分开统计，避免长直边掩盖短弧上的缺口。
+        var levels = [[Double]](repeating: [], count: 8)
+        var gains = levels
+        var missing: [Bool] = []
+        func read(_ zone: Int, _ x: CGFloat, _ y: CGFloat, _ nx: CGFloat, _ ny: CGFloat) {
+            var level = 0.0, gain = 0.0
+            for step in 0...10 {
+                let d = CGFloat(step) / 8
+                let u = min(on.width - 1, max(0, Int((x - d * nx) * scale)))
+                let v = min(on.height - 1, max(0, Int((y - d * ny) * scale)))
+                let value = on.y(u, v), base = off.y(u, v)
+                level = max(level, dark ? value : 255 - value)
+                gain = max(gain, dark ? value - base : base - value)
+            }
+            levels[zone].append(level)
+            gains[zone].append(gain)
+            missing.append(gain < (dark ? 20 : 12))
+        }
+        for side in 0...1 {
+            for i in 0..<298 {
+                read(4 * side, side == 0 ? 31.5 + CGFloat(i) : 328.5 - CGFloat(i),
+                     side == 0 ? 0 : 62, 0, side == 0 ? -1 : 1)
+            }
+            for i in 0..<98 {
+                let angle = (CGFloat(side) - 0.5 + (CGFloat(i) + 0.5) / 98) * CGFloat.pi
+                let nx = cos(angle), ny = sin(angle)
+                let zone = 4 * side + (i < 41 ? 1 : (i < 57 ? 2 : 3))
+                read(zone, (side == 0 ? 329 : 31) + 31 * nx, 31 + 31 * ny, nx, ny)
+            }
+        }
+        var medians: [Double] = []
+        for zone in levels.indices {
+            let sorted = levels[zone].sorted(), n = sorted.count
+            medians.append(sorted[n / 2])
+            let label = "dark=\(dark) @\(scale)x zone=\(zone) n=\(n)"
+            XCTAssertGreaterThanOrEqual(sorted[n / 2], dark ? 45 : 28, label)
+            XCTAssertGreaterThanOrEqual(sorted[n / 10], dark ? 28 : 18, label)
+            let covered = gains[zone].filter { $0 >= (dark ? 20 : 12) }.count
+            XCTAssertGreaterThanOrEqual(covered * 100, 95 * n, label)
+        }
+        var gap = 0, longest = 0
+        for lost in missing + missing.prefix(2) {
+            gap = lost ? gap + 1 : 0
+            longest = max(longest, gap)
+        }
+        XCTAssertLessThanOrEqual(longest, 2)
+        // 左上迎光、右下背光；浅色检查暗线方向，深色检查主反光方向。
+        XCTAssertGreaterThanOrEqual(dark ? medians[7] - medians[1] : medians[3] - medians[7], 12)
+        var centerDelta = 0.0
+        for y in 12..<50 {
+            for x in 12..<348 where hypot(max(0, abs(Double(x) - 180) - 149), Double(y - 31)) <= 19 {
+                let u = x * Int(scale), v = y * Int(scale)
+                centerDelta = max(centerDelta, abs(on.y(u, v) - off.y(u, v)))
+            }
+        }
+        XCTAssertLessThanOrEqual(centerDelta, 2)
+    }
+
+    @MainActor
+    func testBackdropSourceRejectsSecureAndSpecialRenderingViews() throws {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 500, width: 390, height: 300))
+        root.addSubview(scroll)
+        XCTAssertEqual(GlassBackdropSource.scrollViews(in: root, intersecting: CGRect(x: 10, y: 600, width: 370, height: 65))?.count ?? 0, 1)
+
+        let secure = UITextField(frame: CGRect(x: 20, y: 610, width: 120, height: 44))
+        secure.isSecureTextEntry = true
+        root.addSubview(secure)
+        XCTAssertNil(GlassBackdropSource.scrollViews(in: root, intersecting: CGRect(x: 10, y: 600, width: 370, height: 65)))
+        secure.removeFromSuperview()
+
+        let web = WKWebView(frame: CGRect(x: 20, y: 610, width: 120, height: 44))
+        root.addSubview(web)
+        XCTAssertNil(GlassBackdropSource.scrollViews(in: root, intersecting: CGRect(x: 10, y: 600, width: 370, height: 65)))
+    }
+
+    func testSamplingGateKeepsDebugAblationAndReleaseKillSwitchIndependent() {
+        #if DEBUG
+        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: false, releaseDefault: false, arguments: []))
+        XCTAssertTrue(GlassExperiment.shouldSample(debugForce: true, releaseDefault: false, arguments: ["-G1Sample"]))
+        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: true, releaseDefault: true, arguments: ["-G1NoSampling"]))
+        #else
+        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: false, releaseDefault: false, arguments: []))
+        XCTAssertTrue(GlassExperiment.shouldSample(debugForce: true, releaseDefault: true, arguments: []))
+        XCTAssertFalse(GlassExperiment.shouldSample(debugForce: true, releaseDefault: true, arguments: ["-G1NoSampling"]))
+        #endif
+    }
+
     func testGlassOpticsKeepsCenterNeutralAndMovesOnlyTheCurvedBand() {
         let size = CGSize(width: 62, height: 62)
         let center = GlassOptics.sample(CGPoint(x: 31, y: 31), in: size)
@@ -93,17 +304,34 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         XCTAssertEqual(center.offset.dy, 0, accuracy: 0.0001)
 
         let outer = GlassOptics.sample(CGPoint(x: 31, y: 0), in: size)
-        let inner = GlassOptics.sample(CGPoint(x: 31, y: 8), in: size)
+        let inner = GlassOptics.sample(CGPoint(x: 31, y: 10), in: size)
         let middle = GlassOptics.sample(CGPoint(x: 31, y: 4), in: size)
         XCTAssertEqual(outer.offset.dy, 0, accuracy: 0.0001)
         XCTAssertEqual(inner.offset.dy, 0, accuracy: 0.0001)
-        XCTAssertGreaterThan(abs(middle.offset.dy), 1.0)
-        XCTAssertLessThan(abs(middle.offset.dy), 3.1)
+        XCTAssertGreaterThan(abs(middle.offset.dy), 3.0)
+        XCTAssertLessThan(abs(middle.offset.dy), 3.5)
 
         // 相邻点的位移变化必须连续，避免滚动时边带出现跳变。
         let before = GlassOptics.sample(CGPoint(x: 31, y: 3.5), in: size).offset.dy
         let after = GlassOptics.sample(CGPoint(x: 31, y: 4.5), in: size).offset.dy
         XCTAssertLessThan(abs(after - before), 0.8)
+
+        // 新峰值落在距边 4–6pt；水平栏横向特征与竖向特征都必须达到计划的 2pt 中位位移。
+        for sampleSize in [CGSize(width: 360, height: 62), CGSize(width: 62, height: 360)] {
+            var horizontal: [Double] = [], vertical: [Double] = []
+            for edgeDistance in stride(from: CGFloat(4), through: CGFloat(6), by: CGFloat(0.25)) {
+                let point = sampleSize.width > sampleSize.height
+                    ? CGPoint(x: sampleSize.width / 2, y: edgeDistance)
+                    : CGPoint(x: edgeDistance, y: sampleSize.height / 2)
+                let offset = GlassOptics.sample(point, in: sampleSize).offset
+                horizontal.append(abs(Double(offset.dx)))
+                vertical.append(abs(Double(offset.dy)))
+            }
+            let movedAxis = sampleSize.width > sampleSize.height ? vertical : horizontal
+            XCTAssertGreaterThanOrEqual(movedAxis.sorted()[movedAxis.count / 2], 2.0)
+        }
+        let centerOfBar = GlassOptics.sample(CGPoint(x: 180, y: 31), in: CGSize(width: 360, height: 62)).offset
+        XCTAssertLessThanOrEqual(hypot(centerOfBar.dx, centerOfBar.dy), 0.5)
     }
 
     func testGlassOpticsRimUsesPhysicalScaleAndHasBlackBackgroundCoverage() throws {
@@ -123,6 +351,7 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(alpha(93, 185), 40) // 底边
         XCTAssertGreaterThanOrEqual(alpha(0, 93), 40) // 左端
         XCTAssertGreaterThanOrEqual(alpha(185, 93), 40) // 右端
+        // 采样点位于真实 45° 法线边带内侧；按半径减去圆心距确认，而非取圆外空像素。
         XCTAssertGreaterThan(alpha(27, 27), 24) // 左上圆弧
         XCTAssertGreaterThan(alpha(158, 27), 24) // 右上圆弧
         XCTAssertGreaterThan(alpha(27, 158), 24) // 左下圆弧
@@ -539,4 +768,31 @@ private struct GlassLayoutProbe: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+/// 所有截图先转成 sRGB 8 位再算 Y′，不能直接把设备 BGRA 的第一个字节当成亮度。
+private struct GlassPixels {
+    let width: Int
+    let height: Int
+    private let bytes: [UInt8]
+
+    init(_ image: CGImage) throws {
+        let w = image.width, h = image.height
+        width = w
+        height = h
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        bytes = pixels
+    }
+
+    func y(_ x: Int, _ y: Int) -> Double {
+        let i = 4 * (y * width + x)
+        return 0.2126 * Double(bytes[i]) + 0.7152 * Double(bytes[i + 1]) + 0.0722 * Double(bytes[i + 2])
+    }
 }

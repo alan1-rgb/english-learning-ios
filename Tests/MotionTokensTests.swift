@@ -6,10 +6,10 @@ import XCTest
 /// 直接断言弹簧纯值规格（含 `tabSelection` 重签）、iOS 16 `(duration, bounce)` 换算、
 /// 非弹簧时序曲线梯度、波形数学公式以及 `reduceMotion` / `reduceTransparency` 降级判据。
 final class MotionTokensTests: XCTestCase {
-    func testTabSelectionContractResignedToSchemeBSpring() {
-        // 核验方案 B（C5 & 6.2）重签后的底栏胶囊弹簧精确数值：response 0.32, dampingFraction 0.82。
-        XCTAssertEqual(Tokens.Motion.tabSelectionSpec.response, 0.32, accuracy: 0.0001)
-        XCTAssertEqual(Tokens.Motion.tabSelectionSpec.dampingFraction, 0.82, accuracy: 0.0001)
+    func testTabSelectionUsesBoundedIndicatorSpring() {
+        // G1 加强版只换底栏专用弹簧，通用弹簧仍按下方的原契约校验。
+        XCTAssertEqual(Tokens.Motion.tabSelectionSpec.response, 0.40, accuracy: 0.0001)
+        XCTAssertEqual(Tokens.Motion.tabSelectionSpec.dampingFraction, 0.88, accuracy: 0.0001)
         XCTAssertFalse(Tokens.Motion.tabSelectionSpec.isInteractive)
     }
 

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 用枚举统一管理五个固定入口；声明顺序同时决定页面顺序与底部胶囊栏顺序。
 /// 聊天固定在第三格，“我的”固定在最右；词典改从首页进入，不再占用 Tab。
-enum AppTab: String, CaseIterable, Identifiable {
+enum AppTab: String, CaseIterable, Identifiable, Hashable {
     case home
     case study
     case chat

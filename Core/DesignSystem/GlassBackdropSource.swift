@@ -141,7 +141,7 @@ final class GlassBackdropSource {
     }
 
     static func capture(view: UIView, rect: CGRect) -> GlassSnapshot? {
-        // 2.5pt 最大位移 + 约三倍高斯半径。源边界不够时由 Core Image 复制最外一行/列。
+        // 最大 3.5pt 位移 + 1.8px 模糊的约三倍半径，10pt 外扩给位移和滤镜留足边界。源边界不足时 Core Image 才复制最外像素。
         let region = rect.insetBy(dx: -10, dy: -10).integral.intersection(view.bounds)
         guard !(view is UIWindow), !rect.isEmpty, view.bounds.contains(rect),
               region.width > 0, region.height > 0, max(region.width, region.height) <= 1024 else { return nil }

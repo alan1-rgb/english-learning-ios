@@ -390,15 +390,45 @@ struct RootTabBarDock: View {
     }
 }
 
-/// 悬浮胶囊导航栏主体：使用同一个 geometry ID，让 SwiftUI 将旧位置的选中胶囊平滑移动到新位置。
-/// 开放为同模块可见，供组件预览与外壳 `RootTabBarDock` 复用。
-/// 融合方案 B 批次 B2（液态玻璃三档材质与无障碍对比度）与批次 B3（重签 `Tokens.Motion.tabSelection(0.32, 0.82)` 弹簧、
-/// 图标微压回弹 `1.0 → 0.87 (0.10s) → 1.0 (0.14s)` 及轻触觉反馈）。
+/// 锚点只描述按钮在哪，不把坐标写回 @State。这样旋转、字号和左右书写顺序变化时，
+/// SwiftUI 可以在同一次布局中把全部按钮换算到 HStack 的局部坐标，不会晚一帧。
+private struct TabBoundsKey: PreferenceKey {
+    static let defaultValue: [AppTab: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [AppTab: Anchor<CGRect>], nextValue: () -> [AppTab: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, current in current }
+    }
+}
+
+/// 动画只插值两个数。即使弹簧过冲或被下一次点击打断，path(in:) 收到的也是当前帧的值，
+/// 所以必须在这里限位，而不是只在选中项变化时修正动画终点。
+struct TabSelectionShape: Shape {
+    var center: CGFloat
+    var width: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(center, width) }
+        set { center = newValue.first; width = newValue.second }
+    }
+
+    func frame(in inner: CGRect) -> CGRect {
+        // inner 就是未加 padding 的 HStack。高度随实际字体撑开，不再从 54pt 或屏宽倒推。
+        let w = min(inner.width, max(0, width))
+        let x = min(inner.maxX - w / 2, max(inner.minX + w / 2, center))
+        return CGRect(x: x - w / 2, y: inner.minY, width: w, height: inner.height)
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Capsule().path(in: frame(in: rect))
+    }
+}
+
+/// 按钮负责交互，唯一的选中背景放在按钮与材质之间，不随按钮的按压状态缩放。
 struct CapsuleTabBar: View {
     @Binding var selection: AppTab
     /// 透传给 `AppGlassSurface` 的模糊开关，默认开启（仍受系统 `accessibilityReduceTransparency` 最高优先级门控）。
     let enableBlur: Bool
-    @Namespace private var selectionNamespace
+    @Environment(\.layoutDirection) private var direction
     // 在底栏局部解析主题，不改变其他业务页面使用的全局颜色令牌。
     @Environment(\.appPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
@@ -458,31 +488,40 @@ struct CapsuleTabBar: View {
                     )
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, maxWidth: .infinity)
                     .frame(minHeight: Tokens.TabBar.minimumItemHeight)
-                    .background {
-                        if selection == tab {
-                            Capsule()
-                                .fill(
-                                    palette.surfaceBlue.color.opacity(
-                                        GlassSurfacePolicy.selectedCapsuleOpacity(for: renderMode)
-                                    )
-                                )
-                                .matchedGeometryEffect(id: "selected-tab", in: selectionNamespace)
-                        }
-                    }
                     // 整块区域都可点击，触摸目标不会被限制为图标或文字的轮廓。
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .anchorPreference(key: TabBoundsKey.self, value: .bounds) { [tab: $0] }
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
                 .accessibilityIdentifier("tab.\(tab.rawValue)")
             }
         }
+        .backgroundPreferenceValue(TabBoundsKey.self) { anchors in
+            GeometryReader { proxy in
+                if let anchor = anchors[selection] {
+                    // 读取实际按钮位置，不能按枚举下标等分；RTL 下锚点已经排好序，不二次镜像。
+                    let target = proxy[anchor]
+                    TabSelectionShape(center: target.midX, width: target.width)
+                        .fill(palette.surfaceBlue.color.opacity(GlassSurfacePolicy.selectedCapsuleOpacity(for: renderMode)))
+                        .clipShape(Capsule())
+                        .environment(\.layoutDirection, .leftToRight)
+                        .appAnimation(Tokens.Motion.tabSelection, value: selection, reduceMotion: reduceMotion)
+                        // 换坐标系时丢弃旧的弹簧位置；不把按钮、文字或外影放进这个遮罩。
+                        .id(proxy.size.width)
+                        .id(proxy.size.height)
+                        .id(direction)
+                        .id(reduceMotion)
+                        .transition(.identity)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         // 外框内边距四边统一 4pt（54 + 4×2 = 62pt 悬浮胶囊本体），再接入三档自适应液态玻璃材质修饰器。
         .padding(Tokens.TabBar.innerPadding)
         .appGlassCapsule(enableBlur: enableBlur)
-        // 动画限定在导航栏内；使用方案 B 重签弹簧（0.32, 0.82），开启「减弱动态效果」时立即切换。
-        .appAnimation(Tokens.Motion.tabSelection, value: selection, reduceMotion: reduceMotion)
         .onDisappear {
             bounceTask?.cancel()
             bounceTask = nil
