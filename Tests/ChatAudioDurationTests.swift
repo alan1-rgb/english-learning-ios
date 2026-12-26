@@ -114,15 +114,24 @@ final class ChatAudioDurationTests: XCTestCase {
         let harness = try mediaHarness(silentAudio())
         let model = ChatHistoryModel(conversationId: chatTestConversationId, service: chatTestService(harness))
         defer { model.deactivate() }
-        let cached = expectation(description: "正式播放路径已写入时长")
-        let observation = model.$audioDurationMs.filter { $0["audio-1"] != nil }.prefix(1)
-            .sink { _ in cached.fulfill() }
+        // 订阅时和 toggleAudio 清理旧播放时都会收到 false。先等到本次加载开始（true），
+        // 再接收第一个 false，避免把初始空闲状态当作下载和播放器准备已经结束。
+        let finished = expectation(description: "正式播放的音频加载已结束")
+        let observation = model.$isLoadingAudio.drop(while: { !$0 }).filter { !$0 }.prefix(1)
+            .sink { _ in finished.fulfill() }
         defer { observation.cancel() }
         model.toggleAudio(id: "audio-1")
-        await fulfillment(of: [cached], timeout: 5)
+        // 状态切换就立即继续；上限只用于防止 AVFoundation 冷启动或加载任务卡住时无限等待。
+        await fulfillment(of: [finished], timeout: 30)
+
+        // 加载结束前，成功路径会写入时长，失败路径会记录错误。先检查两者，再停止播放，
+        // 否则 stopAudio 会清除错误，而历史行的补下载可能掩盖正式播放没有写入缓存的问题。
+        XCTAssertNil(model.audioErrorMessage)
+        let playbackDuration = try XCTUnwrap(model.audioDurationMs["audio-1"], "正式播放应写入时长缓存")
+        XCTAssertEqual(Double(playbackDuration), 500, accuracy: 1)
         model.stopAudio()
         await model.loadAudioDuration(id: "audio-1")
-        XCTAssertEqual(Double(try XCTUnwrap(model.audioDurationMs["audio-1"])), 500, accuracy: 1)
+        XCTAssertEqual(model.audioDurationMs["audio-1"], playbackDuration, "历史行应复用正式播放写入的时长")
         XCTAssertEqual(harness.requests.count, 1, "已正式播放的音频不应再次下载以读取时长")
     }
 
