@@ -4,9 +4,25 @@ import SwiftUI
 /// DEBUG 启动参数用于同机 A/B；不持久化，也不能绕过原生玻璃与无障碍门控。
 enum GlassExperiment {
     static let legacy = flag("-G1Legacy")
-    static let sampling = flag("-G1Sample")
+    static var sampling: Bool {
+        shouldSample(debugForce: debugSampleFlag, arguments: ProcessInfo.processInfo.arguments)
+    }
+    static let debugSampleFlag = flag("-G1Sample")
     static let displacement = !flag("-G1NoDisplacement")
     static let highlights = !flag("-G1NoRim")
+    // 原生交互变形由系统控制，保留单独关闭附加光层的入口，便于排查双轮廓。
+    static let nativeRim = !ProcessInfo.processInfo.arguments.contains("-G1NoNativeRim")
+
+    /// DEBUG 默认静态，内部包可用 -G1Sample 做 A/B；Release 默认滚动采样，-G1NoSampling 可立即停用。
+    /// 两个入口相互独立，停用开关优先，避免误把 DEBUG 强制开关带进正式构建。
+    static func shouldSample(debugForce: Bool, arguments: [String]) -> Bool {
+        guard !arguments.contains("-G1NoSampling") else { return false }
+        #if DEBUG
+        return debugForce
+        #else
+        return true
+        #endif
+    }
 
     private static func flag(_ name: String) -> Bool {
         #if DEBUG
@@ -57,4 +73,19 @@ struct GlassSurfaceRepresentable: UIViewRepresentable {
         // 键盘、阅读页、登出或降低透明度都会移除这个背景，不等待下一次布局才释放观察者。
         uiView.disconnect()
     }
+}
+
+/// 仅原生档需要 SwiftUI 桥。兼容档直接挂同一个 UIKit 光层，避免多次合成。
+struct GlassRimRepresentable: UIViewRepresentable {
+    let dark: Bool
+    let scale: CGFloat
+    let increased: Bool
+
+    func makeUIView(context: Context) -> GlassRimView { GlassRimView(frame: .zero) }
+
+    func updateUIView(_ view: GlassRimView, context: Context) {
+        view.configure(scale: scale, dark: dark, increased: increased)
+    }
+
+    static func dismantleUIView(_ view: GlassRimView, coordinator: ()) { view.clear() }
 }

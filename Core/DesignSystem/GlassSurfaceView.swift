@@ -19,6 +19,64 @@ struct GlassFrameBudget {
     }
 }
 
+/// 每个实际表面只缓存最近一张透明位图，缓存中没有业务内容。尺寸来自最终布局，
+/// 不是 makeUIView 时常见的零尺寸。滚动换图和开关采样都不需要重算边光。
+@MainActor
+final class GlassRimView: UIView {
+    private struct Key: Equatable {
+        let size: CGSize
+        let scale: CGFloat
+        let dark: Bool
+        let increased: Bool
+    }
+
+    private var style: (scale: CGFloat, dark: Bool, increased: Bool)?
+    private var key: Key?
+    private var task: Task<Void, Never>?
+
+    func configure(scale: CGFloat, dark: Bool, increased: Bool) {
+        isOpaque = false
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        style = (scale, dark, increased)
+        setNeedsLayout()
+    }
+
+    #if DEBUG
+    // 截图测试需要明确的完成信号；正式构建不提供等待接口，主线程也不会同步等待位图。
+    func finishDrawing() async { await task?.value }
+    #endif
+
+    func clear() {
+        task?.cancel()
+        task = nil
+        key = nil
+        style = nil
+        layer.contents = nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let style else { return }
+        let next = Key(size: bounds.size, scale: style.scale, dark: style.dark, increased: style.increased)
+        guard key != next else { return }
+        task?.cancel()
+        key = next
+        layer.contents = nil
+        layer.contentsScale = style.scale
+        guard !bounds.isEmpty else { return }
+        let job = Task.detached(priority: .userInitiated) {
+            GlassOptics.rim(size: next.size, scale: next.scale, dark: next.dark, increased: next.increased)
+        }
+        task = Task { [weak self] in
+            // 旋转或换主题会使旧任务失效；即使旧线程晚返回也不能覆盖新的轮廓。
+            let image = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
+            guard !Task.isCancelled, self?.key == next else { return }
+            self?.layer.contents = image
+        }
+    }
+}
+
 /// UIKit 只绘制外壳。按钮仍由 SwiftUI 放在上面，触摸、焦点和辅助功能均不由此视图接管。
 @MainActor
 final class GlassSurfaceView: UIView {
@@ -26,11 +84,10 @@ final class GlassSurfaceView: UIView {
     private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
     private let band = CALayer()
     private let tint = CALayer()
-    private let rim = CALayer()
+    private let rim = GlassRimView(frame: .zero)
     private var configuration: GlassSurfaceConfiguration?
     private weak var source: GlassBackdropSource?
     private var laidOutSize: CGSize = .zero
-    private var rimTask: Task<Void, Never>?
 
     // 没有合格源时甚至不创建 CIContext。后台只处理不可变截图，不接触视图树。
     private lazy var renderer = GlassFrameRenderer()
@@ -63,7 +120,8 @@ final class GlassSurfaceView: UIView {
         clipped.clipsToBounds = true
         addSubview(clipped)
         clipped.addSubview(material)
-        for overlay in [band, tint, rim] { clipped.layer.addSublayer(overlay) }
+        for overlay in [band, tint] { clipped.layer.addSublayer(overlay) }
+        clipped.addSubview(rim)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -97,21 +155,13 @@ final class GlassSurfaceView: UIView {
             clipped.layer.cornerRadius = radius
             layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
             material.frame = clipped.bounds
-            for overlay in [band, tint, rim] { overlay.frame = clipped.bounds }
-            rim.contentsScale = config.scale
-            rim.contents = nil
+            for overlay in [band, tint] { overlay.frame = clipped.bounds }
+            rim.frame = clipped.bounds
         }
-        rimTask?.cancel()
-        if config.highlights, !bounds.isEmpty {
-            // 物理分辨率的边光与低分辨率的截图互不依赖；低电量或无源时依然有清晰轮廓。
-            let job = Task.detached(priority: .userInitiated) {
-                GlassOptics.rim(size: size, scale: config.scale, dark: config.dark, increased: config.increased)
-            }
-            rimTask = Task { [weak self] in
-                let image = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
-                guard !Task.isCancelled, let self else { return }
-                self.withoutAnimations { self.rim.contents = image }
-            }
+        if config.highlights {
+            rim.configure(scale: config.scale, dark: config.dark, increased: config.increased)
+        } else {
+            rim.clear()
         }
         invalidateBackdrop()
     }
@@ -166,8 +216,7 @@ final class GlassSurfaceView: UIView {
         if source?.surface === self { source?.surface = nil }
         source = nil
         stopSampling()
-        rimTask?.cancel()
-        withoutAnimations { rim.contents = nil }
+        rim.clear()
     }
 
     private var eligible: Bool {

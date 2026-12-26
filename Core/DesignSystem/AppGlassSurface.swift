@@ -37,10 +37,11 @@ enum GlassSurfacePolicy {
 
     /// 胶囊外框轻悬浮投影参数（仅用于 Tier 2 `.regularMaterial` 档位；
     /// Tier 1 由系统原生液态玻璃托管投影，Tier 3 不透明降级关闭投影避免残影）。
-    static let lightShadowOpacity: Double = 0.10
+    // 下列参数只供新兼容底栏使用；旧 A/B 分支在原位置保留历史值，原生投影交给系统。
+    static let lightShadowOpacity: Double = 0.16
     static let darkShadowOpacity: Double = 0.36
-    static let shadowRadius: CGFloat = 14
-    static let shadowYOffset: CGFloat = 6
+    static let shadowRadius: CGFloat = 12
+    static let shadowYOffset: CGFloat = 4
 
     /// 判断当前编译 SDK 与运行系统是否同时具备 iOS 26 原生液态玻璃能力。
     ///
@@ -190,6 +191,15 @@ struct AppGlassCapsuleModifier: ViewModifier {
                     : .regular.tint(glassTintColor)
                 content
                     .glassEffect(glassStyle, in: Capsule())
+                    .overlay {
+                        // 原生只复用透明轮廓。不包第二个材质、不采样、不裁切系统阴影与按钮。
+                        if GlassExperiment.highlights && !GlassExperiment.legacy && GlassExperiment.nativeRim {
+                            GlassRimRepresentable(dark: colorScheme == .dark, scale: displayScale,
+                                                  increased: colorSchemeContrast == .increased)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             } else {
                 regularMaterialSurface(for: content)
             }
@@ -229,9 +239,7 @@ struct AppGlassCapsuleModifier: ViewModifier {
     @ViewBuilder
     private func legacyMaterialSurface(for content: Content) -> some View {
         let hairline = Tokens.Separator.hairlineWidth(displayScale: displayScale)
-        let shadowOpacity = colorScheme == .dark
-            ? GlassSurfacePolicy.darkShadowOpacity
-            : GlassSurfacePolicy.lightShadowOpacity
+        let shadowOpacity = colorScheme == .dark ? 0.36 : 0.10
 
         content
             .background {
@@ -249,9 +257,9 @@ struct AppGlassCapsuleModifier: ViewModifier {
             }
             .shadow(
                 color: Color.black.opacity(shadowOpacity),
-                radius: GlassSurfacePolicy.shadowRadius,
+                radius: 14,
                 x: 0,
-                y: GlassSurfacePolicy.shadowYOffset
+                y: 6
             )
     }
 }
