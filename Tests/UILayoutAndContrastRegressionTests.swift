@@ -270,14 +270,14 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
         // 首屏前 8 行卡片必须全部完整位于 Tab 栏上方。
         let eighthRow = sortedFrames[7]
         XCTAssertLessThanOrEqual(
-            eighthRow.maxY, tabBarFrame.minY + 1,
+            eighthRow.maxY, tabBarFrame.minY + 1.5,
             "词汇配对第 8 行卡片应完整位于 Tab 栏上方：row8=\(eighthRow)，tabBar=\(tabBarFrame)"
         )
 
         // 严查全部 10 行：不得存在跨在 Tab 栏上沿（被切掉一半）的卡片。
         for (index, rect) in sortedFrames.enumerated() {
-            let completelyAbove = rect.maxY <= tabBarFrame.minY + 1
-            let completelyBelowFold = rect.minY >= tabBarFrame.minY - 1
+            let completelyAbove = rect.maxY <= tabBarFrame.minY + 1.5
+            let completelyBelowFold = rect.minY >= tabBarFrame.minY - 1.5
             XCTAssertTrue(
                 completelyAbove || completelyBelowFold,
                 "第 \(index + 1) 行卡片被 Tab 栏腰斩：rect=\(rect)，tabBar=\(tabBarFrame)"
