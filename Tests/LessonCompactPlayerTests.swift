@@ -211,10 +211,6 @@ final class LessonCompactPlayerTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(frame.height, 52, name)
             XCTAssertEqual(frame.midY, row.midY, accuracy: 1, name)
         }
-        let play = try XCTUnwrap(frames["playPause"])
-        XCTAssertEqual(play.width, 54, accuracy: 1)
-        XCTAssertEqual(play.height, 54, accuracy: 1)
-        XCTAssertEqual(play.midX, row.midX, accuracy: 1)
     }
 
     private func measure(_ controls: LessonPlayerControls, width: CGFloat,

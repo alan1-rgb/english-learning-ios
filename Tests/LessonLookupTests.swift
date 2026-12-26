@@ -339,7 +339,7 @@ final class LessonLookupTests: XCTestCase {
         // 390pt 设备扣除正文两侧 16pt 留白后，UITextView 必须完整测量换行后的自然高度。
         let view = LessonSelectionTextView()
         view.attributedText = text.attributedText
-        let measured = view.sizeThatFits(CGSize(width: 358, height: .greatestFiniteMagnitude))
+        let measured = view.sizeThatFits(CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude))
         XCTAssertGreaterThan(measured.height, 22.72 + 19.32 + 3)
         XCTAssertLessThanOrEqual(measured.width, 358)
     }

@@ -130,7 +130,7 @@ struct LessonHeaderView: View {
         .accessibilityIdentifier("lesson.header")
     }
 
-    private var subtitle: String {
+    var subtitle: String {
         [lessonNumber.map { "第 \($0) 课" }, courseTitle.isEmpty ? nil : courseTitle]
             .compactMap { $0 }.joined(separator: " · ")
     }
