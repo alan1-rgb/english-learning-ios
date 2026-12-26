@@ -304,7 +304,7 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         XCTAssertEqual(center.offset.dy, 0, accuracy: 0.0001)
 
         let outer = GlassOptics.sample(CGPoint(x: 31, y: 0), in: size)
-        let inner = GlassOptics.sample(CGPoint(x: 31, y: 10), in size)
+        let inner = GlassOptics.sample(CGPoint(x: 31, y: 10), in: size)
         let middle = GlassOptics.sample(CGPoint(x: 31, y: 4), in size)
         XCTAssertEqual(outer.offset.dy, 0, accuracy: 0.0001)
         XCTAssertEqual(inner.offset.dy, 0, accuracy: 0.0001)
@@ -315,6 +315,23 @@ final class GlassTabBarBehaviorTests: XCTestCase {
         let before = GlassOptics.sample(CGPoint(x: 31, y: 3.5), in: size).offset.dy
         let after = GlassOptics.sample(CGPoint(x: 31, y: 4.5), in: size).offset.dy
         XCTAssertLessThan(abs(after - before), 0.8)
+
+        // 新峰值落在距边 4–6pt；水平栏横向特征与竖向特征都必须达到计划的 2pt 中位位移。
+        for sampleSize in [CGSize(width: 360, height: 62), CGSize(width: 62, height: 360)] {
+            var horizontal: [Double] = [], vertical: [Double] = []
+            for edgeDistance: CGFloat in stride(from: 4, through: 6, by: 0.25) {
+                let point = sampleSize.width > sampleSize.height
+                    ? CGPoint(x: sampleSize.width / 2, y: edgeDistance)
+                    : CGPoint(x: edgeDistance, y: sampleSize.height / 2)
+                let offset = GlassOptics.sample(point, in: sampleSize).offset
+                horizontal.append(abs(Double(offset.dx)))
+                vertical.append(abs(Double(offset.dy)))
+            }
+            let movedAxis = sampleSize.width > sampleSize.height ? vertical : horizontal
+            XCTAssertGreaterThanOrEqual(movedAxis.sorted()[movedAxis.count / 2], 2.0)
+        }
+        let centerOfBar = GlassOptics.sample(CGPoint(x: 180, y: 31), in: CGSize(width: 360, height: 62)).offset
+        XCTAssertLessThanOrEqual(hypot(centerOfBar.dx, centerOfBar.dy), 0.5)
     }
 
     func testGlassOpticsRimUsesPhysicalScaleAndHasBlackBackgroundCoverage() throws {

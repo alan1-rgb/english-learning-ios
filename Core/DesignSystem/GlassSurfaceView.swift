@@ -102,6 +102,9 @@ final class GlassSurfaceView: UIView {
     private var scrolled = false
     private var active = true
     private var expiry: DispatchWorkItem?
+    #if DEBUG
+    private var didLogSamplingSuccess = false
+    #endif
     private static let log = OSLog(subsystem: "EnglishLearning", category: "GlassSurface")
 
     var isRefreshing: Bool { displayLink != nil }
@@ -129,6 +132,9 @@ final class GlassSurfaceView: UIView {
     func configure(_ next: GlassSurfaceConfiguration, source: GlassBackdropSource?) {
         guard configuration != next || self.source !== source else { return }
         stopSampling()
+        #if DEBUG
+        didLogSamplingSuccess = false
+        #endif
         if self.source?.surface === self { self.source?.surface = nil }
         self.source = source
         source?.surface = self
@@ -243,9 +249,30 @@ final class GlassSurfaceView: UIView {
 
     func invalidateBackdrop() {
         stopSampling()
-        guard eligible else { return }
+        guard eligible else {
+            #if DEBUG
+            if configuration?.sampling == true, window != nil, active, !isHidden, !bounds.isEmpty {
+                let process = ProcessInfo.processInfo
+                let reason: String
+                if source == nil { reason = "安全来源不可用" }
+                else if process.isLowPowerModeEnabled { reason = "低电量" }
+                else if process.thermalState == .serious || process.thermalState == .critical { reason = "设备过热" }
+                else if budget.frequency == 0 { reason = "连续超预算" }
+                else { reason = "不可见或布局未完成" }
+                print("G1 sampling=disabled reason=\(reason) frequency=\(budget.frequency)Hz")
+            }
+            #endif
+            return
+        }
         requestFrame()
     }
+
+    #if DEBUG
+    /// 只记录结果状态，不读入或输出截图、页面文本、账号和滚动内容。
+    private func reportSamplingFailure(_ reason: String) {
+        print("G1 sampling=disabled reason=\(reason) frequency=\(budget.frequency)Hz")
+    }
+    #endif
 
     private func observe(_ scrolls: [UIScrollView]) {
         let ids = scrolls.map(ObjectIdentifier.init)
@@ -296,9 +323,31 @@ final class GlassSurfaceView: UIView {
 
     private func captureFrame() {
         let start = CACurrentMediaTime()
-        guard eligible, let config = configuration, let region = source?.region(for: self),
-              let scrolls = GlassBackdropSource.scrollViews(in: region.view, intersecting: region.rect),
-              let snapshot = GlassBackdropSource.capture(view: region.view, rect: region.rect) else {
+        guard eligible, let config = configuration else {
+            #if DEBUG
+            reportSamplingFailure("表面不可见或策略已关闭")
+            #endif
+            stopSampling()
+            return
+        }
+        guard let region = source?.region(for: self) else {
+            #if DEBUG
+            reportSamplingFailure("来源不唯一或正在转场")
+            #endif
+            stopSampling()
+            return
+        }
+        guard let scrolls = GlassBackdropSource.scrollViews(in: region.view, intersecting: region.rect) else {
+            #if DEBUG
+            reportSamplingFailure("来源包含敏感输入或不支持的渲染层")
+            #endif
+            stopSampling()
+            return
+        }
+        guard let snapshot = GlassBackdropSource.capture(view: region.view, rect: region.rect) else {
+            #if DEBUG
+            reportSamplingFailure("来源截图失败或超出尺寸预算")
+            #endif
             stopSampling()
             return
         }
@@ -315,7 +364,17 @@ final class GlassSurfaceView: UIView {
             defer { if self.pending { self.requestFrame() } }
             guard self.generation == ticket, !Task.isCancelled else { return }
             let submit = CACurrentMediaTime()
-            guard let result, self.eligible, self.source?.region(for: self)?.rect == rect else {
+            guard let result else {
+                #if DEBUG
+                self.reportSamplingFailure("位移标定、滤镜或纹理生成失败")
+                #endif
+                self.stopSampling()
+                return
+            }
+            guard self.eligible, self.source?.region(for: self)?.rect == rect else {
+                #if DEBUG
+                self.reportSamplingFailure("渲染期间来源或设备策略改变")
+                #endif
                 self.stopSampling()
                 return
             }
@@ -337,6 +396,12 @@ final class GlassSurfaceView: UIView {
             // Instruments 只收到耗时和档位，不记录任何图片、标题或账号信息。
             os_signpost(.event, log: Self.log, name: "GlassFrame", "main_ms=%f ci_ms=%f hz=%d displacement=%d",
                         main * 1000, (submit - begin) * 1000, self.budget.frequency, config.displacement ? 1 : 0)
+            #if DEBUG
+            if !self.didLogSamplingSuccess {
+                self.didLogSamplingSuccess = true
+                print("G1 sampling=active frequency=\(self.budget.frequency)Hz displacement=\(config.displacement)")
+            }
+            #endif
             if self.budget.frequency == 0 { self.stopSampling() }
             else { self.displayLink?.preferredFramesPerSecond = self.budget.frequency }
         }
