@@ -66,7 +66,7 @@ private struct SettingsContentView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                 displaySection
                 lessonReadingSection
                 chatSection
@@ -74,10 +74,9 @@ private struct SettingsContentView: View {
                 accountSection
                 diagnosticsSection
                 logoutButton
-                    .padding(.top, Tokens.Spacing.lg)
             }
-            // 对齐原型 `.scroll { padding: 8px 16px 14px }`，使用 Speaker 间距阶梯。
-            .padding(.horizontal, Tokens.Spacing.md)
+            // 外边距只加在页面上；卡片内部另有行内距，不能给每行重复叠加。
+            .padding(.horizontal, Tokens.CompactList.pageGutter)
             .padding(.top, Tokens.Spacing.xs)
             .padding(.bottom, Tokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,7 +126,7 @@ private struct SettingsContentView: View {
                     Text("深蓝着墨").tag(AppTheme.darkTinted as AppTheme?)
                 }
                 .pickerStyle(.menu)
-                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                .frame(minHeight: Tokens.CompactList.minimumRowHeight)
                 .accessibilityIdentifier("settings.theme")
                 SettingsDivider()
                 SettingsToggleRow(
@@ -236,8 +235,8 @@ private struct SettingsContentView: View {
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("settings.pronunciationAccent")
                 }
-                .padding(.vertical, Tokens.Spacing.sm)
-                .frame(minHeight: 60, alignment: .leading)
+                .padding(.vertical, Tokens.Spacing.xs)
+                .frame(minHeight: Tokens.CompactList.minimumRowHeight, alignment: .leading)
             }
         }
     }
@@ -389,8 +388,8 @@ private struct SettingsContentView: View {
                         .foregroundStyle(palette.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.vertical, Tokens.Spacing.sm)
-                .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                .padding(.vertical, Tokens.Spacing.xs)
+                .frame(maxWidth: .infinity, minHeight: Tokens.CompactList.minimumRowHeight, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("settings.crashLogs.summary")
 
@@ -411,7 +410,7 @@ private struct SettingsContentView: View {
                                 .accessibilityHidden(true)
                         }
                         .padding(.vertical, Tokens.Spacing.xs)
-                        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: Tokens.CompactList.minimumRowHeight, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -428,7 +427,7 @@ private struct SettingsContentView: View {
                             Spacer(minLength: Tokens.Spacing.xs)
                         }
                         .padding(.vertical, Tokens.Spacing.xs)
-                        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: Tokens.CompactList.minimumRowHeight, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -506,8 +505,8 @@ private struct SettingsContentView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, Tokens.Spacing.sm)
-        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+        .padding(.vertical, Tokens.Spacing.xs)
+        .frame(maxWidth: .infinity, minHeight: Tokens.CompactList.minimumRowHeight, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
     }
@@ -515,7 +514,7 @@ private struct SettingsContentView: View {
 
 // MARK: - 偏好设置页私有原型布局组件
 
-/// 分节容器（对应原型 `.section`）：上方 45pt 最小高度的加粗小标题 + 主体内容 + 可选脚注文案。
+/// 组间距由页面管理，非交互标题只保留到卡片的间距，不再用固定高度撑出额外空白。
 private struct SettingsSection<Content: View>: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
@@ -528,8 +527,8 @@ private struct SettingsSection<Content: View>: View {
             Text(title)
                 .designFont(Tokens.Typography.titleSmall.size, relativeTo: .headline, weight: .bold)
                 .foregroundStyle(palette.textPrimary.color)
-                .frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
-                .padding(.top, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, Tokens.CompactList.headerSpacing)
                 .padding(.horizontal, 2)
                 .accessibilityAddTraits(.isHeader)
 
@@ -547,7 +546,7 @@ private struct SettingsSection<Content: View>: View {
     }
 }
 
-/// 分组卡片容器（对应原型 `.card.group`）：Speaker 灰卡背景 + 16pt 圆角 + 左右 14pt 内边距。
+/// 分组卡片容器（对应原型 `.card.group`）：统一承载紧凑圆角和水平行内距。
 private struct SettingsGroupCard<Content: View>: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
@@ -557,9 +556,9 @@ private struct SettingsGroupCard<Content: View>: View {
         VStack(spacing: 0) {
             content()
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Tokens.CompactList.rowPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
     }
 }
 
@@ -574,7 +573,7 @@ private struct SettingsDivider: View {
     }
 }
 
-/// 设置页开关行（对应原型 `.item` 60pt 最小高度）：左侧主标题与可选副标题，右侧复用 Speaker AppToggleStyle。
+/// 设置页开关行：左侧主标题与可选副标题，右侧复用 Speaker AppToggleStyle。
 private struct SettingsToggleRow: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
@@ -596,8 +595,9 @@ private struct SettingsToggleRow: View {
             }
         }
         .toggleStyle(AppToggleStyle())
-        .padding(.vertical, Tokens.Spacing.xs)
-        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+        // 开关自身已有 44pt 点击高度，上下各补 4pt 即可，长副标题仍能继续增高。
+        .padding(.vertical, Tokens.Spacing.xxs)
+        .frame(maxWidth: .infinity, minHeight: Tokens.CompactList.minimumRowHeight, alignment: .leading)
         .accessibilityIdentifier(identifier)
     }
 }
@@ -636,7 +636,7 @@ private struct SettingsNavigationRow: View {
                     .accessibilityHidden(true)
             }
             .padding(.vertical, Tokens.Spacing.xs)
-            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: Tokens.CompactList.minimumRowHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

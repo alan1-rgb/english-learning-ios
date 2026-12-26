@@ -86,24 +86,18 @@ enum GlassSurfacePolicy {
         return supportsLiquidGlass ? .nativeLiquidGlass : .regularMaterial
     }
 
-    /// 按渲染档位决定选中态胶囊的不透明度：
-    /// - 原生液态玻璃下采用 85% 不透明度，让底层玻璃折射质感隐约透出，同时保持清晰的选中蓝底识别；
-    /// - `.regularMaterial` 与 `.opaqueFallback` 下保持 100% 实色蓝底，确保对比度稳定。
-    static func selectedCapsuleOpacity(for mode: GlassRenderMode) -> Double {
-        mode == .nativeLiquidGlass ? 0.85 : 1.0
-    }
-
-    /// 色板里的强调蓝原本面向页面底色，在蓝色选中底上只有约 3.54～4.45:1。
-    /// 仅调整底栏前景；原生底为 85% 时还要为最亮或最暗的透底留余量，不能修改全站品牌色。
-    static func selectedForeground(palette: ThemePalette, mode: GlassRenderMode) -> ThemeColorSpec {
-        let translucent = mode == .nativeLiquidGlass
-        if palette == .light { return ThemeColorSpec(hex: translucent ? 0x004FB8 : 0x0059C8) }
-        if palette == .darkTinted { return ThemeColorSpec(hex: translucent ? 0x96D6FF : 0x57B6FF) }
-        return ThemeColorSpec(hex: translucent ? 0x79BBFF : 0x61A6FF)
+    /// 常规档用浅灰蓝或白色薄涂，文字使用主题主文字色。无障碍档先与主题卡片底色
+    /// 合成为实色，这样下方滚动的图片不会改变选中标记与文字之间的对比度。
+    static func selectionFill(palette: ThemePalette, mode: GlassRenderMode, increasedContrast: Bool) -> ThemeColorSpec {
+        let tint = palette == .light ? Tokens.TabBar.lightSelection : Tokens.TabBar.darkSelection
+        if increasedContrast {
+            return tint.withAlpha(tint.alpha + 0.08).composited(over: palette.card)
+        }
+        return mode == .opaqueFallback ? tint.composited(over: palette.card) : tint
     }
 
     /// 按无障碍状态决定底栏非选中态图标与标签的前景不透明度：
-    /// - 常态保持 0.65，与选中态主蓝形成清晰主次层次；
+    /// - 常态保持 0.65，与选中态主文字色形成清晰主次层次；
     /// - 开启“降低透明度”或系统“增强对比度”时自动抬高至 0.85，保证文字与图标在不透明卡片底上更易读。
     static func inactiveItemOpacity(
         reduceTransparency: Bool,

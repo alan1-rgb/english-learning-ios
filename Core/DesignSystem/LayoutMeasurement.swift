@@ -8,12 +8,17 @@ extension View {
     /// 使用 background 锚点可以精确跟随控件最终 frame，且不会影响排版或触摸事件。
     func uiLayoutMeasured(_ identifier: String) -> some View {
         accessibilityIdentifier(identifier)
-            .background {
-                #if DEBUG
-                UILayoutMeasurementAnchor(identifier: identifier)
-                    .allowsHitTesting(false)
-                #endif
-            }
+            .uiLayoutProbe(identifier)
+    }
+
+    /// 仅测量内部布局时不要给整组子控件覆盖无障碍标识符，尤其是底栏中的五个按钮。
+    func uiLayoutProbe(_ identifier: String) -> some View {
+        background {
+            #if DEBUG
+            UILayoutMeasurementAnchor(identifier: identifier)
+                .allowsHitTesting(false)
+            #endif
+        }
     }
 }
 

@@ -87,7 +87,7 @@ struct AppNavigationEntry: Identifiable, Equatable {
             id: "system",
             title: "系统",
             entries: [
-                .init(title: "偏好设置", symbol: "gearshape", route: .settings)
+                .init(title: "偏好设置", symbol: "gearshape.fill", route: .settings)
             ]
         )
     ]

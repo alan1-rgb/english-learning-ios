@@ -72,7 +72,8 @@ struct MeView: View {
     var body: some View {
         NavigationStack(path: pathBinding) {
             ScrollView {
-                VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
+                // 只收紧同页各分组之间的距离，概览卡片内部仍沿用原来的布局。
+                VStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                     overviewCard
 
                     // 严格按原型“学习记录 / 内容管理 / 系统”三分组展示，数据定义来自 AppNavigationEntry.meSections。
@@ -80,7 +81,7 @@ struct MeView: View {
                         sectionBlock(section)
                     }
                 }
-                .padding(.horizontal, Tokens.Spacing.md)
+                .padding(.horizontal, Tokens.CompactList.pageGutter)
                 .padding(.vertical, Tokens.Spacing.md)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -238,9 +239,9 @@ struct MeView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// 渲染单个分组：卡外分区标题 + 单张圆角灰卡 + 60pt 最小行高 + 行间 1pt 分隔线。
+    /// 渲染单个分组：卡外分区标题 + 单张圆角灰卡 + 可随大字号增高的紧凑行 + 行间 1pt 分隔线。
     private func sectionBlock(_ section: AppNavigationSection) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+        VStack(alignment: .leading, spacing: Tokens.CompactList.headerSpacing) {
             SpeakerSectionHeader(title: section.title)
 
             VStack(spacing: 0) {
@@ -252,7 +253,7 @@ struct MeView: View {
                     }
                 }
             }
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
         }
         .accessibilityIdentifier("me.section.\(section.id)")
     }

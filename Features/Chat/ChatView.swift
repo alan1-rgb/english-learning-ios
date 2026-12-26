@@ -274,33 +274,14 @@ struct ChatView: View {
         }
         .textCase(nil)
         .frame(minHeight: 45)
-        .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 2, trailing: 2))
+        .listRowInsets(EdgeInsets(
+            top: 6, leading: Tokens.CompactList.pageGutter, bottom: 2, trailing: Tokens.CompactList.pageGutter
+        ))
     }
 
-    /// 单条历史对话行的主体视觉内容：左侧 40×40 图标块 + 中间标题/场景说明/更新时间。
+    /// 对话行外侧由原生 List 提供 12pt gutter 与 12pt 行间隔；此处只负责行内 padding。
     private func conversationRowContent(_ conversation: ChatConversationSummary) -> some View {
-        HStack(spacing: Tokens.Spacing.sm) {
-            ChatIconTile(systemName: "bubble.left.and.bubble.right")
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
-                    Text(conversation.title)
-                        .fontWeight(.bold)
-                        .foregroundStyle(palette.textPrimary.color)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(ChatTimestamp.text(conversation.updatedAt))
-                        .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
-                }
-                // 后端列表接口仅提供 scenario，这里直接展示真实场景简介而不编造末条消息。
-                Text(conversation.scenario)
-                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                    .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
-                    .lineLimit(2)
-            }
-        }
-        .frame(minHeight: 44, alignment: .leading)
-        .padding(.vertical, 4)
+        ChatConversationRowContent(conversation: conversation)
     }
 
     /// 口语任务入口行：
@@ -367,7 +348,17 @@ struct ChatView: View {
     /// - 练习中心复用外层导航栈时改用 `Button` 切换 `practiceID`，避免触发外层未注册 `String` 路由。
     private func conversationRow(_ conversation: ChatConversationSummary) -> some View {
         conversationRowLink(conversation)
-            .listRowBackground(palette.card.color)
+            // 每条对话形成独立的紧凑卡片；上下各 6pt 共同形成 12pt 分组间距。
+            .listRowInsets(EdgeInsets(
+                top: Tokens.CompactList.groupSpacing / 2,
+                leading: Tokens.CompactList.pageGutter,
+                bottom: Tokens.CompactList.groupSpacing / 2,
+                trailing: Tokens.CompactList.pageGutter
+            ))
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous)
+                    .fill(palette.card.color)
+            )
             .listRowSeparatorTint(palette.border.color)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // 不用 destructive role：避免 SwiftUI 自动消行早于撤销/网络确认。
@@ -421,6 +412,40 @@ struct ChatView: View {
         }
         switchingScenarioID = nil
         Task { await model.refreshConversations() }
+    }
+}
+
+/// 单条历史对话内容。44pt 基础行高由标题和 40pt 图标决定，额外留白只放在行内，
+/// 不缩小原有图标，也不改变聊天气泡及对话详情排版。
+struct ChatConversationRowContent: View {
+    @Environment(\.appPalette) private var palette
+    let conversation: ChatConversationSummary
+
+    var body: some View {
+        HStack(spacing: Tokens.Spacing.sm) {
+            ChatIconTile(systemName: "bubble.left.and.bubble.right")
+                .uiLayoutProbe("chat.conversation.icon")
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
+                    Text(conversation.title)
+                        .fontWeight(.bold)
+                        .foregroundStyle(palette.textPrimary.color)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(ChatTimestamp.text(conversation.updatedAt))
+                        .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
+                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                }
+                Text(conversation.scenario)
+                    .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
+                    .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                    .lineLimit(2)
+            }
+        }
+        .frame(minHeight: 44, alignment: .leading)
+        .padding(.horizontal, Tokens.CompactList.rowPadding)
+        .padding(.vertical, Tokens.Spacing.xs)
+        .uiLayoutProbe("chat.conversation.row")
     }
 }
 

@@ -179,7 +179,7 @@ struct RootTabView: View {
                 RootTabUndoToastOverlay(store: undoToast, extraBottomInset: undoToastBottomInset)
             }
         } bar: {
-            // 全站五个 Tab 共用统一悬浮液态玻璃胶囊外壳 RootTabBarDock（62pt 胶囊 + 3pt 顶距 = 65pt 总占高），
+            // 全站五个 Tab 共用统一悬浮液态玻璃胶囊外壳 RootTabBarDock（62pt 胶囊 + 3pt 顶距 + 8pt 下移避让 = 73pt），
             // 消除多处硬编码漂移，并自带底部 EdgeEffect 渐隐与降低透明度纯色降级。
             RootTabBarDock(
                 selection: Binding(
@@ -255,7 +255,7 @@ struct RootTabView: View {
         page(for: tab)
             .tag(tab)
             .tabItem {
-                Label(tab.title, systemImage: tab.symbol)
+                Label(tab.title, systemImage: tab.symbol(isSelected: rootNavigation.selection == tab))
             }
             // iOS 16 支持隐藏系统 TabBar；每个子页面都声明，切页时不会恢复系统栏。
             .toolbar(.hidden, for: .tabBar)
@@ -359,10 +359,11 @@ private struct RootTabUndoToastOverlay: View {
 
 /// 全站统一的悬浮液态玻璃底栏外壳：
 /// 组合 `CapsuleTabBar`、自适应水平外边距（5 项取 15pt / ≤4 项取 24pt）、最大宽度 500pt 上限、
-/// 3pt 顶部留白（与 62pt 胶囊共同精确守住 65pt 总占高）以及底层 `BottomEdgeEffectBackdrop` 渐隐护边。
+/// 3pt 顶部留白、62pt 胶囊和额外 8pt 避让；只有胶囊本身有可见背景。
 /// 开放为同模块可见，供生产根布局、DEBUG 截图宿主与布局回归测试 100% 共享同一套实现。
 struct RootTabBarDock: View {
     @Environment(\.glassBackdrop) private var backdrop
+    @Environment(\.rootTabSafeBottom) private var safeBottom
     @Binding var selection: AppTab
     /// 是否启用模糊/液态玻璃与滚动边缘渐隐；设为 `false` 时强制退回不透明纯色降级（便于预览与单测验证）。
     let enableBlur: Bool
@@ -373,49 +374,67 @@ struct RootTabBarDock: View {
     }
 
     var body: some View {
+        // Dock 底边锚定在安全区上沿，直接加正底距反而会把胶囊推高。把可下探的距离
+        // 从下方移到上方（正负相抵），再单独预留 8pt，因此实测始终是胶囊高度 + 11pt。
+        // 没有 Home 安全区的设备不下探，避免把按钮画到屏幕外。
+        let drop = min(Tokens.TabBar.bottomSpacing, max(0, safeBottom))
         CapsuleTabBar(selection: $selection, enableBlur: enableBlur)
-            // 对齐规范 2.3 节 `min(500.0, availableWidth)`，在宽容器中自动限宽居中。
             .frame(maxWidth: Tokens.TabBar.maxWidth)
+            .background { BottomEdgeEffectBackdrop(enableBlur: enableBlur) }
+            .uiLayoutProbe("tab.capsule")
             .padding(.horizontal, Tokens.TabBar.horizontalMargin(itemCount: AppTab.allCases.count))
-            .padding(.top, Tokens.TabBar.topSpacing)
-            .padding(.bottom, Tokens.TabBar.bottomSpacing)
-            // 横向撑满整屏宽度，确保底层 EdgeEffect 渐隐与降级态顶部分隔线从左到右贯通全屏。
+            .padding(.top, Tokens.TabBar.topSpacing + Tokens.TabBar.bottomSpacing + drop)
+            .padding(.bottom, -drop)
             .frame(maxWidth: .infinity)
-            .background {
-                // 放在 .background 内部不会改变 RootTabBarDock 的 65pt 布局高度，也不会拦截滚动触摸。
-                BottomEdgeEffectBackdrop(enableBlur: enableBlur)
-            }
             // 同一个 UIKit 标签容器会被反复复用，选中项发生变化时不能沿用上一页的像素。
             .onChange(of: selection) { _ in backdrop?.invalidateContent() }
     }
 }
 
-/// 锚点只描述按钮在哪，不把坐标写回 @State。这样旋转、字号和左右书写顺序变化时，
-/// SwiftUI 可以在同一次布局中把全部按钮换算到 HStack 的局部坐标，不会晚一帧。
-private struct TabBoundsKey: PreferenceKey {
-    static let defaultValue: [AppTab: Anchor<CGRect>] = [:]
+/// 同时保留图文和按钮边界：前者决定着色尺寸，后者决定中心与最大宽度。
+/// 两个锚点均由 SwiftUI 在本次布局中解析，转屏和 RTL 都不需要缓存旧坐标。
+private struct TabBounds {
+    let content: Anchor<CGRect>
+    var button: Anchor<CGRect>?
+}
 
-    static func reduce(value: inout [AppTab: Anchor<CGRect>], nextValue: () -> [AppTab: Anchor<CGRect>]) {
+private struct TabBoundsKey: PreferenceKey {
+    static let defaultValue: [AppTab: TabBounds] = [:]
+
+    static func reduce(value: inout [AppTab: TabBounds], nextValue: () -> [AppTab: TabBounds]) {
         value.merge(nextValue()) { _, current in current }
     }
 }
 
-/// 动画只插值两个数。即使弹簧过冲或被下一次点击打断，path(in:) 收到的也是当前帧的值，
-/// 所以必须在这里限位，而不是只在选中项变化时修正动画终点。
+/// 中心、宽、高一起插值。即使快速反向或弹簧过冲，也要对当前帧重新限位。
 struct TabSelectionShape: Shape {
     var center: CGFloat
     var width: CGFloat
+    var height: CGFloat
+    private let maximumWidth: CGFloat
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(center, width) }
-        set { center = newValue.first; width = newValue.second }
+    init(button: CGRect, content: CGRect) {
+        center = button.midX
+        maximumWidth = max(0, button.width - Tokens.TabBar.innerPadding)
+        // 大字号仍给相邻按钮留出缝隙，不能让背景重新填满整项。
+        width = min(button.width - Tokens.TabBar.innerPadding, content.width + 2 * Tokens.TabBar.selectionHorizontalPadding)
+        height = content.height + 2 * Tokens.TabBar.selectionVerticalPadding
+    }
+
+    var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(center, AnimatablePair(width, height)) }
+        set {
+            center = newValue.first
+            width = newValue.second.first
+            height = newValue.second.second
+        }
     }
 
     func frame(in inner: CGRect) -> CGRect {
-        // inner 就是未加 padding 的 HStack。高度随实际字体撑开，不再从 54pt 或屏宽倒推。
-        let w = min(inner.width, max(0, width))
+        let w = min(min(inner.width, maximumWidth), max(0, width))
+        let h = max(0, min(inner.height - 2 * Tokens.TabBar.selectionClearance, height))
         let x = min(inner.maxX - w / 2, max(inner.minX + w / 2, center))
-        return CGRect(x: x - w / 2, y: inner.minY, width: w, height: inner.height)
+        return CGRect(x: x - w / 2, y: inner.midY - h / 2, width: w, height: h)
     }
 
     func path(in rect: CGRect) -> Path {
@@ -472,27 +491,28 @@ struct CapsuleTabBar: View {
                     // 全部消费 Tokens.TabBar 单一真值：图标 21pt、图文间距 2pt、单项最小高度 54pt。
                     // 使用 minHeight 而非固定高度，开启系统 Dynamic Type 辅助大字号时自动撑高，不裁切中文标签。
                     VStack(spacing: Tokens.TabBar.itemSpacing) {
-                        Image(systemName: tab.symbol)
+                        Image(systemName: tab.symbol(isSelected: selection == tab))
                             .font(.system(size: Tokens.TabBar.iconSize, weight: .medium))
+                            .frame(height: Tokens.TabBar.iconSize)
                             .scaleEffect(bouncingTab == tab && !reduceMotion ? Tokens.Motion.tabIconPressedScale : 1.0)
                         Text(tab.title)
                             .designFont(Tokens.Typography.captionSize, relativeTo: .caption, weight: .semibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    // 选中态使用 Speaker 主蓝 + 蓝面胶囊；非选中态根据明暗与无障碍对比度自动调整不透明度。
-                    .foregroundStyle(
-                        selection == tab
-                            ? GlassSurfacePolicy.selectedForeground(palette: palette, mode: renderMode).color
-                            : palette.textPrimary.color.opacity(inactiveForegroundOpacity)
-                    )
+                    .anchorPreference(key: TabBoundsKey.self, value: .bounds) { [tab: TabBounds(content: $0)] }
+                    .foregroundStyle(palette.textPrimary.color.opacity(selection == tab ? 1 : inactiveForegroundOpacity))
+                    // 辅助字号先撑开按钮，再画背景；这层保护边不挤占图文本身的高度。
+                    .padding(.vertical, Tokens.TabBar.selectionVerticalPadding + Tokens.TabBar.selectionClearance)
                     .frame(minWidth: Tokens.TabBar.minimumTouchSize, maxWidth: .infinity)
                     .frame(minHeight: Tokens.TabBar.minimumItemHeight)
                     // 整块区域都可点击，触摸目标不会被限制为图标或文字的轮廓。
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .anchorPreference(key: TabBoundsKey.self, value: .bounds) { [tab: $0] }
+                .transformAnchorPreference(key: TabBoundsKey.self, value: .bounds) { bounds, anchor in
+                    bounds[tab]?.button = anchor
+                }
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
                 .accessibilityIdentifier("tab.\(tab.rawValue)")
@@ -500,11 +520,12 @@ struct CapsuleTabBar: View {
         }
         .backgroundPreferenceValue(TabBoundsKey.self) { anchors in
             GeometryReader { proxy in
-                if let anchor = anchors[selection] {
-                    // 读取实际按钮位置，不能按枚举下标等分；RTL 下锚点已经排好序，不二次镜像。
-                    let target = proxy[anchor]
-                    TabSelectionShape(center: target.midX, width: target.width)
-                        .fill(palette.surfaceBlue.color.opacity(GlassSurfacePolicy.selectedCapsuleOpacity(for: renderMode)))
+                if let anchors = anchors[selection], let button = anchors.button {
+                    let fill = GlassSurfacePolicy.selectionFill(
+                        palette: palette, mode: renderMode, increasedContrast: colorSchemeContrast == .increased
+                    )
+                    TabSelectionShape(button: proxy[button], content: proxy[anchors.content])
+                        .fill(fill.color)
                         .clipShape(Capsule())
                         .environment(\.layoutDirection, .leftToRight)
                         .appAnimation(Tokens.Motion.tabSelection, value: selection, reduceMotion: reduceMotion)

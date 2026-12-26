@@ -37,32 +37,38 @@ final class HomeRoutingTests: XCTestCase {
         }
     }
 
+    func testPracticeGridUsesSharedSettingsIconAndGroupSpacing() {
+        XCTAssertEqual(Tokens.CompactList.iconSize, 29)
+        XCTAssertEqual(Tokens.CompactList.iconSpacing, 8)
+        XCTAssertEqual(Tokens.CompactList.cardRadius, 14)
+        XCTAssertEqual(PracticeGridLayout(expanded: true, large: false).spacing, 12)
+        XCTAssertEqual(PracticeGridLayout(expanded: false, large: false).spacing, 8)
+    }
+
     func testPracticeGridLayoutAdaptsColumnsSpacingAndHeights() {
+        // 两套网格共享图标块，但按钮高度仍按各自的触控需求计算。
+        XCTAssertEqual(Tokens.CompactList.iconSize, 29)
         // 首页快捷练习：无论常规还是辅助大字号都保持 4 列紧凑网格。
         let homeRegular = PracticeGridLayout(expanded: false, large: false)
         XCTAssertEqual(homeRegular.columns, 4)
         XCTAssertEqual(homeRegular.spacing, 8)
         XCTAssertEqual(homeRegular.minimumHeight, 88)
-        XCTAssertEqual(homeRegular.tileSize, 39)
 
         let homeLarge = PracticeGridLayout(expanded: false, large: true)
         XCTAssertEqual(homeLarge.columns, 4)
         XCTAssertEqual(homeLarge.spacing, 8)
         XCTAssertEqual(homeLarge.minimumHeight, 88)
-        XCTAssertEqual(homeLarge.tileSize, 39)
 
         // 练习中心专项练习：常规字号 2x2 大卡（120pt），辅助大字号自动折成单列（62pt）防裁切。
         let practiceRegular = PracticeGridLayout(expanded: true, large: false)
         XCTAssertEqual(practiceRegular.columns, 2)
         XCTAssertEqual(practiceRegular.spacing, 12)
         XCTAssertEqual(practiceRegular.minimumHeight, 120)
-        XCTAssertEqual(practiceRegular.tileSize, 46)
 
         let practiceLarge = PracticeGridLayout(expanded: true, large: true)
         XCTAssertEqual(practiceLarge.columns, 1)
         XCTAssertEqual(practiceLarge.spacing, 12)
         XCTAssertEqual(practiceLarge.minimumHeight, 62)
-        XCTAssertEqual(practiceLarge.tileSize, 46)
     }
 
     func testStudyStartTodayResetsToFirstFlashcardAndSwitchesScopeFromDue() async throws {

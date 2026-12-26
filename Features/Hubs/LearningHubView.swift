@@ -31,10 +31,10 @@ struct PracticeCenterView: View {
             LearningScroll {
                 LearningSectionTitle(title: "专项练习")
                 PracticeEntryGrid(expanded: true, open: open)
-                LearningSectionTitle(title: "更多练习")
+                LearningSectionTitle(title: "更多练习", topPadding: Tokens.CompactList.groupSpacing)
                 LearningGroup(items: HubRoute.practiceEntries) { route in
                     Button { open(route) } label: {
-                        LearningRow(symbol: route.symbol, title: route.title, subtitle: route.subtitle)
+                        LearningRow(symbol: route.symbol, title: route.title, subtitle: route.subtitle, compact: true)
                     }
                     .accessibilityIdentifier("hub.practice.\(route.rawValue)")
                 }
@@ -82,7 +82,8 @@ struct LearningHubView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.lg) {
+            // 只收紧同页各分组之间的距离，概览卡片内部仍沿用原来的布局。
+            VStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                 if hub == .words {
                     // 单词中心按 P2 原型采用“今日学习主卡 + 学习方式分组 + 词汇工具分组”结构。
                     WordsTodayCard(model: dependencies.today) {
@@ -93,7 +94,7 @@ struct LearningHubView: View {
                     }
                 } else {
                     // 非单词中心时保留独立卡片列表作为兜底展示。
-                    VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
+                    VStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                         ForEach(hub.routes) { route in
                             Button {
                                 navigation.open(route, study: dependencies.study)
@@ -106,7 +107,7 @@ struct LearningHubView: View {
                     }
                 }
             }
-            .padding(.horizontal, Tokens.Spacing.md)
+            .padding(.horizontal, Tokens.CompactList.pageGutter)
             .padding(.vertical, Tokens.Spacing.lg)
         }
         .refreshable {
@@ -131,7 +132,7 @@ struct LearningHubView: View {
 
     /// 渲染单词中心的单个分组：卡外小标题 + 单张 Speaker 圆角灰卡 + 行间细分隔线。
     private func wordsSectionView(_ section: HubSection) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
+        VStack(alignment: .leading, spacing: Tokens.CompactList.headerSpacing) {
             Text(section.title)
                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
                 .foregroundStyle(palette.textSecondary.color)
@@ -142,24 +143,18 @@ struct LearningHubView: View {
                     Button {
                         navigation.open(route, study: dependencies.study)
                     } label: {
-                        HubGroupRow(
-                            title: route.title,
-                            subtitle: subtitle(for: route),
-                            symbol: route.symbol
-                        )
+                        // 与“我的”共用行和分隔线，避免两份图标尺寸或文字缩进逐渐偏离。
+                        SpeakerGroupRow(title: route.title, subtitle: subtitle(for: route), symbol: route.symbol)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("hub.\(hub.rawValue).\(route.rawValue)")
 
                     if index < section.routes.count - 1 {
-                        Rectangle()
-                            .fill(palette.border.color)
-                            .frame(height: 1)
-                            .padding(.leading, Tokens.Spacing.md + 40 + Tokens.Spacing.sm)
+                        SpeakerGroupDivider()
                     }
                 }
             }
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
         }
         .accessibilityIdentifier("hub.section.\(section.id)")
     }

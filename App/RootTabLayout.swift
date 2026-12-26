@@ -28,7 +28,7 @@ struct RootTabLayout<Content: View, Bar: View>: View {
     /// 延迟 50ms 确认无新页面请求隐藏后再恢复显示，既消除转场抖动，又保证正常返回目录时无感知恢复底栏。
     @State private var restoreBarTask: Task<Void, Never>?
     /// 实时测得的底栏本体高度（单位 pt）：
-    /// - 支持常规 65pt 悬浮底栏、测试夹具自定义高度（如 58pt / 62pt）以及 Dynamic Type 辅助大字号自动撑高；
+    /// - 支持常规 73pt 悬浮底栏、测试夹具自定义高度（如 58pt / 62pt）以及 Dynamic Type 辅助大字号自动撑高；
     /// - 底栏因键盘或阅读页暂时隐藏时保留最近测量值，恢复显示首帧即可零延迟同步底部安全区。
     @State private var measuredBarHeight: CGFloat = 0
     /// 标记当前 `content` 子树中是否已由 UIKit 容器桥接接管底部安全区：
@@ -96,24 +96,29 @@ struct RootTabLayout<Content: View, Bar: View>: View {
             // 软件键盘出现或阅读/听写页隐藏底栏时移除 bar 本身并立刻归零 activeBarInset：
             // 页面继续遵守系统键盘安全区，聊天输入栏与阅读页播放器直接贴住可用区下沿，不会与底栏高度双重叠加。
             if showsBar {
-                bar
-                    // 只允许栏读取源；页面、Toast 和录音浮层均不在这条环境分支内。
-                    .environment(\.glassBackdrop, backdrop)
-                    .background {
-                        // 在不影响 bar 自身布局尺寸的前提下实时读取底栏高度（含大字号动态撑高）。
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: RootTabBarHeightKey.self,
-                                value: proxy.size.height
-                            )
+                // 必须在根可用区读取系统底距：胶囊自身的局部坐标看不到屏幕底部的安全区。
+                // GeometryReader 占满可用区，而高度探针只包住 bar，绝不能把整屏高度写入 inset。
+                GeometryReader { root in
+                    bar
+                        // 只允许栏读取源；页面、Toast 和录音浮层均不在这条环境分支内。
+                        .environment(\.glassBackdrop, backdrop)
+                        .environment(\.rootTabSafeBottom, root.safeAreaInsets.bottom)
+                        .background {
+                            // 在不影响 bar 自身布局尺寸的前提下实时读取底栏高度（含大字号动态撑高）。
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: RootTabBarHeightKey.self,
+                                    value: proxy.size.height
+                                )
+                            }
                         }
-                    }
-                    // 立即移除栏本身，避免默认淡出期间仍能看到它随键盘向上移动。
-                    // 下方的键盘动画只负责页面可用高度变化，Tab 选中胶囊仍使用原来的滑动动画。
-                    .transition(.identity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+                // 移除的是整个底栏分支，不能让包裹它的容器在键盘出现时继续淡出。
+                .transition(.identity)
             }
         }
-        // 只有底层画布背景延伸至 Home 指示条；页面内容与胶囊底栏仍遵守各自安全区边界。
+        // 画布延伸至屏幕底边，页面仍遵守系统安全区和实测的 Dock 避让高度。
         .background(palette.background.color.ignoresSafeArea(.container, edges: .bottom))
         .onPreferenceChange(RootTabBarHeightKey.self) { height in
             let normalized = max(0, height)
@@ -221,13 +226,23 @@ private struct RootTabBarHeightKey: PreferenceKey {
     }
 }
 
+private struct RootTabSafeBottomKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
 /// 根布局底栏占高环境键：供位于 UIKit 容器外侧的根层浮层（如 `AppUndoToastHost`）读取当前有效底栏高度。
 private struct RootTabBarBottomInsetKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
 
 extension EnvironmentValues {
-    /// 根容器当前生效的悬浮底栏占高（单位 pt）：底栏显示时等于实测高度（常规 65pt），
+    /// 仅供底栏判断向下还有多少空间。它不是页面需要避开的栏高，二者不能相加。
+    var rootTabSafeBottom: CGFloat {
+        get { self[RootTabSafeBottomKey.self] }
+        set { self[RootTabSafeBottomKey.self] = newValue }
+    }
+
+    /// 根容器当前生效的悬浮底栏占高（单位 pt）：底栏显示时等于实测高度（常规 73pt），
     /// 键盘弹出或阅读页隐藏底栏时自动归零。
     var rootTabBarBottomInset: CGFloat {
         get { self[RootTabBarBottomInsetKey.self] }
