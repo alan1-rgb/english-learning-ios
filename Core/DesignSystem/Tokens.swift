@@ -249,9 +249,19 @@ enum Tokens {
         static let innerPadding: CGFloat = 4
         static let capsuleHeight: CGFloat = minimumItemHeight + innerPadding * 2 // 62pt
         static let topSpacing: CGFloat = 3
-        // 这 8pt 同时计入内容避让预算和向 Home 区域下探的上限，不能直接当正底部 padding。
-        static let bottomSpacing: CGFloat = 8
-        static let totalDockHeight: CGFloat = capsuleHeight + topSpacing + bottomSpacing // 73pt
+        // 底距是留白，不是下移量。它计入页面需要避开的高度，字号变大时由根布局实测实际高度。
+        static let bottomSpacing: CGFloat = 4
+        static let totalDockHeight: CGFloat = capsuleHeight + topSpacing + bottomSpacing // 69pt
+
+        /// 从安全区上沿向屏幕底部计算胶囊可下移的距离。系统只提供安全区高度，不提供白条的实际边框。
+        /// 竖屏底部预留 18pt 保护 Home 指示条，最多借用安全区上方的 16pt，避免额外 inset 把底栏拉得过低。
+        /// 标准 34pt 安全区下，留白由 8pt 减到 4pt，胶囊就从下移 8pt 变为下移 12pt；空间不足时不下移。
+        static func capsuleDrop(safeBottom: CGFloat) -> CGFloat {
+            let homeIndicatorReserve: CGFloat = 18
+            let maximumDepth: CGFloat = 16
+            let availableDepth = min(maximumDepth, safeBottom - homeIndicatorReserve)
+            return max(0, availableDepth - bottomSpacing)
+        }
         static let minimumTouchSize: CGFloat = 44
         /// 悬浮胶囊最大宽度上限（对齐规范 2.3 节 `min(500.0, availableWidth)`），避免在宽容器中过度拉长。
         static let maxWidth: CGFloat = 500

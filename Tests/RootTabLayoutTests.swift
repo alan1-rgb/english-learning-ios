@@ -22,9 +22,15 @@ final class RootTabLayoutTests: XCTestCase {
             try await self.waitUntil(window, stage: "纯 SwiftUI 内容只收到一次完整避让") {
                 guard let inset = self.optionalFrame("layout.inset", in: window),
                       let bar = self.optionalFrame("layout.bar", in: window) else { return false }
-                return abs(inset.height - controller.view.safeAreaInsets.bottom - bar.height) < 1
+                // 首帧的探针可能还没有尺寸，等到外框贴底并且内容已收到避让高度再断言。
+                return abs(bar.height - Tokens.TabBar.totalDockHeight) < 1 &&
+                    abs(bar.maxY - self.safeAreaMaxY(of: controller, in: window)) < 1 &&
+                    abs(inset.height - controller.view.safeAreaInsets.bottom - bar.height) < 1
             }
-            XCTAssertEqual(try self.frame("layout.bar", in: window).height, 73, accuracy: 1)
+            // 只给内容追加一次 Dock 高度。胶囊向下借用的是系统已预留的空间，不能再算进避让高度。
+            let bar = try self.frame("layout.bar", in: window)
+            XCTAssertEqual(bar.height, Tokens.TabBar.totalDockHeight, accuracy: 1)
+            XCTAssertEqual(bar.maxY, self.safeAreaMaxY(of: controller, in: window), accuracy: 1)
         }
     }
 

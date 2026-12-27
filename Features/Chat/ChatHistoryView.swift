@@ -70,7 +70,7 @@ struct ChatHistoryView: View {
                                 // 顶部居中会话时间与情景提示行，对应原型 `今天 09:41 · 情景练习`。
                                 Text("\(ChatTimestamp.text(conversation.createdAt)) · 情景练习")
                                     .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                    .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                    .foregroundStyle(palette.textSecondary.color)
                                     .frame(maxWidth: .infinity, alignment: .center)
                                     .padding(.top, 2)
                                     .padding(.bottom, 3)
@@ -84,9 +84,12 @@ struct ChatHistoryView: View {
                                 }
 
                                 LazyVStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                                    ForEach(model.turns) { turn in
+                                    ForEach(model.turns.indices, id: \.self) { index in
+                                        let turn = model.turns[index]
                                         ChatTurnView(
                                             turn: turn,
+                                            turnIndex: index,
+                                            turns: model.turns,
                                             model: model,
                                             service: service,
                                             lookAhead: session.readingPreferences.lookAhead,
@@ -161,13 +164,10 @@ struct ChatHistoryView: View {
     }
 
     var body: some View {
-        // 根层通过 VStack 为胶囊 TabBar 实际留位，软件键盘出现时隐藏底栏并释放占位。
-        // 本页的 VStack 按顶栏和输入栏实际高度分配中间滚动区，键盘弹出或输入框增高时由 SwiftUI 重新布局。
-        VStack(spacing: 0) {
-            headerBar
-            historyContent
-            composer
-        }
+        // 顶部工具栏和底部输入栏通过 safeAreaInset 为滚动内容实际留位；键盘出现时系统重新计算可见视口。
+        historyContent
+            .safeAreaInset(edge: .top, spacing: 0) { headerBar }
+            .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .overlay(alignment: .top) {
             // 全局诊断不属于任何轮次，放在顶栏下方的浮层，不参与底栏高度计算。
             if let notice = floatingNotice, notice != dismissedNotice {
@@ -192,6 +192,8 @@ struct ChatHistoryView: View {
             }
         }
         .appPageCanvas()
+        // 详情玻璃不能继承 RootTab 注入给底栏的背景采样源。
+        .environment(\.glassBackdrop, nil)
         .foregroundStyle(palette.textPrimary.color)
         .tint(palette.accentText.color)
         .designFont(Tokens.Typography.bodySize, relativeTo: .body)
@@ -287,7 +289,8 @@ struct ChatHistoryView: View {
     /// 固定四区顶栏（严格替换旧 7 项横向滚动栏）：
     /// 1. 返回（44×44） 2. 中间场景名+下箭头（点开选择场景） 3. 自动朗读开关（44×44，默认开） 4. 更多选项（44×44，打开「对话选项」五行面板）。
     private var headerBar: some View {
-        HStack(spacing: 0) {
+        ChatGlassChrome {
+            HStack(spacing: 0) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 19, weight: .semibold))
@@ -306,7 +309,7 @@ struct ChatHistoryView: View {
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                        .foregroundStyle(palette.textSecondary.color)
                 }
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -347,10 +350,10 @@ struct ChatHistoryView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 9)
         .frame(minHeight: 48)
-        .background(palette.background.color)
-        .overlay(alignment: .bottom) {
-            AppHairline()
         }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
     }
 
     private var floatingNotice: String? {
@@ -364,7 +367,7 @@ struct ChatHistoryView: View {
     }
 
     /// 底部输入栏（对应原型 `.compose`）：
-    /// 上下各 1pt 边框线；左到右四项：语音切换、输入框（或真实按住说话胶囊）、浅蓝圆角图片按钮、圆形发送按钮。
+    /// 保留四项顺序：语音切换、输入框或真实按住说话胶囊、图片按钮和发送按钮；只有输入背景使用玻璃。
     private var composer: some View {
         let canToggleMode = !(model.voice.isBusy || model.voice.file != nil || !model.images.items.isEmpty
                               || model.images.isBusy || camera.isRequestingPermission || model.resendDraft != nil)
@@ -382,6 +385,7 @@ struct ChatHistoryView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .background { Capsule().appGlassCapsule(interactive: false) }
             .disabled(!canToggleMode)
             .accessibilityLabel(model.voice.usesVoice ? "切换键盘输入" : "切换语音输入")
             .accessibilityIdentifier("chat.inputMode")
@@ -406,11 +410,16 @@ struct ChatHistoryView: View {
                                 .accessibilityHidden(true)
                         }
                     }
-                    .background(palette.card.color,
-                                in: RoundedRectangle(cornerRadius: ChatCompactLayout.composerRadius, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: ChatCompactLayout.composerRadius, style: .continuous)
-                            .strokeBorder(palette.border.color, lineWidth: 1)
+                    .background {
+                        GeometryReader { field in
+                            if field.size.height <= ChatCompactLayout.singleLineComposerMaximumHeight {
+                                Capsule().appGlassCapsule(interactive: false)
+                            } else {
+                                let shape = RoundedRectangle(cornerRadius: ChatCompactLayout.composerRadius, style: .continuous)
+                                shape.fill(palette.card.color)
+                                    .overlay { shape.strokeBorder(palette.border.color, lineWidth: 1) }
+                            }
+                        }
                     }
             }
 
@@ -451,13 +460,6 @@ struct ChatHistoryView: View {
         .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(palette.background.color)
-        .overlay(alignment: .top) {
-            AppHairline()
-        }
-        .overlay(alignment: .bottom) {
-            AppHairline()
-        }
     }
 
     private func performPendingOptionAction() {
@@ -508,12 +510,17 @@ struct ChatHistoryView: View {
 }
 
 /// 单轮对话（用户气泡 + AI 回复气泡）。
-/// AI 回复严格按原型使用左对齐 90% 最大宽度的非对称圆角卡片气泡，内部依次排布正文、操作行与展开建议区。
+/// AI 回复左对齐并限制为 90% 宽；组位决定顶部辅角、底部辅角和指向左侧的短尾。
 @MainActor
 private struct ChatTurnView: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let turn: ChatTurnState
+    let turnIndex: Int
+    let turns: [ChatTurnState]
     @ObservedObject var model: ChatHistoryModel
     let service: ChatService
     let lookAhead: Bool
@@ -523,11 +530,30 @@ private struct ChatTurnView: View {
     @State private var copied = false
 
     private var isReading: Bool { model.reading.turnID == turn.id && model.reading.isReading }
+    private var assistantPosition: ChatBubblePosition {
+        ChatBubbleGrouping.position(at: turnIndex, speaker: .assistant, turns: turns)
+    }
+    private var rim: LinearGradient {
+        LinearGradient(
+            colors: ChatBubbleSurface.rimColors(dark: palette.background.relativeLuminance < 0.5, increased: colorSchemeContrast == .increased),
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
 
     var body: some View {
         VStack(spacing: Tokens.Spacing.sm) {
             if !turn.hidesUserMessage || turn.status == .failed {
-                ChatUserBubble(turn: turn, model: model, service: service, editResend: editResend)
+                // Swift 按存储属性的声明顺序生成初始化方法；即使写了参数名，
+                // 也要先传气泡的组内位置和排版方向，再传模型、服务和重发操作。
+                ChatUserBubble(
+                    turn: turn,
+                    position: ChatBubbleGrouping.position(at: turnIndex, speaker: .user, turns: turns),
+                    direction: layoutDirection,
+                    model: model,
+                    service: service,
+                    editResend: editResend
+                )
             }
             if !turn.isTranscribing && turn.status != .failed {
                 ChatLeadingBubbleLayout {
@@ -539,7 +565,7 @@ private struct ChatTurnView: View {
                         if turn.status == .pending && model.isSending {
                             ChatWaitingView()
                         } else if !turn.reply.isEmpty {
-                            ChatInlineTimestampText(text: turn.reply, timestamp: turn.createdAt)
+                            ChatInlineTimestampText(text: turn.reply, timestamp: turn.createdAt, timeColor: palette.textSecondary.color)
                         } else if turn.status == .pending {
                             Text("AI 回复处理中，下拉刷新可查看最新状态。")
                         } else if turn.status == .done {
@@ -549,7 +575,7 @@ private struct ChatTurnView: View {
                         if turn.status == .streaming {
                             Text("正在生成…")
                                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                                .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                .foregroundStyle(palette.textSecondary.color)
                         }
                         if turn.status == .failed {
                             Text(turn.failureMessage ?? "此轮 AI 回复失败，原消息已保留。")
@@ -559,7 +585,7 @@ private struct ChatTurnView: View {
                         if model.replyPreferences.showReplyTranslation && !turn.reply.isEmpty {
                             Text("当前服务暂未返回独立译文（未验收）")
                                 .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote)
-                                .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                .foregroundStyle(palette.textSecondary.color)
                                 .padding(.top, 2)
                         }
                         if isReading {
@@ -577,7 +603,7 @@ private struct ChatTurnView: View {
                         }
                         if turn.reply.isEmpty {
                             // DTO 只有轮次创建时间；两侧共用原始时间，不虚构 AI 完成时间。
-                            ChatInlineTimestampText(text: "", timestamp: turn.createdAt)
+                            ChatInlineTimestampText(text: "", timestamp: turn.createdAt, timeColor: palette.textSecondary.color)
                         }
 
                         replyActions
@@ -596,7 +622,7 @@ private struct ChatTurnView: View {
                                 if turn.audioID != nil {
                                     Text("AI 根据语音及对话生成的建议，仅供参考。")
                                         .designFont(Tokens.Typography.captionSize, relativeTo: .caption)
-                                        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                                        .foregroundStyle(palette.textSecondary.color)
                                 }
 
                                 // 底部「填入输入框 →」占位按钮（后端无独立示范句字段，仅做原型位置，未验收）。
@@ -607,7 +633,7 @@ private struct ChatTurnView: View {
                                             .font(.system(size: 13, weight: .semibold))
                                     }
                                     .designFont(Tokens.Typography.footnoteSize, relativeTo: .footnote, weight: .semibold)
-                                    .foregroundStyle(palette.accentText.color.opacity(0.6))
+                                    .foregroundStyle(palette.accentText.color)
                                     .frame(minHeight: 44)
                                     .contentShape(Rectangle())
                                 }
@@ -620,7 +646,14 @@ private struct ChatTurnView: View {
                     .foregroundStyle(palette.textPrimary.color)
                     .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
                     .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
-                    .background(palette.incomingBubble.color, in: ChatBubbleShape(isUser: false))
+                    .background(palette.incomingBubble.color, in: ChatBubbleShape(
+                        isUser: false, position: assistantPosition, direction: layoutDirection
+                    ))
+                    .overlay {
+                        ChatBubbleShape(isUser: false, position: assistantPosition, direction: layoutDirection)
+                            .strokeBorder(rim, lineWidth: Tokens.Separator.hairlineWidth(displayScale: displayScale))
+                            .allowsHitTesting(false)
+                    }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("AI 消息")
@@ -688,7 +721,7 @@ private struct ChatTurnView: View {
                 .accessibilityIdentifier("chat.suggestions.\(turn.id)")
             }
         }
-        .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+        .foregroundStyle(palette.textSecondary.color)
         .buttonStyle(.plain)
         // 对齐原型 `margin: 2px -5px -8px`：在保留 44pt 触摸高度的同时让操作行视觉贴合气泡底部。
         .padding(.top, 2)
@@ -698,13 +731,27 @@ private struct ChatTurnView: View {
 }
 
 /// 用户气泡从轮次读取正文与发送状态；发音建议仍只在 AI 回复的建议区展示。
-/// 对齐原型 `.mine`：右对齐、最大宽 80%、内边距 15×13、非对称圆角（右下 5pt）、已发图片 80×80 自动换行网格。
+/// 用户气泡右对齐、最大宽 80%、内边距 15×13；短尾随布局方向镜像，图片保持 80×80 自动换行。
 @MainActor
 private struct ChatUserBubble: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let turn: ChatTurnState
+    let position: ChatBubblePosition
+    let direction: LayoutDirection
     private var message: ChatUserMessage { turn.userMessage }
+    private var bubbleForeground: Color {
+        failed ? palette.textPrimary.color : ChatBubbleSurface.outgoingForeground(palette: palette).color
+    }
+    private var rim: LinearGradient {
+        LinearGradient(
+            colors: ChatBubbleSurface.rimColors(dark: palette.background.relativeLuminance < 0.5, increased: colorSchemeContrast == .increased),
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
     private var failed: Bool { turn.status == .failed || (turn.isTranscribing && model.voice.phase == .failed) }
     @ObservedObject var model: ChatHistoryModel
     let service: ChatService
@@ -738,7 +785,7 @@ private struct ChatUserBubble: View {
                         .accessibilityLabel("播放或暂停本机录音")
                         Text("\((turn.recording?.durationMs ?? 0) / 1_000)″").font(.system(size: 11))
                         Image(systemName: "square.and.pencil").font(.system(size: 12))
-                            .foregroundStyle((failed ? palette.textPrimary.color : palette.onPrimary.color).opacity(0.65))
+                            .foregroundStyle(bubbleForeground)
                             .accessibilityLabel("转写完成后可编辑")
                     }
                     if !failed { Text("正在转写…").font(.system(size: 14)) }
@@ -747,8 +794,7 @@ private struct ChatUserBubble: View {
                     }
                 } else if let audioId = message.audioId {
                     HStack(spacing: 8) {
-                        ChatHistoryAudioButton(audioId: audioId, model: model,
-                                               foreground: failed ? palette.textPrimary.color : palette.onPrimary.color)
+                        ChatHistoryAudioButton(audioId: audioId, model: model, foreground: bubbleForeground)
                         // 图标只回填草稿；用户确认发送后才新增轮次，不修改原历史。
                         Button(action: editResend) {
                             Image(systemName: "square.and.pencil")
@@ -764,7 +810,7 @@ private struct ChatUserBubble: View {
                 }
                 if !turn.isTranscribing {
                     ChatInlineTimestampText(text: message.text, timestamp: message.createdAt,
-                                            color: failed ? palette.textPrimary.color : palette.onPrimary.color)
+                                            color: bubbleForeground, timeColor: bubbleForeground)
                 }
                 if failed {
                     // 失败属于原消息，提示与操作留在气泡内，绝不改变输入栏高度。
@@ -787,17 +833,29 @@ private struct ChatUserBubble: View {
                 }
             }
             // Speaker 的蓝色消息面与白色前景映射到发送方；失败态切换为浅红提示底和深色前景。
-            .foregroundStyle(failed ? palette.textPrimary.color : palette.onPrimary.color)
-            .tint(failed ? palette.error.color : palette.onPrimary.color)
-            .progressViewStyle(AppProgressViewStyle(tint: failed ? palette.error.color : palette.onPrimary.color))
+            .foregroundStyle(bubbleForeground)
+            .tint(failed ? palette.error.color : bubbleForeground)
+            .progressViewStyle(AppProgressViewStyle(tint: failed ? palette.error.color : bubbleForeground))
             .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
             .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
-            .background(failed ? palette.error.color.opacity(0.10) : palette.outgoingBubbleEnd.color,
-                        in: ChatBubbleShape(isUser: true))
-            .overlay {
+            .background {
+                let shape = ChatBubbleShape(isUser: true, position: position, direction: direction)
                 if failed {
-                    ChatBubbleShape(isUser: true)
-                        .strokeBorder(palette.error.color.opacity(0.35), lineWidth: 1)
+                    shape.fill(palette.error.color.opacity(0.10))
+                } else {
+                    shape.fill(LinearGradient(
+                        colors: [palette.outgoingBubbleStart.color, palette.outgoingBubbleEnd.color],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+                }
+            }
+            .overlay {
+                let shape = ChatBubbleShape(isUser: true, position: position, direction: direction)
+                if failed {
+                    shape.strokeBorder(palette.error.color.opacity(0.55), lineWidth: 1)
+                } else {
+                    shape.strokeBorder(rim, lineWidth: Tokens.Separator.hairlineWidth(displayScale: displayScale))
                 }
             }
         }
@@ -834,7 +892,7 @@ private struct ChatSuggestionContent: View {
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
                         Text(item.element.word).fontWeight(.semibold)
                         Text(item.element.issue)
-                            .foregroundStyle(palette.textPrimary.color.opacity(ChatCompactLayout.secondaryTextOpacity))
+                            .foregroundStyle(palette.textSecondary.color)
                     }
                 }
             }
