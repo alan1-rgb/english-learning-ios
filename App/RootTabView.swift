@@ -179,7 +179,7 @@ struct RootTabView: View {
                 RootTabUndoToastOverlay(store: undoToast, extraBottomInset: undoToastBottomInset)
             }
         } bar: {
-            // 全站五个 Tab 共用统一悬浮液态玻璃胶囊外壳 RootTabBarDock（62pt 胶囊 + 3pt 顶距 + 8pt 下移避让 = 73pt），
+            // 五个 Tab 共用 RootTabBarDock（常规字号：62pt 胶囊 + 3pt 顶距 + 4pt 底距 = 69pt），
             // 消除多处硬编码漂移，并自带底部 EdgeEffect 渐隐与降低透明度纯色降级。
             RootTabBarDock(
                 selection: Binding(
@@ -359,7 +359,7 @@ private struct RootTabUndoToastOverlay: View {
 
 /// 全站统一的悬浮液态玻璃底栏外壳：
 /// 组合 `CapsuleTabBar`、自适应水平外边距（5 项取 15pt / ≤4 项取 24pt）、最大宽度 500pt 上限、
-/// 3pt 顶部留白、62pt 胶囊和额外 8pt 避让；只有胶囊本身有可见背景。
+/// 常规占高包含 3pt 顶距、62pt 胶囊和 4pt 底距；只有胶囊本身有可见背景。
 /// 开放为同模块可见，供生产根布局、DEBUG 截图宿主与布局回归测试 100% 共享同一套实现。
 struct RootTabBarDock: View {
     @Environment(\.glassBackdrop) private var backdrop
@@ -374,10 +374,9 @@ struct RootTabBarDock: View {
     }
 
     var body: some View {
-        // Dock 底边锚定在安全区上沿，直接加正底距反而会把胶囊推高。把可下探的距离
-        // 从下方移到上方（正负相抵），再单独预留 8pt，因此实测始终是胶囊高度 + 11pt。
-        // 没有 Home 安全区的设备不下探，避免把按钮画到屏幕外。
-        let drop = min(Tokens.TabBar.bottomSpacing, max(0, safeBottom))
+        // Dock 外框贴住安全区上沿。上方加 drop、下方减 drop，只下移可见胶囊，二者在测量时抵消。
+        // 因此页面只避让胶囊实高、顶距和底距，既不会被胶囊遮住，也不会重复扣除系统安全区。
+        let drop = Tokens.TabBar.capsuleDrop(safeBottom: safeBottom)
         CapsuleTabBar(selection: $selection, enableBlur: enableBlur)
             .frame(maxWidth: Tokens.TabBar.maxWidth)
             .background { BottomEdgeEffectBackdrop(enableBlur: enableBlur) }
