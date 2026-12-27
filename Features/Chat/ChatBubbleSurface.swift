@@ -41,6 +41,46 @@ enum ChatBubbleSurface {
     }
 }
 
+/// 填色和内边线共用一个轮廓。此层没有点击区域，也不会参与正文或按钮的排版。
+struct ChatBubblePaint: View {
+    @Environment(\.appPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorSchemeContrast) private var contrast
+    let shape: ChatBubbleShape
+    let allowsMotion: Bool
+    var failed = false
+
+    var body: some View {
+        ZStack {
+            if failed {
+                shape.fill(palette.error.color.opacity(0.10))
+                shape.strokeBorder(palette.error.color.opacity(0.55), lineWidth: 1)
+            } else {
+                if shape.isUser {
+                    shape.fill(LinearGradient(
+                        colors: [palette.outgoingBubbleStart.color, palette.outgoingBubbleEnd.color],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ))
+                } else {
+                    shape.fill(palette.incomingBubble.color)
+                }
+                let rim = LinearGradient(
+                    colors: ChatBubbleSurface.rimColors(dark: palette.background.relativeLuminance < 0.5,
+                                                       increased: contrast == .increased),
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+                shape.strokeBorder(rim, lineWidth: Tokens.Separator.hairlineWidth(displayScale: displayScale))
+            }
+        }
+        // 修饰符从外往内处理事务：先清掉滚动定位的动画，再只给轮廓进度加弹簧。
+        // 方向或有尾状态变化时，调用方换掉绘制层；旧轮廓直接消失，不与新轮廓叠画。
+        .appAnimation(Tokens.Motion.contextMorph, value: shape.progress, reduceMotion: !allowsMotion || failed)
+        .transaction { $0.animation = nil }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// 固定栏使用 G1 共享玻璃材质；背景禁用命中，确保点击始终落在真实按钮上。
 struct ChatGlassChrome<Content: View>: View {
     @ViewBuilder let content: () -> Content

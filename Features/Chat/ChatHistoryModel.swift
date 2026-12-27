@@ -12,6 +12,9 @@ final class ChatHistoryModel: ObservableObject {
     @Published private(set) var isLoadingAudio = false
     @Published private(set) var audioErrorMessage: String?
     @Published private(set) var turns: [ChatTurnState] = []
+    // 这是给当前页面的一次性提示，不是历史字段。页面未在监听时不会保留事件供下次重播。
+    private let userBubbleInsertion = PassthroughSubject<String, Never>()
+    var userBubbleInsertions: AnyPublisher<String, Never> { userBubbleInsertion.eraseToAnyPublisher() }
     @Published var draft = ""
     @Published private(set) var resendDraft: ChatResendDraft?
     let replyPreferences: ChatReplyPreferences
@@ -201,7 +204,7 @@ final class ChatHistoryModel: ObservableObject {
             let request = self.generation
             self.voiceSendTask = Task { [weak self] in
                 guard let self = self, self.generation == request, !Task.isCancelled else { return }
-                await self.run(turn)
+                await self.run(turn, presentsNewUserBubble: true)
             }
             return true
         }
@@ -314,7 +317,15 @@ final class ChatHistoryModel: ObservableObject {
                                  resendDraft: resendDraft, replyLanguage: replyPreferences.language)
         sendBaseline = Set(conversation?.turns.map(\.id) ?? [])
         turns.append(turn)
-        await run(turn)
+        await run(turn, presentsNewUserBubble: true)
+    }
+
+    /// 页面收到一次性信号后再核对当前轮次；已结束、隐藏或让出末项的消息直接显示终态。
+    /// 第一段流式内容可能先到，仍属于同一笔本地发送，不需要扫描整段历史。
+    func canPresentUserBubbleInsertion(id: String) -> Bool {
+        guard isSending, activeTurnID == id, let turn = turns.last, turn.id == id else { return false }
+        return (turn.status == .pending || turn.status == .streaming)
+            && turn.serverID == nil && turn.idempotencyKey != nil && !turn.isTranscribing && !turn.hidesUserMessage
     }
 
     /// 先同步接管文件和占用发送槽，再调度 SSE，防止转写回调与另一次点击同时新建回合。
@@ -325,8 +336,10 @@ final class ChatHistoryModel: ObservableObject {
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf16.count <= maxTextLength else { return false }
         var turn: ChatTurnState
+        let wasInserted: Bool
         if let index = turns.firstIndex(where: { $0.isTranscribing && $0.recording === recording }) {
-            // 原气泡保留 id，只回填文字和媒体引用；不会再插入第二个用户消息。
+            wasInserted = false
+            // 原气泡保留 id，只回填文字和媒体引用，不再播放入场动效。
             turn = turns[index]
             turn.input = text
             turn.localAudioID = audioID
@@ -334,6 +347,7 @@ final class ChatHistoryModel: ObservableObject {
             turn.isTranscribing = false
             turns[index] = turn
         } else {
+            wasInserted = true
             turn = ChatTurnState(text: text, key: UUID(), recording: recording, transcription: result)
             turn.replyLanguage = replyPreferences.language
             turns.append(turn)
@@ -346,7 +360,8 @@ final class ChatHistoryModel: ObservableObject {
         let request = generation
         voiceSendTask = Task { [weak self] in
             guard let self = self, self.generation == request, !Task.isCancelled else { return }
-            await self.run(turn)
+            // 已经展示过的转写占位不算新气泡，即使此时才开始发送。
+            await self.run(turn, presentsNewUserBubble: wasInserted)
             // 离页取消后可能已启动新回合；旧任务不能清空新任务的句柄。
             if !Task.isCancelled { self.voiceSendTask = nil }
         }
@@ -368,9 +383,14 @@ final class ChatHistoryModel: ObservableObject {
         else if turn.status == .failed { turns.removeAll { $0.id == id } }
     }
 
-    func toggleSuggestions(id: String) {
-        guard let index = turns.firstIndex(where: { $0.id == id }) else { return }
+    /// 返回实际切换后的状态，连点时也不用根据上一次绘制的值猜测是否展开。
+    @discardableResult
+    /// 直接返回模型中的开合状态，连点时不必用上一帧的按钮文字猜测方向。
+    @discardableResult
+    func toggleSuggestions(id: String) -> Bool? {
+        guard let index = turns.firstIndex(where: { $0.id == id }) else { return nil }
         turns[index].showsSuggestions.toggle()
+        return turns[index].showsSuggestions
     }
 
     func toggleReading(id: String, lookAhead: Bool) {
@@ -385,7 +405,7 @@ final class ChatHistoryModel: ObservableObject {
         reading.start(turnID: id, text: turn.reply, final: turn.status == .done, lookAhead: lookAhead)
     }
 
-    private func run(_ turn: ChatTurnState) async {
+    private func run(_ turn: ChatTurnState, presentsNewUserBubble: Bool = false) async {
         stopAudio()
         reading.stop()
         generation = UUID()
@@ -398,6 +418,10 @@ final class ChatHistoryModel: ObservableObject {
             turns[index].reply = ""
             turns[index].suggestion = nil
             turns[index].failureMessage = nil
+        }
+        // 重试也会进入 pending，但只有确实追加了新轮次的调用方才会发出入场信号。
+        if presentsNewUserBubble, canPresentUserBubbleInsertion(id: turn.id) {
+            userBubbleInsertion.send(turn.id)
         }
         // 只有本端发送和主动重试会进入 run：读取历史、订阅其他设备的消息都不会自动播放。
         // 空队列只在此创建一次，后续 delta 只追加文本；用户停止后 turnID 清空，后续片段不会重启。

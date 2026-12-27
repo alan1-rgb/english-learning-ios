@@ -36,11 +36,14 @@ enum ChatCompactLayout {
 }
 
 /// 当前消息在同侧相邻消息中的位置，用于选择主圆角、辅圆角和短尾。
-enum ChatBubblePosition: Equatable {
+enum ChatBubblePosition: Hashable {
     case single
     case first
     case middle
     case last
+
+    /// 只有独立气泡和组末气泡需要预留尾巴的宽度。
+    var hasTail: Bool { self == .single || self == .last }
 }
 
 /// 一轮最多含一条用户消息和一条 AI 消息；只检查直接相邻轮次，不跨隐藏或占位轮。
@@ -126,6 +129,13 @@ struct ChatBubbleShape: InsettableShape {
     var direction: LayoutDirection = .leftToRight
     var insetAmount: CGFloat = 0
 
+    // 默认 1 是 G2 的原始轮廓。SwiftUI 只插值这个数，`inset(by:)` 会把它一起复制给描边。
+    var progress: CGFloat = 1
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
     /// strokeBorder 会先缩进半个线宽；内侧柔光还会再缩进外线的宽度，所以要累加。
     func inset(by amount: CGFloat) -> ChatBubbleShape {
         var copy = self
@@ -134,38 +144,46 @@ struct ChatBubbleShape: InsettableShape {
     }
 
     func path(in rect: CGRect) -> Path {
+        // 内描边会从两侧缩进；已没有可绘制空间时，返回空路径而不是翻转矩形。
+        guard !rect.isEmpty, rect.width > 2 * insetAmount, rect.height > 2 * insetAmount else { return Path() }
         let box = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        guard !box.isEmpty else { return Path() }
-
-        // 每个组位都给尾巴留同一条侧边，避免组首、组中比组末宽出 6pt。
-        // 缩到不足以容纳尾根和圆角时，宁可只画小圆角，也不让两段曲线交叉。
         let tail = Tokens.Radius.bubbleTail
         guard min(box.width, box.height) >= 4 * tail else {
             let radius = min(Tokens.Radius.bubbleAuxiliary, min(box.width, box.height) / 2)
             return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: box)
         }
-        let hasTail = position == .single || position == .last
-        let left = box.minX, side = box.maxX - (hasTail ? tail : 0)
-        let top = box.minY, bottom = box.maxY
-        let limit = min(side - left, box.height) / 2
+        let hasTail = position.hasTail
+        let left = box.minX, top = box.minY, bottom = box.maxY
+        // 圆角沿用 G2 的原始宽度计算，不随形变缩小；没有尾巴的组位不扣 6pt。
+        let originalSide = box.maxX - (hasTail ? tail : 0)
+        let limit = min(originalSide - left, box.height) / 2
         let main = min(limit, max(0, Tokens.Radius.bubble - insetAmount))
         let auxiliary = min(limit, max(0, Tokens.Radius.bubbleAuxiliary - insetAmount))
         let upper = position == .first || position == .single ? main : auxiliary
         let lower = position == .first || position == .middle ? auxiliary : main
 
+        // 用户从内收回到 G2；建议展开和收起都是 G2，只有途中内收，反向时沿原路径返回。
+        // 弹簧即使过冲也不会越过原来的边界；窄气泡还要给圆角和尾根留空间。
+        let t = min(1, max(0, progress))
+        let recess = isUser ? 4 * (1 - t) : 16 * t * (1 - t)
+        let clearance = max(0, originalSide - left - main - max(upper, hasTail ? tail : lower))
+        let shift = min(recess, clearance)
+        let outer = box.maxX - shift
+        let side = originalSide - shift
+
         var path = Path()
         path.move(to: CGPoint(x: left + main, y: top))
         path.addArc(tangent1End: CGPoint(x: side, y: top),
-                    tangent2End: CGPoint(x: side, y: bottom), radius: upper)
-        if position == .single || position == .last {
+                    tangent2End: CGPoint(x: side, y: bottom), radius: upperRadius)
+        if position.hasTail {
             // 从竖直侧边平滑向外弯，尖端保留一小段圆弧，然后水平汇入底边。
             // 两段曲线在尖端共享竖直切线；内描边不会像外贴三角那样产生尖锐斜接。
             path.addLine(to: CGPoint(x: side, y: bottom - 2 * tail))
-            path.addCurve(to: CGPoint(x: box.maxX, y: bottom - tail * 0.2),
+            path.addCurve(to: CGPoint(x: outer, y: bottom - tail * 0.2),
                           control1: CGPoint(x: side, y: bottom - tail * 0.7),
-                          control2: CGPoint(x: box.maxX, y: bottom - tail * 0.5))
+                          control2: CGPoint(x: outer, y: bottom - tail * 0.5))
             path.addCurve(to: CGPoint(x: side - tail, y: bottom),
-                          control1: CGPoint(x: box.maxX, y: bottom),
+                          control1: CGPoint(x: outer, y: bottom),
                           control2: CGPoint(x: side, y: bottom))
         } else {
             path.addArc(tangent1End: CGPoint(x: side, y: bottom),
