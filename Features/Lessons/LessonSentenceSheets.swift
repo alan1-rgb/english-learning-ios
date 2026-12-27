@@ -62,7 +62,8 @@ struct LessonQuote: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14).background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: 15))
+        // 引用已有自己的内距，只更换底面，不影响例句区的可用宽度。
+        .padding(14).glassContentBackground(.card)
     }
 }
 

@@ -41,7 +41,7 @@ struct SpeakingTaskDetailView: View {
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .medium)
                         .foregroundStyle(palette.success.color)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .speakerCard()
+                        .glassCard()
                         .accessibilityIdentifier("speakingTasks.detail.notice")
                 }
                 if let message = model.errorMessage {
@@ -49,7 +49,7 @@ struct SpeakingTaskDetailView: View {
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline, weight: .medium)
                         .foregroundStyle(palette.error.color)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .speakerCard()
+                        .glassCard()
                         .accessibilityIdentifier("speakingTasks.detail.error")
                 }
                 if model.isLoading {
@@ -81,7 +81,7 @@ struct SpeakingTaskDetailView: View {
                             .accessibilityHidden(true)
                     }
                     .frame(maxWidth: .infinity, minHeight: Tokens.TabBar.minimumTouchSize, alignment: .leading)
-                    .speakerCard()
+                    .glassCard()
                 }
                 .buttonStyle(.plain)
             }
@@ -122,7 +122,7 @@ struct SpeakingTaskDetailView: View {
             section("目标", text: model.task.goal)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
     }
 
     /// 本次自评与复盘表单卡：保持原有 1…5 自评、UTF-16 2000 字提醒与幂等提交逻辑不变。
@@ -202,7 +202,7 @@ struct SpeakingTaskDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
     }
 
     private func section(_ title: String, text: String) -> some View {

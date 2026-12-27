@@ -156,7 +156,7 @@ struct LessonsView: View {
                             showsFilterMenu: !showsSearch
                         )
                     } content: { courses in
-                        // 每门课程独立成一张 Speaker 圆角灰卡，卡片之间保持原型 14pt 垂直间距。
+                        // 每门课程独立成一张轻量玻璃卡，卡片之间保持原型 14pt 垂直间距。
                         LazyVStack(alignment: .leading, spacing: Tokens.CompactList.groupSpacing) {
                             ForEach(courses) { course in
                                 NavigationLink(value: LessonsRoute.course(course)) {
@@ -380,7 +380,7 @@ struct CourseLessonsView: View {
                 showsFilterMenu: !showsSearch
             )
         } content: { lessons in
-            // 课文列表采用单张 Speaker 圆角灰卡包裹，行间用 1pt 左缩进分隔线隔开（对齐原型 .card.group）。
+            // 课文列表只在外层绘制一次玻璃背景，行间保留左缩进分隔线（对齐原型 .card.group）。
             VStack(spacing: 0) {
                 ForEach(Array(lessons.enumerated()), id: \.element.id) { index, lesson in
                     // 搜索与目录都通过值类型 LessonsRoute 推入 LessonView，确保受外层 NavigationPath 统一管控。
@@ -405,10 +405,7 @@ struct CourseLessonsView: View {
                     }
                 }
             }
-            .background(
-                palette.card.color,
-                in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous)
-            )
+            .glassContentBackground(.compactGroup)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if showsSearch {
@@ -533,13 +530,11 @@ struct CatalogSectionHeader: View {
     }
 }
 
-/// 单张圆角分组卡片内的行间 1pt 细分隔线，左侧缩进对齐课文标题起始位置（14pt 内边距 + 40pt 图标块 + 12pt 间距）。
+/// 分组卡片内的细线左侧缩进对齐课文标题起始位置（14pt 内边距 + 40pt 图标块 + 12pt 间距）。
 private struct CatalogGroupDivider: View {
-    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
-    @Environment(\.appPalette) private var palette
+    // 保留分隔线原来的占位和标题缩进，只把可见线宽改为一个物理像素。
     var body: some View {
-        Rectangle()
-            .fill(palette.border.color)
+        AppHairline()
             .frame(height: 1)
             .padding(.leading, Tokens.CompactList.rowPadding + 40 + Tokens.Spacing.sm)
     }
@@ -559,11 +554,11 @@ private struct CatalogSearchControls: View {
     var body: some View {
         VStack(spacing: Tokens.Spacing.sm) {
             HStack(alignment: .bottom, spacing: Tokens.Spacing.xs) {
-                TextField(prompt, text: $query)
+                TextField(prompt, text: $query, prompt: Text(prompt).foregroundColor(palette.textSecondary.color))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
-                    .speakerInputStyle(label: prompt)
+                    .speakerInputStyle(label: prompt, surfaceRole: .fixedSearch)
                     .focused($searchFocused)
                     .accessibilityIdentifier("catalog.search")
 
@@ -655,10 +650,7 @@ private struct CatalogSearchResultsView: View {
                             }
                         }
                     }
-                    .background(
-                        palette.card.color,
-                        in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous)
-                    )
+                    .glassContentBackground(.compactGroup)
                 }
 
                 if let message = model.errorMessage {
@@ -668,26 +660,26 @@ private struct CatalogSearchResultsView: View {
                         message: message,
                         actionTitle: "重试搜索",
                         isRetrying: model.isLoading,
-                        inCard: true,
                         compact: hasAnyMatch
                     ) {
                         model.retry()
                     }
+                    .glassStateCard()
                     .padding(.top, hasAnyMatch ? 14 : Tokens.Spacing.xs)
                 } else if model.isLoading || !model.isComplete {
                     AppStateView.loading(
                         message: "正在搜索全部课程与课文…",
-                        inCard: true,
                         compact: hasAnyMatch
                     )
+                    .glassStateCard()
                     .padding(.top, hasAnyMatch ? 14 : Tokens.Spacing.xs)
                 } else if !hasAnyMatch {
                     AppStateView.empty(
                         symbol: "magnifyingglass",
                         title: "没有匹配结果",
-                        message: "没有匹配的课程或课文，可尝试换个关键词或调整筛选。",
-                        inCard: true
+                        message: "没有匹配的课程或课文，可尝试换个关键词或调整筛选。"
                     )
+                    .glassStateCard()
                     .padding(.top, Tokens.Spacing.xs)
                 }
             }
@@ -758,7 +750,6 @@ private struct CatalogContentScrollView<Item: Decodable & Identifiable, Header: 
                         message: message,
                         actionTitle: "重试加载",
                         isRetrying: model.isLoading,
-                        inCard: true,
                         compact: !items.isEmpty
                     ) {
                         actionTask?.cancel()
@@ -767,13 +758,14 @@ private struct CatalogContentScrollView<Item: Decodable & Identifiable, Header: 
                             if isFiltering { await model.loadRemainingPages() }
                         }
                     }
+                    .glassStateCard()
                     .padding(.top, items.isEmpty ? Tokens.Spacing.xs : 14)
                 } else if !model.hasLoaded || model.isLoading {
                     AppStateView.loading(
                         message: loadingText,
-                        inCard: true,
                         compact: !items.isEmpty
                     )
+                    .glassStateCard()
                     .padding(.top, items.isEmpty ? Tokens.Spacing.xs : 14)
                 } else if model.nextAfterId != nil {
                     // 课程或课文超出一页时，提供显式的「加载更多」次按钮，保留原有手动分页策略。
@@ -791,9 +783,9 @@ private struct CatalogContentScrollView<Item: Decodable & Identifiable, Header: 
                         title: emptyTitle,
                         message: emptyText,
                         actionTitle: resetFilter != nil ? "查看全部" : nil,
-                        inCard: true,
                         action: resetFilter
                     )
+                    .glassStateCard()
                     .padding(.top, Tokens.Spacing.xs)
                 }
             }

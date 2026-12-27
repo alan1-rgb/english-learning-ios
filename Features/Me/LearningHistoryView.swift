@@ -74,7 +74,7 @@ struct LearningHistoryView: View {
                                     }
                                 }
                             }
-                            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
+                            .glassContentBackground(.settingsGroup)
                         }
                     }
 
@@ -198,7 +198,7 @@ struct LearningHistoryView: View {
 
     /// 课文为空时的居中引导卡片：复用全站统一 AppStateView（保留 P11 统一状态样式与 P10 空态文案/跳转动作）。
     private func emptyLessonCard(message: String) -> some View {
-        // 这里处于 ScrollView 内而非 List 行内，保持默认的 inCard: true 即可呈现标准圆角灰卡与 230pt 最小高度；
+        // 这里不是原生 List 行，使用独立状态卡替换默认灰底，保留原来的 230pt 最小高度；
         // 同时保留 learningHistory.empty 与 learningHistory.chooseLesson 标识，确保 UI 测试和无障碍定位稳定。
         AppStateView.empty(
             symbol: "book.closed",
@@ -208,6 +208,7 @@ struct LearningHistoryView: View {
             actionIdentifier: "learningHistory.chooseLesson",
             action: showAllCourses
         )
+        .glassStateCard()
         .accessibilityIdentifier("learningHistory.empty")
     }
 }

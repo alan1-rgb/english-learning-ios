@@ -236,7 +236,7 @@ struct DictionaryLookupView: View {
                 .foregroundStyle(palette.textSecondary.color)
                 .accessibilityHidden(true)
 
-            TextField("输入英文单词", text: $query)
+            TextField("输入英文单词", text: $query, prompt: Text("输入英文单词").foregroundColor(palette.textSecondary.color))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -262,11 +262,8 @@ struct DictionaryLookupView: View {
         }
         .padding(.leading, Tokens.Spacing.sm)
         .padding(.trailing, query.isEmpty ? Tokens.Spacing.sm : Tokens.Spacing.xxs)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-        .overlay(
-            RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                .stroke(palette.border.color, lineWidth: 1)
-        )
+        // 固定查词槽是本页唯一的完整搜索表面；背景不读取底栏采样源。
+        .glassContentBackground(.fixedSearch)
         .padding(.horizontal, Tokens.Spacing.md)
         .padding(.vertical, Tokens.Spacing.xs)
         .background(palette.background.color)

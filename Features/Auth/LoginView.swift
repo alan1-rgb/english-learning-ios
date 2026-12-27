@@ -92,7 +92,7 @@ struct LoginView: View {
                 }
                 .disabled(session.isSubmitting)
                 // 普通卡片使用统一灰色表面；不再为登录页单独叠加旧主题的透明描边。
-                .speakerCard()
+                .glassCard(.login)
             }
             .foregroundStyle(palette.textPrimary.color)
             .frame(maxWidth: 440)

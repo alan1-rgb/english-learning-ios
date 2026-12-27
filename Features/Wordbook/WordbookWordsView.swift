@@ -304,10 +304,16 @@ struct WordbookWordsView: View {
             DisclosureGroup("搜索并添加单词") {
                 TextField("输入单词或词形", text: Binding(
                     get: { model.searchQuery }, set: model.updateSearchQuery
-                ))
+                ), prompt: Text("输入单词或词形").foregroundColor(palette.textSecondary.color))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .textFieldStyle(.plain)
+                .foregroundStyle(palette.textPrimary.color)
+                .padding(.horizontal, Tokens.Spacing.md)
+                .frame(minHeight: Tokens.TabBar.minimumTouchSize)
+                .glassContentBackground(.embeddedSearch)
+                .accessibilityLabel("搜索并添加单词")
                 .onSubmit { Task { await model.search() } }
                 Button("查找单词") { Task { await model.search() } }
                     .disabled(model.isSearching || WordbookInput.name(model.searchQuery) == nil)

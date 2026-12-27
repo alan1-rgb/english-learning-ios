@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 语法练习目录页：按分类以原型同款的“卡外分类标题 + 单张分组圆角灰卡”列出语法点与个人首答/重试汇总。
+/// 语法练习目录页：按分类以原型同款的“卡外分类标题 + 单张分组玻璃卡”列出语法点与个人首答/重试汇总。
 /// 本页沿用 Study / Hub 已有的 NavigationStack，只调整视觉结构与对比度，不改动数据加载或统计逻辑。
 @MainActor
 struct GrammarView: View {
@@ -27,6 +27,7 @@ struct GrammarView: View {
                         message: "正在读取语法点与个人汇总…",
                         compact: !model.points.isEmpty
                     )
+                    .glassStateCard()
                 }
                 if model.hasLoaded && model.points.isEmpty {
                     AppStateView.empty(
@@ -34,10 +35,11 @@ struct GrammarView: View {
                         title: "暂无语法点",
                         message: "当前还没有可练习的语法点，请稍后下拉刷新。"
                     )
+                    .glassStateCard()
                     .accessibilityIdentifier("grammar.empty")
                 }
 
-                // 每个语法分类由“卡外小标题 + 单张圆角灰卡容器”组成，容器内多行之间画 1pt 细分隔线。
+                // 每个语法分类由“卡外小标题 + 单张玻璃卡容器”组成，行间保留 1pt 占位，实际只画一个物理像素。
                 ForEach(model.categories) { category in
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                         Text(category.name)
@@ -59,16 +61,15 @@ struct GrammarView: View {
                                         .foregroundStyle(palette.textSecondary.color)
                                 }
 
-                                // 除最后一行外，在行底绘制左侧缩进 16pt 的 1pt 细分隔线，贴合 iOS 分组列表习惯。
+                                // 除最后一行外，分隔线左侧缩进 16pt，贴合 iOS 分组列表习惯。
                                 if index < category.points.count - 1 {
-                                    Rectangle()
-                                        .fill(palette.border.color)
+                                    AppHairline()
                                         .frame(height: 1)
                                         .padding(.leading, Tokens.Spacing.md)
                                 }
                             }
                         }
-                        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                        .glassContentBackground(.card)
                     }
                 }
             }
@@ -99,6 +100,7 @@ struct GrammarView: View {
         ) {
             Task { await model.refresh() }
         }
+        .glassStateCard()
         .accessibilityIdentifier("grammar.list.error")
     }
 }

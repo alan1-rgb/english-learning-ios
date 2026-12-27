@@ -353,6 +353,8 @@ CORE_APP_TEST_FILES: frozenset[str] = frozenset({
     "CrashLogStoreTests.swift",
     "DebugSeedTests.swift",
     "EnglishLearningTests.swift",
+    # 内容玻璃属于共享设计系统，而非某个业务页；修改 Core 时随全量测试执行。
+    "GlassContentSurfaceTests.swift",
     "GlassTabBarBehaviorTests.swift",
     "KeychainTokenStoreTests.swift",
     "LessonHistoryTests.swift",

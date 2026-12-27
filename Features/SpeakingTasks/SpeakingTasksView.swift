@@ -205,6 +205,7 @@ struct SpeakingTasksView: View {
                             : "正在更新口语任务与完成记录…",
                         compact: !model.tasks.isEmpty
                     )
+                    .glassStateCard()
                 }
 
                 // 空状态仅在加载成功且无任务时展示，复用 AppStateView.empty 并保留「重试加载」按钮与无障碍标识符。
@@ -218,6 +219,7 @@ struct SpeakingTasksView: View {
                     ) {
                         Task { await model.refresh() }
                     }
+                    .glassStateCard()
                     .accessibilityIdentifier("speakingTasks.empty")
                 }
 
@@ -292,6 +294,7 @@ struct SpeakingTasksView: View {
         ) {
             Task { await model.refresh() }
         }
+        .glassStateCard()
     }
 
     /// 单个口语任务卡片：对齐原型 `.card.col` 纵向结构（标题状态 -> 场景简述 -> 英文参考句型 -> 双操作行）。
@@ -368,7 +371,7 @@ struct SpeakingTasksView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
     }
 
     /// 朗读服务异常提示卡：柔和提醒并提供手动重试，不阻断用户继续浏览或进入详情。
@@ -386,6 +389,6 @@ struct SpeakingTasksView: View {
             .disabled(audio.isChecking)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
     }
 }

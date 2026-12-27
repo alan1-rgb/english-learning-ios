@@ -88,7 +88,7 @@ struct SpeakingTaskPatternsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
         .task { await reading.refreshCapability() }
         // 离页使能力请求和音频回调同时失效；后台只停止播放，回到前台仍需主动点读。
         .onDisappear { reading.deactivate() }

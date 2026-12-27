@@ -280,6 +280,7 @@ private struct OfflineContentSectionsView: View {
                         title: presentation.emptyStateTitle,
                         message: presentation.emptyStateMessage
                     )
+                    .glassStateCard()
                     .accessibilityIdentifier("offline.unbound")
                 } else {
                     pendingReviewsCard
@@ -393,7 +394,7 @@ private struct OfflineContentSectionsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
         .accessibilityIdentifier("offline.reviews.card")
     }
 
@@ -547,7 +548,7 @@ private struct OfflineContentSectionsView: View {
             .accessibilityIdentifier("offline.refresh")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
         .accessibilityIdentifier("offline.overview")
     }
 
@@ -604,6 +605,7 @@ private struct OfflineContentSectionsView: View {
                     message: presentation.emptyStateMessage,
                     compact: true
                 )
+                .glassStateCard()
                 .accessibilityIdentifier("offline.entries.empty")
             } else {
                 VStack(spacing: 0) {
@@ -614,7 +616,7 @@ private struct OfflineContentSectionsView: View {
                         }
                     }
                 }
-                .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
+                .glassContentBackground(.settingsGroup)
                 .accessibilityIdentifier("offline.entries.list")
             }
         }
@@ -688,7 +690,7 @@ private struct OfflineContentSectionsView: View {
                 .disabled(!presentation.canClear || isClearPending)
                 .accessibilityIdentifier("offline.clear")
             }
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
+            .glassContentBackground(.settingsGroup)
         }
     }
 

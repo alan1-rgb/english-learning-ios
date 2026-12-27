@@ -79,7 +79,7 @@ struct DictationView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
     }
 
     /// 卡片首行：左侧为粗体课名（允许长标题自然换行），右侧为“当前句 / 总句数”下拉选句菜单。
@@ -507,7 +507,7 @@ struct DictationView: View {
                 .frame(minHeight: Tokens.TabBar.minimumTouchSize)
         }
         .accessibilityIdentifier("dictation.history")
-        .speakerCard()
+        .glassCard()
     }
 
     private func recordCompletion(_ attempt: DictationAttempt?) {

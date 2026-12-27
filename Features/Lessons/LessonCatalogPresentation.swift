@@ -231,7 +231,7 @@ struct LessonResumeCard: View {
                 .accessibilityHidden(true)
         }
         .padding(Tokens.CompactList.rowPadding)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous))
+        .glassContentBackground(.compactGroup)
         .contentShape(RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -286,7 +286,7 @@ struct LessonCatalogCourseRow: View {
                 .accessibilityHidden(true)
         }
         .padding(Tokens.CompactList.rowPadding)
-        .background(Tokens.Colors.card, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous))
+        .glassContentBackground(.compactGroup)
         .contentShape(RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius, style: .continuous))
         .uiLayoutProbe("catalog.course.row")
         .accessibilityElement(children: .combine)

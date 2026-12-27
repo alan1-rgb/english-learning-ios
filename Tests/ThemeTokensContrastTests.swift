@@ -13,6 +13,28 @@ import XCTest
 /// - G5：验证 B1 绝对红线——既有 Speaker 10 对颜色与 `Radius(16/12/18)` 零变动，同时校验物理 1px 线宽、
 ///       Night Tinted HSB 乘数派生公式与 1.4 节亮度钳制/气泡前景反色保护。
 final class ThemeTokensContrastTests: XCTestCase {
+    // MARK: - 玻璃表面文字对比度
+
+    /// 内容卡片和聊天气泡使用不同的底色与前景色，要分开验证，避免一类通过就漏掉另一类。
+    /// 内容玻璃既要检查着墨后的渐变色，也要检查降低透明度时使用的纯色底。
+    func testContentGlassTextContrastAcrossThemesAndGradientStops() {
+        for theme in AppTheme.allCases {
+            let palette = theme.palette
+            let alpha = GlassSurfacePolicy.defaultTintAlpha(for: theme.preferredColorScheme)
+            for role in GlassContentRole.allCases {
+                let stops = role.gradientStops(in: palette, tintAlpha: alpha)
+                // 渐变端点可能与降级底色相同。给每个采样位置单独命名，失败时就能看出是哪条渲染路径。
+                let samples = stops.enumerated().map { ("渐变色标 \($0.offset)", $0.element) }
+                for (position, surface) in samples + [("不透明底色", role.base(in: palette))] {
+                    let context = "\(theme) / \(role) / \(position) / \(surface.hex)"
+                    XCTAssertEqual(surface.alpha, 1, context)
+                    XCTAssertGreaterThanOrEqual(palette.textPrimary.contrastRatio(over: surface), 7, context)
+                    XCTAssertGreaterThanOrEqual(palette.textSecondary.contrastRatio(over: surface), 4.5, context)
+                }
+            }
+        }
+    }
+
     /// 气泡文字守卫覆盖渐变端点和中点；平均亮度不能替代最差位置的实际对比度。
     func testOutgoingBubbleGradientAndSecondaryTextPassWCAGAA() {
         for theme in AppTheme.allCases {

@@ -223,7 +223,7 @@ struct NotebookView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .speakerCard()
+            .glassCard()
         }
     }
 
@@ -235,14 +235,13 @@ struct NotebookView: View {
                 ForEach(Array(model.visibleWords.enumerated()), id: \.element.id) { index, word in
                     row(word)
                     if index < model.visibleWords.count - 1 {
-                        Rectangle()
-                            .fill(palette.border.color)
+                        AppHairline()
                             .frame(height: 1)
                             .padding(.horizontal, Tokens.Spacing.sm)
                     }
                 }
             }
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: Tokens.Radius.cornerStyle))
+            .glassContentBackground(.card)
         }
 
         if model.hasLoaded && model.visibleWords.isEmpty && model.nextAfterId == nil && !model.isLoading && model.errorMessage == nil {
@@ -262,6 +261,7 @@ struct NotebookView: View {
         } else if model.isLoading {
             if model.words.isEmpty {
                 AppStateView.loading(message: "正在加载单词…")
+                    .glassStateCard()
             } else {
                 ProgressView("正在加载单词…")
                     .frame(maxWidth: .infinity)
@@ -279,6 +279,7 @@ struct NotebookView: View {
             ) {
                 Task { await model.retry() }
             }
+            .glassStateCard()
         }
     }
 
@@ -293,6 +294,7 @@ struct NotebookView: View {
         ) {
             openSearch()
         }
+        .glassStateCard()
         .accessibilityIdentifier("notebook.empty")
     }
 

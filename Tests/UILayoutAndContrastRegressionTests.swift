@@ -87,6 +87,26 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
         )
     }
 
+    /// 目录搜索沿用普通输入的外标签与热区。比较真实控件而非截图像素，
+    /// 避免把模拟器的模糊效果、屏幕倍率或系统字体差异误判为布局失败。
+    func testCatalogGlassOnlyChangesInputBackground() {
+        let proposal = CGSize(width: 230, height: 1_000)
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            func measure(_ role: GlassContentRole?) -> CGSize {
+                let field = TextField("查找课文", text: .constant("lesson"))
+                    .speakerInputStyle(label: "查找课文", surfaceRole: role)
+                    .environment(\.dynamicTypeSize, size)
+                    .fixedSize(horizontal: false, vertical: true)
+                return UIHostingController(rootView: field).sizeThatFits(in: proposal)
+            }
+            let original = measure(nil)
+            let glass = measure(.fixedSearch)
+            XCTAssertEqual(glass.width, original.width, accuracy: 0.5)
+            XCTAssertEqual(glass.height, original.height, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(glass.height, Tokens.TabBar.minimumTouchSize)
+        }
+    }
+
     // MARK: - #2：首页「我的课程」首条完整落于 Tab 栏上方
 
     func testHomeFirstCourseRowRemainsCompletelyAboveTabBarOnStandardPhone() async throws {

@@ -19,8 +19,6 @@ struct PracticeGridLayout {
 }
 
 struct PracticeEntryGrid: View {
-    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
-    @Environment(\.appPalette) private var palette
     let expanded: Bool
     let open: (HubRoute) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -49,7 +47,7 @@ struct PracticeEntryGrid: View {
                     .padding(.vertical, expanded ? Tokens.CompactList.rowPadding : 0)
                     .padding(.horizontal, expanded ? Tokens.CompactList.rowPadding : 4)
                     .frame(maxWidth: .infinity, minHeight: layout.minimumHeight)
-                    .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
+                    .glassContentBackground(.compactGroup)
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier((expanded ? "hub.practice." : "home.quick.") + route.rawValue)
@@ -113,8 +111,6 @@ struct LearningSectionTitle: View {
 
 /// 课程和更多练习共用一组连续行。只在相邻行之间画分隔线，不在卡片两端重复留白。
 struct LearningGroup<Item: Identifiable, Row: View>: View {
-    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
-    @Environment(\.appPalette) private var palette
     let items: [Item]
     @ViewBuilder let row: (Item) -> Row
 
@@ -122,14 +118,14 @@ struct LearningGroup<Item: Identifiable, Row: View>: View {
         VStack(spacing: 0) {
             ForEach(items) { item in
                 if item.id != items.first?.id {
-                    // 行间 1pt 分隔线使用 Speaker 边框色令牌，明暗外观自动适配。
+                    // 分隔线跟随主题和屏幕倍率，组内每一行都不用再添加背景。
                     AppHairline()
                 }
                 row(item)
             }
         }
         .padding(.horizontal, Tokens.CompactList.rowPadding)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
+        .glassContentBackground(.compactGroup)
     }
 }
 

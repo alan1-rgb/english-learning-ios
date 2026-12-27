@@ -7,6 +7,8 @@ private struct AppInputStyle: ViewModifier {
     // 从所在页面读取主题，切换外观时不用重建按钮、输入框或卡片。
     @Environment(\.appPalette) private var palette
     let label: String
+    // 默认 nil 保持登录等非搜索输入框的实底；搜索页显式选择玻璃角色。
+    let surfaceRole: GlassContentRole?
     @ScaledMetric(relativeTo: .body) private var lineHeight = Tokens.Typography.bodyTextLarge.lineHeight
 
     func body(content: Content) -> some View {
@@ -27,11 +29,15 @@ private struct AppInputStyle: ViewModifier {
                 .padding(.horizontal, Tokens.Spacing.md)
                 .padding(.vertical, 10)
                 .frame(minHeight: 44)
-                .background(palette.inputSurface.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.button))
-                .overlay {
-                    // Email Enabled 实测为 1pt Center；保留 stroke，不与按钮的 Inside 描边混用。
-                    RoundedRectangle(cornerRadius: Tokens.Radius.button)
-                        .stroke(palette.border.color, lineWidth: 1)
+                .background {
+                    if let surfaceRole {
+                        AppGlassContentSurface(role: surfaceRole)
+                    } else {
+                        // 普通输入框保留原来的 1pt 居中边框；搜索输入由统一表面绘制。
+                        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.button)
+                        shape.fill(palette.inputSurface.color)
+                            .overlay { shape.stroke(palette.border.color, lineWidth: 1) }
+                    }
                 }
                 .tint(palette.accentText.color)
                 .accessibilityLabel(label)
@@ -41,7 +47,7 @@ private struct AppInputStyle: ViewModifier {
 
 extension View {
     /// 标签始终显示在框外，占位文字继续由原来的输入控件提供。
-    func speakerInputStyle(label: String) -> some View {
-        modifier(AppInputStyle(label: label))
+    func speakerInputStyle(label: String, surfaceRole: GlassContentRole? = nil) -> some View {
+        modifier(AppInputStyle(label: label, surfaceRole: surfaceRole))
     }
 }

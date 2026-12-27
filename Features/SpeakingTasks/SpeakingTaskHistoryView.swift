@@ -29,6 +29,7 @@ struct SpeakingTaskHistoryView: View {
                         message: records.isEmpty ? "正在读取完成历史…" : "正在更新完成历史…",
                         compact: !records.isEmpty
                     )
+                    .glassStateCard()
                 }
 
                 // 错误态复用全站统一 AppStateView.error：保留重试加载动作，并在重试请求进行时禁用按钮防止重复提交。
@@ -42,6 +43,7 @@ struct SpeakingTaskHistoryView: View {
                     ) {
                         Task { await model.refreshHistory() }
                     }
+                    .glassStateCard()
                 }
 
                 // 仅在加载完成、列表为空且未出错时显示空状态卡片，避免接口报错时与错误卡片重叠展示。
@@ -51,6 +53,7 @@ struct SpeakingTaskHistoryView: View {
                         title: "暂无完成记录",
                         message: "完成任意口语任务并保存自评后，记录会显示在这里。"
                     )
+                    .glassStateCard()
                     .accessibilityIdentifier("speakingTasks.history.empty")
                 }
 
@@ -88,7 +91,7 @@ struct SpeakingTaskHistoryView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .speakerCard()
+                    .glassCard()
                     .accessibilityIdentifier("speakingTasks.completion.\(record.id)")
                 }
             }

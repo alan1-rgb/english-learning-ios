@@ -205,7 +205,7 @@ struct MeView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard(.overview)
         .accessibilityIdentifier("me.overview")
     }
 
@@ -239,7 +239,7 @@ struct MeView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// 渲染单个分组：卡外分区标题 + 单张圆角灰卡 + 可随大字号增高的紧凑行 + 行间 1pt 分隔线。
+    /// 渲染单个分组：卡外分区标题 + 单张玻璃卡 + 可随大字号增高的紧凑行 + 行间物理细线。
     private func sectionBlock(_ section: AppNavigationSection) -> some View {
         VStack(alignment: .leading, spacing: Tokens.CompactList.headerSpacing) {
             SpeakerSectionHeader(title: section.title)
@@ -253,7 +253,7 @@ struct MeView: View {
                     }
                 }
             }
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
+            .glassContentBackground(.settingsGroup)
         }
         .accessibilityIdentifier("me.section.\(section.id)")
     }
