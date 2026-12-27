@@ -1,44 +1,37 @@
 import SwiftUI
+import UIKit
 import XCTest
 @testable import EnglishLearning
 
 /// 方案 B 动效契约与无障碍降级策略单元测试：
-/// 直接断言弹簧纯值规格（含 `tabSelection` 重签）、iOS 16 `(duration, bounce)` 换算、
+/// 直接断言七个角色的弹簧规格、iOS 16 `(duration, bounce)` 换算、
 /// 非弹簧时序曲线梯度、波形数学公式以及 `reduceMotion` / `reduceTransparency` 降级判据。
 final class MotionTokensTests: XCTestCase {
-    func testTabSelectionUsesBoundedIndicatorSpring() {
-        // G1 加强版只换底栏专用弹簧，通用弹簧仍按下方的原契约校验。
-        XCTAssertEqual(Tokens.Motion.tabSelectionSpec.response, 0.40, accuracy: 0.0001)
-        XCTAssertEqual(Tokens.Motion.tabSelectionSpec.dampingFraction, 0.88, accuracy: 0.0001)
-        XCTAssertFalse(Tokens.Motion.tabSelectionSpec.isInteractive)
+    func testSchemeBSpringSpecsMatchDesignSpecification() {
+        // 预期值直接写设计常量，不用生产代码的构造器默认值。这样即使默认的融合时长或交互开关
+        // 被误改，测试也不会跟着一起变。末列只有跟手和松手回位两个角色为 true。
+        let roles: [(String, Tokens.Motion.SpringSpec, Double, Double, Bool)] = [
+            ("snappy", Tokens.Motion.snappySpec, 0.28, 1.00, false),
+            ("standard", Tokens.Motion.standardSpec, 0.35, 0.85, false),
+            ("tracking", Tokens.Motion.trackingSpec, 0.08, 0.85, true),
+            ("interactive", Tokens.Motion.interactiveSpec, 0.30, 0.85, true),
+            ("tabSelection", Tokens.Motion.tabSelectionSpec, 0.40, 0.88, false),
+            ("cardExpand", Tokens.Motion.cardExpandSpec, 0.40, 0.88, false),
+            ("contextMorph", Tokens.Motion.contextMorphSpec, 0.38, 0.86, false)
+        ]
+        for (name, spec, response, damping, interactive) in roles {
+            XCTAssertEqual(spec.response, response, name)
+            XCTAssertEqual(spec.dampingFraction, damping, name)
+            XCTAssertEqual(spec.blendDuration, 0, name)
+            XCTAssertEqual(spec.isInteractive, interactive, name)
+        }
     }
 
-    func testSchemeBSpringSpecsMatchDesignSpecification() {
-        // 1. 临界阻尼零过冲 snappy(0.28, 1.0)
-        XCTAssertEqual(Tokens.Motion.snappySpec, Tokens.Motion.SpringSpec(response: 0.28, dampingFraction: 1.0))
-
-        // 2. 手势松手续滑 interactive(0.30, 0.85, interactiveSpring)
-        XCTAssertEqual(
-            Tokens.Motion.interactiveSpec,
-            Tokens.Motion.SpringSpec(response: 0.30, dampingFraction: 0.85, isInteractive: true)
-        )
-
-        // 3. 80ms 极快跟手 tracking(0.08, 0.85, interactiveSpring)
-        XCTAssertEqual(
-            Tokens.Motion.trackingSpec,
-            Tokens.Motion.SpringSpec(response: 0.08, dampingFraction: 0.85, isInteractive: true)
-        )
-
-        // 4. 既有稳重通用弹簧 standard(0.35, 0.85)
-        XCTAssertEqual(Tokens.Motion.standardSpec, Tokens.Motion.SpringSpec(response: 0.35, dampingFraction: 0.85))
-
-        // 5. 大卡片展开回位 cardExpand(0.40, 0.88) ← 等价于 (duration: 0.40, bounce: 0.12)
-        XCTAssertEqual(Tokens.Motion.cardExpandSpec.response, 0.40, accuracy: 0.0001)
-        XCTAssertEqual(Tokens.Motion.cardExpandSpec.dampingFraction, 0.88, accuracy: 0.0001)
-
-        // 6. 高刚度大阻尼形变 contextMorph(0.38, 0.86)
-        XCTAssertEqual(Tokens.Motion.contextMorphSpec.response, 0.38, accuracy: 0.0001)
-        XCTAssertEqual(Tokens.Motion.contextMorphSpec.dampingFraction, 0.86, accuracy: 0.0001)
+    func testSharedSpringAndLegacyStandardParametersStayInSync() {
+        // 上面逐项锁定手感，这里单独检查角色之间的约定，避免两个入口一起改错却仍然相等。
+        XCTAssertEqual(Tokens.Motion.tabSelectionSpec, Tokens.Motion.cardExpandSpec)
+        XCTAssertEqual(Tokens.Motion.springResponse, 0.35)
+        XCTAssertEqual(Tokens.Motion.springDampingFraction, 0.85)
     }
 
     func testIOS16DurationBounceConversionRules() {
@@ -85,6 +78,41 @@ final class MotionTokensTests: XCTestCase {
         XCTAssertEqual(Tokens.Motion.recordingPulseDuration, 2.0, accuracy: 0.0001)
         XCTAssertEqual(Tokens.Motion.pageTransitionDuration, 0.25, accuracy: 0.0001)
         XCTAssertEqual(Tokens.Motion.flashcardDuration, 0.30, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testReduceMotionUpdatesStateWithoutAllowingImplicitAnimations() async throws {
+        // 仅检查 resolvedAnimation 返回 nil 还不够：子视图可能再给这次更新加上隐式动画。
+        // 在真实 SwiftUI 视图里观察这一次状态变化，确认事务既没有弹簧，也禁止再添加动画。
+        let ready = expectation(description: "视图已挂载，可以更新状态")
+        let updated = expectation(description: "视图收到目标状态的事务")
+        var presented: Binding<Bool>?
+        var observed: Transaction?
+        let probe = MotionTransactionProbe { binding in
+            presented = binding
+            ready.fulfill()
+        } onUpdate: { transaction in
+            // SwiftUI 可能多次计算视图，只记录首次到达目标状态的事务。
+            guard observed == nil else { return }
+            observed = transaction
+            updated.fulfill()
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: probe)
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        // 先等首次挂载完成，再触发更新，避免把初次布局时没有动画误当作降级成功。
+        await fulfillment(of: [ready], timeout: 2)
+        let binding = try XCTUnwrap(presented)
+        withAppAnimation(Tokens.Motion.cardExpand, reduceMotion: true) {
+            binding.wrappedValue = true
+        }
+        await fulfillment(of: [updated], timeout: 2)
+        let transaction = try XCTUnwrap(observed)
+        XCTAssertNil(transaction.animation)
+        XCTAssertTrue(transaction.disablesAnimations)
     }
 
     func testAccessibilityReduceMotionAndTransparencyDegradationPolicies() {
@@ -134,5 +162,22 @@ final class MotionTokensTests: XCTestCase {
         XCTAssertEqual(AppVoiceWaveformMath.barHeight(level: 1, maxHeight: 40, reduceMotion: false), 40, accuracy: 0.0001)
         let reducedPeak = AppVoiceWaveformMath.barHeight(level: 1, maxHeight: 40, reduceMotion: true)
         XCTAssertLessThan(reducedPeak, 25, "减弱动态效果时波形柱高应限制为低振幅静态阶梯")
+    }
+}
+
+/// 测试专用：让 SwiftUI 管理真实的 @State，挂载后才把可写的绑定交给测试。
+/// 捕获本次渲染的值，忽略初始的 false，只读取事务，不在探针里修改动画策略。
+private struct MotionTransactionProbe: View {
+    @State private var isPresented = false
+    let onReady: (Binding<Bool>) -> Void
+    let onUpdate: (Transaction) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(height: isPresented ? 2 : 1)
+            .transaction { [isPresented] transaction in
+                if isPresented { onUpdate(transaction) }
+            }
+            .onAppear { onReady($isPresented) }
     }
 }
