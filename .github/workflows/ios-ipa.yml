@@ -1,7 +1,7 @@
 name: 未签名 IPA 与 SideStore 分发
 
 # workflow_dispatch 只有在此文件进入默认分支后才会出现在 Actions 的手动运行入口。
-# 不监听 pull_request：PR 阶段只做本地校验，合入后由维护者手动验证真实 iOS 构建。
+# 不监听 pull_request：PR 阶段由独立 XCTest 工作流验收，不在这里归档。
 on:
   workflow_dispatch:
     inputs:
@@ -156,7 +156,7 @@ jobs:
             build/xctest-tests.json
             build/xctest-*.log
             build/test-destinations.txt
-            build/xctest-enumeration.txt
+            build/xctest-enumeration.json
           if-no-files-found: error
           retention-days: 14
 
@@ -181,16 +181,15 @@ jobs:
       PLAN_SKIP: ${{ needs.plan.outputs.skip_xctest }}
       SHARD_COUNT: ${{ needs.plan.outputs.shard_count }}
       PLAN_MATRIX: ${{ needs.plan.outputs.matrix }}
+      PARALLEL_WORKERS: ${{ needs.plan.outputs.workers }}
     steps:
-      # 先拒绝失败、取消或非法跳过，避免缺输出让下方验证步骤被静默跳过。
-      - name: 核对上游状态与矩阵输出
+      # 先拒绝失败的计划。下载后由共用脚本解析矩阵 JSON，逐项核对计划与上游状态。
+      - name: 检查上游计划
         run: |
           test "$PLAN_RESULT" = success
-          case "$PLAN_SCOPE:$PLAN_SKIP:$SHARD_COUNT:$PLAN_MATRIX:$EXECUTE_RESULT" in
-            full:false:1:'[1]':success|full:false:2:'[1,2]':success) ;;
-            *) printf '%s\n' 'XCTest 上游状态或矩阵不正确。' >&2; exit 1 ;;
-          esac
-
+          # IPA 的流程没有 smoke、增量或自定义入口，归档前必须完成全量测试。
+          test "$PLAN_SCOPE" = full
+          test "$EXECUTE_RESULT" = success
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TEST_SHA }}

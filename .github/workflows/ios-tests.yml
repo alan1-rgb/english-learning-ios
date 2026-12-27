@@ -28,7 +28,7 @@ on:
           - incremental
           - custom
       only_testing:
-        description: '仅 scope=custom 时生效：逗号分隔的测试类名（如 LessonAudioPlayerTests,StudyGestureTests）'
+        description: '仅 scope=custom 时生效：逗号分隔的测试类名或类名/方法名'
         required: false
         default: ''
         type: string
@@ -149,7 +149,7 @@ jobs:
 
   execute:
     needs: plan
-    if: ${{ needs.plan.outputs.skip_xctest != 'true' }}
+    if: ${{ needs.plan.outputs.skip_xctest == 'false' }}
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -230,7 +230,7 @@ jobs:
             build/xctest-tests.json
             build/xctest-*.log
             build/test-destinations.txt
-            build/xctest-enumeration.txt
+            build/xctest-enumeration.json
           if-no-files-found: error
           retention-days: 14
 
@@ -256,17 +256,12 @@ jobs:
       PLAN_SKIP: ${{ needs.plan.outputs.skip_xctest }}
       SHARD_COUNT: ${{ needs.plan.outputs.shard_count }}
       PLAN_MATRIX: ${{ needs.plan.outputs.matrix }}
+      PARALLEL_WORKERS: ${{ needs.plan.outputs.workers }}
     steps:
-      # 先拒绝失败、取消或非法跳过，避免缺输出让下方验证步骤被静默跳过。
-      - name: 核对上游状态与矩阵输出
+      # 先拒绝失败的计划。下载后由共用脚本解析矩阵 JSON，逐项核对计划与上游状态。
+      - name: 检查上游计划
         run: |
           test "$PLAN_RESULT" = success
-          case "$PLAN_SCOPE:$PLAN_SKIP:$SHARD_COUNT:$PLAN_MATRIX:$EXECUTE_RESULT" in
-            full:false:1:'[1]':success|full:false:2:'[1,2]':success) ;;
-            smoke:true:0:'[]':skipped|incremental:false:1:'[1]':success|incremental:false:2:'[1,2]':success|custom:false:1:'[1]':success) ;;
-            *) printf '%s\n' 'XCTest 上游状态或矩阵不正确。' >&2; exit 1 ;;
-          esac
-
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TEST_SHA }}

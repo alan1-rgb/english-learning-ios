@@ -380,12 +380,7 @@ CORE_APP_TEST_FILES: frozenset[str] = frozenset({
 #   final class FooTests: XCTestCase {
 #   @MainActor class BarTests: XCTestCase, SomeProtocol {
 # 配合先剥离注释的文本，准确提取类名称与继承列表。
-_CLASS_DECL_RE = re.compile(
-    r"^\s*(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?\s+)*"
-    r"(?:(?:public|internal|private|fileprivate|open)\s+)?"
-    r"(?:final\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^{]+)",
-    re.MULTILINE,
-)
+_CLASS_DECL_RE = re.compile(r"\bclass\s+(\w+)\s*:\s*([^{}]+)\{")
 
 # 检查继承列表中是否出现独立的 XCTestCase 标识符（允许带模块前缀 XCTest.XCTestCase）
 _XCTESTCASE_SUPER_RE = re.compile(r"\b(?:XCTest\.)?XCTestCase\b")
@@ -422,96 +417,45 @@ def normalize_repo_path(raw: str) -> str:
     return cleaned.lstrip("/")
 
 
+class UnsupportedInventory(ValueError):
+    """源码超出静态清单支持范围；只有这种情况允许在派发前回退。"""
+
+
 def strip_swift_comments(source: str) -> str:
-    """移除 Swift 源码中的单行注释（//）与可嵌套块注释（/* ... */），保留字符串内容。
-
-    为什么要做这一步？
-    因为如果某个测试文件在注释里写了示例 `// class DummyTests: XCTestCase`，
-    直接做正则匹配会误提取一个不存在的类名，传给 xcodebuild -only-testing 后会导致构建或筛选异常。
-    保留换行符可以让行首锚点 `^` 继续正常工作。
-    """
-    result: List[str] = []
-    i = 0
-    n = len(source)
-    block_depth = 0
-    in_line_comment = False
-    in_string = False
-    in_multiline_string = False
-
-    while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-
-        # 处于单行注释中：直到遇到换行才结束
-        if in_line_comment:
-            if ch == "\n":
-                in_line_comment = False
-                result.append("\n")
-            i += 1
-            continue
-
-        # 处于块注释中：Swift 允许嵌套 /* /* ... */ */，因此用计数跟踪层级
-        if block_depth > 0:
-            if ch == "/" and nxt == "*":
-                block_depth += 1
-                i += 2
-            elif ch == "*" and nxt == "/":
-                block_depth -= 1
-                i += 2
-            else:
-                if ch == "\n":
-                    result.append("\n")
-                i += 1
-            continue
-
-        # 处于多行字符串 """ ... """ 中：直接原样跳过，不把里面的 // 或 /* 当成注释
-        if in_multiline_string:
-            if source[i : i + 3] == '"""':
-                in_multiline_string = False
-                result.append('"""')
-                i += 3
-            elif ch == "\\" and i + 1 < n:
-                result.append(source[i : i + 2])
-                i += 2
-            else:
-                result.append(ch)
-                i += 1
-            continue
-
-        # 处于普通字符串 "..." 中：处理转义字符，防止误判引号或注释符号
-        if in_string:
-            if ch == "\\" and i + 1 < n:
-                result.append(source[i : i + 2])
-                i += 2
-            elif ch == '"':
-                in_string = False
-                result.append(ch)
-                i += 1
-            else:
-                result.append(ch)
-                i += 1
-            continue
-
-        # 正常代码态：检查是否进入注释或字符串
-        if ch == "/" and nxt == "/":
-            in_line_comment = True
-            i += 2
-        elif ch == "/" and nxt == "*":
-            block_depth = 1
-            i += 2
-        elif source[i : i + 3] == '"""':
-            in_multiline_string = True
-            result.append('"""')
-            i += 3
-        elif ch == '"':
-            in_string = True
-            result.append(ch)
-            i += 1
+    """统一屏蔽注释和字符串，保留换行和标记间的空白，避免伪造声明。"""
+    token = re.compile(r'//|/\*|(#*)("""|")|#+/')
+    chunks = []
+    end = 0
+    while match := token.search(source, end):
+        start = match.start()
+        chunks.append(source[end:start])
+        end = match.end()
+        if match[0] == "//":
+            end = source.find("\n", end)
+            if end < 0:
+                end = len(source)
+        elif match[0] == "/*":
+            depth = 1
+            for marker in re.finditer(r'/\*|\*/', source[end:]):
+                depth += 1 if marker[0] == "/*" else -1
+                if not depth:
+                    end += marker.end()
+                    break
+            if depth:
+                raise UnsupportedInventory("Swift 块注释未闭合。")
+        elif match[2]:
+            # raw 字符串的结束引号和转义都必须带相同数量的 #。
+            closing, escape = match[2] + match[1], "\\" + match[1]
+            while end < len(source) and not source.startswith(closing, end):
+                end += len(escape) + 1 if source.startswith(escape, end) else 1
+            if end >= len(source):
+                raise UnsupportedInventory("Swift 字符串未闭合。")
+            end += len(closing)
         else:
-            result.append(ch)
-            i += 1
-
-    return "".join(result)
+            raise UnsupportedInventory("静态清单暂不支持 Swift raw regex。")
+        chunks.append(re.sub(r'[^\n]', ' ', source[start:end]))
+    chunks.append(source[end:])
+    return "".join(chunks)
 
 
 def extract_xctest_classes(swift_source: str) -> List[str]:
@@ -583,120 +527,87 @@ def all_known_test_classes(inventory: Dict[str, List[str]]) -> Set[str]:
     return classes
 
 
-class UnsupportedInventory(ValueError):
-    """源码超出静态清单支持范围；只有这种情况允许在派发前回退。"""
-
-
-def swift_code(source: str) -> str:
-    """统一屏蔽注释和字符串，保留换行和标记间的空白，避免伪造声明。"""
-    token = re.compile(r'//|/\*|(#*)("""|")|#+/')
-    chunks = []
-    end = 0
-    while match := token.search(source, end):
-        start = match.start()
-        chunks.append(source[end:start])
-        end = match.end()
-        if match[0] == "//":
-            end = source.find("\n", end)
-            if end < 0:
-                end = len(source)
-        elif match[0] == "/*":
-            depth = 1
-            for marker in re.finditer(r'/\*|\*/', source[end:]):
-                depth += 1 if marker[0] == "/*" else -1
-                if not depth:
-                    end += marker.end()
-                    break
-            if depth:
-                raise UnsupportedInventory("Swift 块注释未闭合。")
-        elif match[2]:
-            # raw 字符串的结束引号和转义都必须带相同数量的 #。
-            closing, escape = match[2] + match[1], "\\" + match[1]
-            while end < len(source) and not source.startswith(closing, end):
-                end += len(escape) + 1 if source.startswith(escape, end) else 1
-            if end >= len(source):
-                raise UnsupportedInventory("Swift 字符串未闭合。")
-            end += len(closing)
-        else:
-            raise UnsupportedInventory("静态清单暂不支持 Swift raw regex。")
-        chunks.append(re.sub(r'[^\n]', ' ', source[start:end]))
-    chunks.append(source[end:])
-    return "".join(chunks)
-
-
-_DECL = re.compile(r'\bclass\s+(\w+)\s*:\s*([^{}]+)\{')
-_METHOD = re.compile(r'\bfunc\s+(test\w*)\s*(\(\s*\)\s*(?:async\s*)?(?:throws\s*)?\{)?')
+# 先找出所有疑似测试入口，再验证签名。若只匹配合法签名，带参数的测试就会悄悄消失。
+_METHOD = re.compile(r'\bfunc\s+(`?test\w*`?)\s*(\(\s*\)\s*(?:async\s*)?(?:throws\s*)?\{)?')
 
 
 def scan_method_inventory(repo_root: Path) -> Dict[str, List[str]]:
-    """每份源码只扫描一次；仅记录顶层 XCTestCase 的直接无参实例方法。"""
+    """按作用域识别直接 XCTestCase 子类；不把方法内部的局部函数算入测试。"""
     methods: Dict[str, List[str]] = {}
+    # 子类即使没有声明新方法，也可能继承全部父类测试。父类可能在后面才读到，
+    # 因此收集继承关系，等所有文件都扫描完成后再判断是否存在间接继承。
+    parent_names: Set[str] = set()
     for path in sorted((repo_root / "Tests").rglob("*.swift")):
-        code = swift_code(path.read_text(encoding="utf-8"))
+        code = strip_swift_comments(path.read_text(encoding="utf-8"))
         if re.search(r'\bimport\s+Testing\b|@Test\b|\b(?:testInvocations|defaultTestSuite)\b', code):
             raise UnsupportedInventory(f"{path.name} 使用了不支持的测试入口。")
-        # 当前 scheme 是 Debug。已知 DEBUG 声明可用；未知条件下的声明不能猜测。
-        declarations = list(_DECL.finditer(code))
-        braces = list(re.finditer(r'[{}]', code))
-        opens = {}
-        stack = []
-        for brace in braces:
-            if brace[0] == '{':
-                stack.append(brace.start())
-            elif stack:
-                opens[stack.pop()] = (brace.start(), len(stack))
-            else:
-                raise UnsupportedInventory(f"{path.name} 的花括号不匹配。")
-        if stack:
-            raise UnsupportedInventory(f"{path.name} 的花括号不匹配。")
-        direct_positions = set()
-        for declaration in declarations:
+
+        # 保存每个左花括号的含义。只在进入测试类的第一层时收集方法；其他类型或
+        # extension 里的测试方法无法可靠分配给某一类，必须整体回退，不能仅漏掉它们。
+        classes = {}
+        for declaration in _CLASS_DECL_RE.finditer(code):
             name, inheritance = declaration.groups()
-            if not _XCTESTCASE_SUPER_RE.search(inheritance):
-                continue
-            start = declaration.end()
-            end, depth = opens[start - 1]
-            if depth or name in methods or not _SWIFT_IDENT_RE.fullmatch(name):
-                raise UnsupportedInventory(f"{path.name} 的测试类 {name} 嵌套、重名或无法识别。")
-            direct_positions.add(declaration.start())
-            body = code[start:end]
-            # 先略过类方法和其他成员的内部作用域，局部 func test… 不属于 XCTest。
-            for brace in reversed(braces):
-                if brace[0] == '{' and start <= brace.start() < end and opens[brace.start()][1] == 1:
-                    left, right = brace.start() - start + 1, opens[brace.start()][0] - start
-                    body = body[:left] + re.sub(r'[^\n]', ' ', body[left:right]) + body[right:]
-            found = []
-            for method in _METHOD.finditer(body):
-                prefix = body[max(body.rfind('\n', 0, method.start()), body.rfind('}', 0, method.start())) + 1:method.start()]
-                if not method[2] or re.search(r'\b(?:static|class|private|fileprivate)\b', prefix):
-                    raise UnsupportedInventory(f"{name}/{method[1]} 不是可确认的无参实例测试。")
-                direct_positions.add(start + method.start())
-                found.append(method[1])
-            if not found or len(found) != len(set(found)):
-                raise UnsupportedInventory(f"{name} 的测试方法为空或重名。")
-            methods[name] = sorted(found)
-        # 检查条件编译中的声明，允许方法体内部使用任何条件，但不猜未知分支里的用例。
-        position = 0
+            if _XCTESTCASE_SUPER_RE.search(inheritance):
+                classes[declaration.end() - 1] = name
+            else:
+                parent_names.add(inheritance.split(',')[0].strip().split('.')[-1])
+        type_opens = {m.end() - 1 for m in re.finditer(
+            r'\b(?:extension|class|struct|enum|actor|protocol)\s+\w+[^{}]*\{', code)}
+        stack = []
         conditions = []
-        for line in code.splitlines(keepends=True):
-            directive = re.match(r'\s*#(if|elseif|else|endif)\b(.*)', line)
-            if directive:
-                kind, condition = directive.groups()
-                if kind == "if":
-                    conditions.append(condition.strip() == "DEBUG")
-                elif kind == "endif":
+        current = None
+        member_start = 0
+        # 方法匹配只消费 func 和方法名，后面的 { 仍由同一遍扫描处理。
+        for token in re.finditer(r'#(?:if|elseif|else|endif)\b[^\n]*|[{}]|\bfunc\s+`?test\w*`?', code):
+            pos = token.start()
+            if token[0].startswith('#'):
+                directive = token[0].split()
+                if directive[0] == '#if':
+                    conditions.append(directive == ['#if', 'DEBUG'])
+                elif not conditions:
+                    raise UnsupportedInventory(f"{path.name} 条件编译不匹配。")
+                elif directive[0] == '#endif':
                     conditions.pop()
                 else:
                     conditions[-1] = False
-            elif conditions and not all(conditions) and any(position <= item < position + len(line) for item in direct_positions):
-                raise UnsupportedInventory(f"{path.name} 有无法判定的条件测试声明。")
-            position += len(line)
-        # 测试扩展或间接继承不能按这里的直接声明证明归属；真实枚举再独立证明覆盖。
-        if re.search(r'\bextension\s+\w+Tests\b[^{}]*\{\s*(?:@\w+\s+)*func\s+test', code):
-            raise UnsupportedInventory(f"{path.name} 使用了测试扩展。")
+            elif token[0] == '{':
+                if pos in classes:
+                    current = classes[pos]
+                    if stack or current in methods or not _SWIFT_IDENT_RE.fullmatch(current) or not all(conditions):
+                        raise UnsupportedInventory(f"{path.name} 的测试类 {current} 嵌套、重名或无法识别。")
+                    methods[current] = []
+                    member_start = pos + 1
+                stack.append(pos)
+            elif token[0] == '}':
+                if not stack:
+                    raise UnsupportedInventory(f"{path.name} 的花括号不匹配。")
+                stack.pop()
+                if not stack:
+                    current = None
+                elif len(stack) == 1:
+                    member_start = pos + 1
+            elif len(stack) == 1 and current:
+                method = _METHOD.match(code, pos)
+                prefix = code[member_start:pos]
+                if (not method[2] or not _SWIFT_IDENT_RE.fullmatch(method[1]) or not all(conditions)
+                        or re.search(r'\b(?:static|class|private|fileprivate)\s+(?:final\s+)?$|@objc\s*\(', prefix)):
+                    raise UnsupportedInventory(f"{current}/{method[1]} 不是可确认的无参实例测试。")
+                methods[current].append(method[1])
+            elif not stack or stack[-1] in type_opens:
+                raise UnsupportedInventory(f"{path.name} 无法确认 {token[0]} 的测试类。")
+        if stack or conditions:
+            raise UnsupportedInventory(f"{path.name} 作用域未闭合。")
+    if parent_names.intersection(methods):
+        raise UnsupportedInventory("存在间接继承 XCTestCase 的子类，不能只按直接声明分片。")
+    for name, found in methods.items():
+        if not found or len(found) != len(set(found)):
+            raise UnsupportedInventory(f"{name} 的测试方法为空或重名。")
+        found.sort()
     if not methods:
         raise UnsupportedInventory("未扫描到 XCTest 方法。")
     return methods
+
+
 def split_test_classes(classes: Set[str], method_counts: Dict[str, int], shard_count: int) -> List[List[str]]:
     """按方法估重稳定地将整类分片，确保各片互斥且完整覆盖输入范围。"""
     if shard_count not in (1, 2):
@@ -720,7 +631,7 @@ def prepare_shards(plan: dict, repo_root: Path, requested_shards: int, sha: str)
     """从本次源码生成方法级清单，并对当前执行范围确定性分片。"""
     scope = plan["scope"]
     plan.update(sha=sha, requested_shards=requested_shards, shard_count=1, matrix=[1],
-                shards=[], expected_ids=[], all_expected_ids=[], expected_shards=[], method_counts={})
+                shards=[], shard_weights=[], expected_ids=[], all_expected_ids=[], expected_shards=[], method_counts={})
     if scope == "smoke":
         plan.update(shard_count=0, matrix=[])
         return
@@ -730,12 +641,12 @@ def prepare_shards(plan: dict, repo_root: Path, requested_shards: int, sha: str)
     try:
         methods = scan_method_inventory(repo_root)
         selected = set(methods) if scope == "full" else set(plan["selected_test_classes"])
-        if not selected or not selected <= methods.keys() or set(methods) != all_known_test_classes(scan_test_inventory(repo_root)):
+        if not selected or not selected <= methods.keys() or len(methods) != plan["total_test_class_count"]:
             raise UnsupportedInventory("类清单与现有选测 inventory 不一致。")
     except UnsupportedInventory as exc:
         if scope == "custom":
             raise
-        plan.update(scope="full", selected_test_classes=[], selected_test_files=[], only_testing_args=[],
+        plan.update(scope="full", parallel_workers="1", selected_test_classes=[], selected_test_files=[], only_testing_args=[],
                     test_class_count=plan["total_test_class_count"], fallback_reason=str(exc))
         plan["reason"] += f" 静态清单不可用，回退单机无过滤全量：{exc}"
         return
@@ -763,7 +674,8 @@ def prepare_shards(plan: dict, repo_root: Path, requested_shards: int, sha: str)
         expected_ids=sorted(sum(expected_shards, [])), all_expected_ids=sorted(sum(ids_by_class.values(), [])),
         expected_shards=expected_shards, method_counts={name: len(methods[name]) for name in sorted(selected)},
     )
-    plan["reason"] += f" 静态估重（方法数，非耗时）：{[len(ids) for ids in expected_shards]}。"
+    plan["shard_weights"] = [len(ids) for ids in expected_shards]
+    plan["reason"] += f" 静态估重（方法数，非耗时）：{plan['shard_weights']}。"
 
 
 def parse_git_name_status_z(raw_output: str) -> List[ChangedEntry]:
@@ -952,7 +864,8 @@ def parse_custom_only_testing(
         # 兼容用户误贴了 `-only-testing:` 前缀的情况，便于操作但不放宽类名校验
         spec = token[len("-only-testing:") :] if token.startswith("-only-testing:") else token
         parts = spec.split("/")
-        if parts[0] == TEST_TARGET_NAME:
+        # EnglishLearningTests 也是一个真实类名。仅当后面跟类名或完整的类/方法时剥离 target。
+        if parts[0] == TEST_TARGET_NAME and (len(parts) >= 3 or (len(parts) == 2 and parts[1] in known_classes)):
             parts = parts[1:]
 
         if len(parts) == 1:
@@ -1004,7 +917,15 @@ def build_test_plan(
 
     返回值可直接序列化为 build/xctest-plan.json，并供下游写出参数文件与 Step Summary。
     """
-    inventory = scan_test_inventory(repo_root)
+    # 词法层面无法读取清单时也不能留下部分过滤。custom 不可扩大范围，直接报错；
+    # 其他模式由 prepare_shards 记录原因并安排一次无过滤全量。
+    try:
+        inventory = scan_test_inventory(repo_root)
+    except UnsupportedInventory as exc:
+        if mode == "custom":
+            raise
+        inventory = {}
+        diff_error = str(exc)
     known_classes = all_known_test_classes(inventory)
     total_class_count = len(known_classes)
 
@@ -1279,6 +1200,7 @@ def render_markdown_summary(plan: Dict[str, object]) -> str:
         "",
         f"- **生效范围 (`scope`)**：`{scope}`（触发模式：`{mode}`，并发模拟器：`{parallel_workers}`）",
         f"- **跳过 XCTest (`skip_xctest`)**：{skip_label}",
+        f"- **分片（请求 / 实际）**：{plan['requested_shards']} / {plan['shard_count']}",
         f"- **判定原因**：{reason}",
         f"- **变更文件数**：{len(changed_files)}",
         f"- **计划测试类数**：{test_class_count} / {total_class_count}",
@@ -1394,7 +1316,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--parallel-workers",
         default="1",
-        help="并发模拟器数量（用于摘要展示，默认 1）",
+        choices=("1", "2"),
+        help="单机并发模拟器数量（双片固定每片 1 个）",
     )
     parser.add_argument(
         "--plan-file",

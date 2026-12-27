@@ -141,8 +141,8 @@ run_suite() {
     enumerate)
       test "$SHARD_COUNT:$SHARD:$PARALLEL_WORKERS" = 2:1:1
       xcodebuild test-without-building "${common[@]}" -parallel-testing-enabled NO \
-        -enumerate-tests -test-enumeration-style flat -test-enumeration-format text \
-        -test-enumeration-output-path "$PWD/build/xctest-enumeration.txt"
+        -enumerate-tests -test-enumeration-style flat -test-enumeration-format json \
+        -test-enumeration-output-path "$PWD/build/xctest-enumeration.json"
       python3 -I Scripts/xctest_results.py enumerate
       return ;;
   esac

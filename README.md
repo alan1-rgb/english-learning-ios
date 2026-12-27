@@ -151,12 +151,10 @@ xcodebuild test \
 
 工作流：[`.github/workflows/ios-ipa.yml`](.github/workflows/ios-ipa.yml)。默认使用 `macos-26` runner，在日志中记录 Xcode / XcodeGen 版本，安装 XcodeGen 后从 `project.yml` 生成工程。
 
-- **XCTest 静态双片**：PR 和 IPA 的 XCTest 先从本次检出的 `Tests/` 源码生成 `expected_ids`，按方法数将完整测试类稳定分到最多两片；每片使用一个 worker 和独立 Simulator。执行后会把真实 `.xcresult` ID、SHA、片号及工具链写入 manifest，由 Linux 汇总逐项核对预期 ID 的互斥完整覆盖。零测试、失败、跳过、缺片、错 SHA 或工具链不一致都会失败。
-- **分片回退与产物**：静态扫描仅在派发前失败时回退为一次单机、无过滤 `full`，并把原因写进计划；执行阶段不自动补跑。`xctest-plan`、`xctest-results-{1,2}` 和 `xctest-manifest-{1,2}` 保留用于排查。纯文档变更只有在 `scope=smoke` 且 `skip_xctest=true` 时跳过 macOS XCTest。
-
-- **XCTest 静态双片**：PR 和 IPA 的 XCTest 先由 Linux 从本次检出的 `Tests/` 源码生成 `expected_ids`，按方法数将完整测试类稳定分到最多两片；每片只使用一个 worker 和独立 Simulator。执行后会把真实 `.xcresult` ID、SHA、片号及工具链写入 manifest，由 Linux 汇总逐项核对预期 ID 的互斥完整覆盖。零测试、失败、跳过、缺片、错 SHA 或工具链不一致都会失败，不会通过总数相等掩盖漏测。
-- **分片回退与产物**：静态扫描仅在派发前失败时回退为一次单机、无过滤 `full`，并把原因写进计划；执行阶段不自动补跑或重派。`xctest-plan`、`xctest-results-{1,2}` 和 `xctest-manifest-{1,2}` 保留用于排查。纯文档变更只有在 `scope=smoke` 且 `skip_xctest=true` 时跳过 macOS XCTest。
-
+- **PR 选测**：[iOS XCTest](.github/workflows/ios-tests.yml) 先在 Linux 校验工程和选择器。仅所有变更均可忽略、`scope=smoke` 且 `skip_xctest=true` 时跳过 macOS。增量只分选中的类；Core、工程、测试工作流（含 IPA）等变更走全量。至少两类默认分两片，单类保留单机过滤。PR 不会触发 IPA。
+- **手动 XCTest 与回滚**：手动默认 `full + shards=1` 无过滤，可显式选 `full + shards=2` 对照；`incremental` 和 `custom` 始终单机，`custom` 支持 `类名/方法名`。仓库变量 `PR_XCTEST_SHARDS`、`IPA_XCTEST_SHARDS` 各自默认 `2`，分别设为 `1` 即恢复 PR 单机选测或 IPA 单机全量，不关闭结果验收。未确认枚举兼容性时先用单机全量对照。
+- **双片验收**：按当前源码的方法数估重，整类分配给两台独立的 macOS runner，每台一个 worker、一个干净模拟器。片 1 在同一构建上无过滤枚举全库，再按片执行。Linux 汇总对照计划核验枚举、真实 `.xcresult` 方法 ID、SHA、片号和工具链。IPA 仅在全量验收成功后单独归档一次。
+- **回退与排查**：仅派发前清单不可靠时改为一次单机无过滤全量，原因见 `xctest-plan`；`custom` 输入无效直接失败。派发后枚举不符、零测试、跳过、失败、漏测、重复或缺片均阻断，不补跑。查看 `xctest-manifest-1/2` 小清单及 `xctest-results-1/2` 日志和结果包（单机为 `xctest-manifest-1`、`xctest-results`）。
 - **macOS runner 配置**：三个 macOS workflow（IPA、XCTest、Simulator 截图）的 job 都使用 `inputs.runner || vars.MACOS_RUNNER || 默认值`。可在仓库 Settings → Secrets and variables → Actions → Variables 中设置 `MACOS_RUNNER`，全局切换 runner 池；也可以在支持手动运行的 workflow 中临时选择 `macos-26`、`macos-26-intel`、`macos-15-intel` 或 `macos-15`。优先级是 **手动输入 `inputs.runner` > 仓库变量 `MACOS_RUNNER` > 各 workflow 默认值**；push/PR 触发时没有输入值，会自动回落到仓库变量或默认值。IPA 和截图默认值为 `macos-26`，XCTest 默认值为 `macos-15-intel`。
 - **设备与架构说明**：工程的 deployment target 是 iOS 16.0+，因此 iPhone 13 属于支持的真机型号；Simulator 截图手动运行时可将机型填写为 `iPhone 13`（前提是所选 runner 镜像提供该 runtime）。runner 使用 Intel 还是 arm64 不改变真机归档目标：Intel runner 打包出的 IPA 同样是 arm64 真机包，不是 Simulator 包。
 - **手动构建**：文件先合入默认分支 `main`，再进入 GitHub → Actions →「未签名 IPA 与 SideStore 分发」→ Run workflow，选择需要构建的分支。分支构建使用 `project.yml` 的 `MARKETING_VERSION`；手动选择 tag 时使用 tag 中的版本。两者都只上传 `unsigned-ipa` artifact，不发布 Release、不生成 source。
