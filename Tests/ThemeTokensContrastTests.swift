@@ -13,6 +13,31 @@ import XCTest
 /// - G5：验证 B1 绝对红线——既有 Speaker 10 对颜色与 `Radius(16/12/18)` 零变动，同时校验物理 1px 线宽、
 ///       Night Tinted HSB 乘数派生公式与 1.4 节亮度钳制/气泡前景反色保护。
 final class ThemeTokensContrastTests: XCTestCase {
+    /// 气泡文字守卫覆盖渐变端点和中点；平均亮度不能替代最差位置的实际对比度。
+    func testOutgoingBubbleGradientAndSecondaryTextPassWCAGAA() {
+        for theme in AppTheme.allCases {
+            let palette = Tokens.Theme.palette(for: theme)
+            let foreground = ChatBubbleSurface.outgoingForeground(palette: palette)
+            let start = palette.outgoingBubbleStart
+            let end = palette.outgoingBubbleEnd
+            let midpoint = ThemeColorSpec.fromRGB(
+                red: (start.red + end.red) / 2,
+                green: (start.green + end.green) / 2,
+                blue: (start.blue + end.blue) / 2
+            )
+            for background in [start, midpoint, end] {
+                XCTAssertGreaterThanOrEqual(
+                    foreground.contrastRatio(over: background), 4.5,
+                    "主题 \(theme.rawValue) 发出气泡渐变最差点必须达到 4.5:1"
+                )
+            }
+            XCTAssertGreaterThanOrEqual(
+                palette.textSecondary.contrastRatio(over: palette.incomingBubble), 4.5,
+                "主题 \(theme.rawValue) 接收气泡时间文字必须达到 4.5:1"
+            )
+        }
+    }
+
     // MARK: - G1：主按钮填充蓝与白字对比度守卫
 
     func testG1PrimaryFillWhiteTextContrastAcrossAllThemes() {
