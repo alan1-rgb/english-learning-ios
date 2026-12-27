@@ -28,7 +28,7 @@ on:
           - incremental
           - custom
       only_testing:
-        description: '仅 scope=custom 时生效：逗号分隔的测试类名（如 LessonAudioPlayerTests,StudyGestureTests）'
+        description: '仅 scope=custom 时生效：逗号分隔的测试类名或类名/方法名'
         required: false
         default: ''
         type: string
@@ -38,7 +38,7 @@ on:
         default: prebuilt
         options: [prebuilt, brew]
       shards:
-        description: '仅手动 full：2 片各用 1 个 worker；无同 SHA 基线时先跑单机全量'
+        description: '仅手动 full：2 片按静态方法清单分配，每片各用 1 个 worker'
         type: choice
         default: '1'
         options: ['1', '2']
@@ -66,12 +66,9 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
-      # 只有计划阶段需要读取以往成功运行的小清单，不需要任何写入权限。
-      actions: read
     outputs:
       matrix: ${{ steps.test_plan.outputs.matrix }}
+      shard_count: ${{ steps.test_plan.outputs.shard_count }}
       workers: ${{ steps.test_plan.outputs.workers }}
       scope: ${{ steps.test_plan.outputs.scope }}
       skip_xctest: ${{ steps.test_plan.outputs.skip_xctest }}
@@ -95,29 +92,7 @@ jobs:
           /tmp/scaffold-venv/bin/python -I Scripts/validate_scaffold.py .
 
       - name: 运行 XCTest 选择与分片单元测试
-        continue-on-error: true
         run: python3 -I -m unittest discover -s Scripts -p 'test_select_xctest_targets.py' -v
-
-      - name: 查找同一提交的无过滤全量基线
-        if: github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && inputs.shards == '2'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # 只查一次近期成功记录，不启动额外工作流；仅单机无过滤 full 才会上传这个名称。
-          # GitHub CLI 可能将未找到 artifact 作为非零退出，逐次试探时不能让缺少基线中断安全回退。
-          set +e
-          runs=$(gh run list --workflow ios-tests.yml --commit "$GITHUB_SHA" --status success \
-            --limit 10 --json databaseId --jq '.[].databaseId')
-          for run in $runs; do
-            candidate="$RUNNER_TEMP/baseline-$run"
-            if gh run download "$run" --name xctest-baseline --dir "$candidate" 2>/dev/null; then
-              mkdir -p "$RUNNER_TEMP/baseline"
-              cp "$candidate/manifest-1.json" "$RUNNER_TEMP/baseline/manifest-1.json"
-              printf '基线运行：%s\n' "$run" >> "$GITHUB_STEP_SUMMARY"
-              break
-            fi
-          done
-          set -e
 
       - name: 计算本次 XCTest 范围
         id: test_plan
@@ -127,13 +102,10 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           INPUT_SCOPE: ${{ inputs.scope || '' }}
           INPUT_ONLY_TESTING: ${{ inputs.only_testing || '' }}
-          REQUEST_SHARDS: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && inputs.shards == '2' }}
+          REQUEST_SHARDS: ${{ github.event_name == 'pull_request' && (vars.PR_XCTEST_SHARDS || '2') || inputs.shards || '1' }}
           PARALLEL_WORKERS: ${{ inputs.parallel_workers || '1' }}
         run: |
           mkdir -p build
-          # 增量即使因共享文件升级到 full，也不是显式手动 full，仍沿用原来的单机策略。
-          if [ "$REQUEST_SHARDS" = true ]; then PARALLEL_WORKERS=1; fi
-          printf 'workers=%s\n' "$PARALLEL_WORKERS" >> "$GITHUB_OUTPUT"
           SELECT_ARGS=(
             --repo-root .
             --plan-file build/xctest-plan.json
@@ -149,7 +121,7 @@ jobs:
             if [ -n "$PR_BASE_SHA" ] && ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
               git fetch --no-tags origin "$PR_BASE_SHA" || true
             fi
-            SELECT_ARGS+=(--mode auto --base-ref "$PR_BASE_SHA" --head-ref "$PR_HEAD_SHA")
+            SELECT_ARGS+=(--mode auto --base-ref "$PR_BASE_SHA" --head-ref "$PR_HEAD_SHA" --shards "$REQUEST_SHARDS")
           elif [ "$INPUT_SCOPE" = "incremental" ]; then
             if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
               git fetch --no-tags origin main:refs/remotes/origin/main || true
@@ -159,10 +131,7 @@ jobs:
             SELECT_ARGS+=(--mode custom --only-testing "$INPUT_ONLY_TESTING")
           else
             # workflow_dispatch 默认执行全量 XCTest
-            SELECT_ARGS+=(--mode full --head-ref "$GITHUB_SHA")
-            if [ "$REQUEST_SHARDS" = true ]; then
-              SELECT_ARGS+=(--shard-baseline "$RUNNER_TEMP/baseline/manifest-1.json")
-            fi
+            SELECT_ARGS+=(--mode full --head-ref "$GITHUB_SHA" --shards "$REQUEST_SHARDS")
           fi
 
           python3 -I Scripts/select_xctest_targets.py "${SELECT_ARGS[@]}"
@@ -178,10 +147,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # 第二阶段：正常只有一台 macOS，只有手动 full 通过清单校验才能展开到两片。
   execute:
     needs: plan
-    if: ${{ needs.plan.outputs.skip_xctest != 'true' }}
+    if: ${{ needs.plan.outputs.skip_xctest == 'false' }}
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -194,7 +162,7 @@ jobs:
       XCODEGEN_SOURCE: ${{ inputs.xcodegen_source || 'prebuilt' }}
       TEST_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       SHARD: ${{ matrix.shard }}
-      SHARDED: ${{ needs.plan.outputs.matrix == '[1,2]' }}
+      SHARD_COUNT: ${{ needs.plan.outputs.shard_count }}
       PARALLEL_WORKERS: ${{ needs.plan.outputs.workers }}
     steps:
       - uses: actions/checkout@v4
@@ -208,6 +176,10 @@ jobs:
           name: xctest-plan
           path: build
 
+      # 缺文件、片号或参数不符时，在安装工具前就失败，不占用额外测试时间。
+      - name: 核对计划、检出 SHA 与过滤参数
+        run: bash Scripts/run_xctest.sh check-inputs
+
       - name: 安装并校验 XcodeGen
         run: bash Scripts/run_xctest.sh install
 
@@ -219,51 +191,19 @@ jobs:
 
       - name: 创建干净的 iPhone Simulator
         id: simulator
-        run: |
-          # 模拟器准备单独计时，包括首次启动、枚举运行时和新建设备。
-          SECONDS=0
-          trap 'printf -- "- simulator：%s 秒\n" "$SECONDS" >> "$GITHUB_STEP_SUMMARY"' EXIT
-          xcodebuild -runFirstLaunch
-          mkdir -p build
-          xcrun simctl list --json > build/simulators.json
-          python3 -I - <<'PY'
-          import json
-          import os
-          import subprocess
-          from pathlib import Path
-
-          # 使用当前 SDK 对应的系统和兼容机型，避免 runner 更新后固定设备名失效。
-          def version(value):
-              parts = [int(part) for part in value.split('.')]
-              major, minor, patch = (parts + [0, 0])[:3]
-              return (major << 16) | (minor << 8) | patch
-
-          inventory = json.loads(Path('build/simulators.json').read_text())
-          sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-version'], text=True).strip()
-          for runtime in inventory['runtimes']:
-              if not runtime['isAvailable'] or '.iOS-' not in runtime['identifier'] or version(runtime['version']) != version(sdk):
-                  continue
-              devices = [device for device in inventory['devicetypes']
-                         if device['name'].startswith('iPhone')
-                         and device['minRuntimeVersion'] <= version(sdk) <= device['maxRuntimeVersion']]
-              if not devices:
-                  continue
-              # 新建设备没有历史登录凭据，单测不会恢复验收账号或访问真实后端。
-              identifier = subprocess.check_output([
-                  'xcrun', 'simctl', 'create', 'PR XCTest iPhone',
-                  devices[-1]['identifier'], runtime['identifier']
-              ], text=True).strip()
-              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-                  output.write(f'destination=platform=iOS Simulator,id={identifier}\n')
-              break
-          else:
-              raise SystemExit('没有可用的 iPhone Simulator，不能跳过 XCTest。')
-          PY
+        run: bash Scripts/run_xctest.sh simulator
 
       - name: 编译测试工程
         env:
           TEST_DESTINATION: ${{ steps.simulator.outputs.destination }}
         run: bash Scripts/run_xctest.sh build-for-testing
+
+      # 片 1 只枚举一次无过滤的完整构建，检查静态扫描没有漏掉 Xcode 发现的测试。
+      - name: 枚举并核对 Xcode 发现的全部测试
+        if: needs.plan.outputs.shard_count == '2' && matrix.shard == 1
+        env:
+          TEST_DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: bash Scripts/run_xctest.sh enumerate
 
       - name: 执行 XCTest
         id: xctest
@@ -276,73 +216,69 @@ jobs:
         run: bash Scripts/run_xctest.sh results
 
       - name: 保留 XCTest 结果
-        if: ${{ !cancelled() && steps.xctest.outcome != 'skipped' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           # 单机产物名不变；两片分别保存，某片失败时另一片也会完成并保留诊断。
-          name: ${{ env.SHARDED == 'true' && format('xctest-results-{0}', matrix.shard) || 'xctest-results' }}
+          name: ${{ needs.plan.outputs.shard_count == '2' && format('xctest-results-{0}', matrix.shard) || 'xctest-results' }}
           path: |
             build/XCTest.xcresult
             build/xctest-summary.json
             build/xctest-plan.json
             build/xctest-tools.json
             build/only-testing-args*.txt
-            build/manifest-*.json
+            build/xctest-tests.json
+            build/xctest-*.log
+            build/test-destinations.txt
+            build/xctest-enumeration.json
           if-no-files-found: error
           retention-days: 14
 
-      - name: 单独上传全量基线或分片清单
-        if: needs.plan.outputs.scope == 'full'
+      - name: 上传本片小清单供汇总验收
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.SHARDED == 'true' && format('xctest-manifest-{0}', matrix.shard) || 'xctest-baseline' }}
+          name: xctest-manifest-${{ matrix.shard }}
           path: build/manifest-${{ matrix.shard }}.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
 
-  # 固定检查名 test，避免矩阵编号影响分支保护。即便上游失败或跳过，也必须检查原因。
+  # 固定检查名 test，矩阵变化不影响分支保护。
   test:
     needs: [plan, execute]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      TEST_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PLAN_RESULT: ${{ needs.plan.result }}
+      EXECUTE_RESULT: ${{ needs.execute.result }}
+      PLAN_SCOPE: ${{ needs.plan.outputs.scope }}
+      PLAN_SKIP: ${{ needs.plan.outputs.skip_xctest }}
+      SHARD_COUNT: ${{ needs.plan.outputs.shard_count }}
+      PLAN_MATRIX: ${{ needs.plan.outputs.matrix }}
+      PARALLEL_WORKERS: ${{ needs.plan.outputs.workers }}
     steps:
-      - name: 确认计划与所有执行任务均成功
-        env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          EXECUTE_RESULT: ${{ needs.execute.result }}
-          SCOPE: ${{ needs.plan.outputs.scope }}
-          SKIP: ${{ needs.plan.outputs.skip_xctest }}
+      # 先拒绝失败的计划。下载后由共用脚本解析矩阵 JSON，逐项核对计划与上游状态。
+      - name: 检查上游计划
         run: |
           test "$PLAN_RESULT" = success
-          if [ "$SKIP" = true ] && [ "$SCOPE" = smoke ]; then
-            test "$EXECUTE_RESULT" = skipped
-          else
-            test "$SKIP" = false
-            test "$EXECUTE_RESULT" = success
-          fi
-
       - uses: actions/checkout@v4
-        if: needs.plan.outputs.matrix == '[1,2]'
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.TEST_SHA }}
           persist-credentials: false
-
       - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.matrix == '[1,2]'
         with:
           name: xctest-plan
           path: build
-
       - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.matrix == '[1,2]'
+        if: env.SHARD_COUNT != '0'
         with:
-          pattern: xctest-manifest-*
-          merge-multiple: true
+          name: xctest-manifest-1
           path: build
-
-      - name: 对照同一提交的全量基线逐项核对两片 ID 和工具链
-        if: needs.plan.outputs.matrix == '[1,2]'
-        env:
-          TEST_SHA: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        if: env.SHARD_COUNT == '2'
+        with:
+          name: xctest-manifest-2
+          path: build
+      - name: 按计划逐项核对真实用例 ID 和工具链
         run: python3 -I Scripts/xctest_results.py verify
