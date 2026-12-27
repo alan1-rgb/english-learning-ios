@@ -739,12 +739,21 @@ class StaticShardTests(unittest.TestCase):
 
     def test_enumeration_requires_unfiltered_suite(self) -> None:
         ids = self.plan["all_expected_ids"]
-        data = {"errors": [], "values": [{"tests": [f"EnglishLearningTests/{item}()" for item in ids]}]}
+        # 按 Xcode 16.4 的真实 flat 产物构造最小样本。即使本次增量只跑 A、B，
+        # 无过滤枚举仍要包含 C、D；颠倒顺序是为了确认比较依据是方法 ID 而不是输出顺序。
+        enabled = [{"identifier": f"EnglishLearningTests/{item}()"} for item in reversed(ids)]
+        suite = {"testPlan": "EnglishLearning", "disabledTests": [], "enabledTests": enabled}
+        data = {"errors": [], "values": [suite]}
         self.assertEqual(results.enumeration_ids(data, self.plan), ids)
-        for invalid in (dict(data, errors=["failed"]), dict(data, values=[]), dict(data, values=[{"tests": ids[:-1]}]),
-                        dict(data, values=[{"tests": ids + ids[:1]}])):
-            with self.assertRaises(ValueError):
+        for invalid in (dict(data, errors=["failed"]), dict(data, values=[]), dict(data, values=[suite, suite]),
+                        dict(data, values=[{"tests": ids}]), dict(data, values=[dict(suite, disabledTests=enabled[:1])])):
+            with self.subTest(data=invalid), self.assertRaises(ValueError):
                 results.enumeration_ids(invalid, self.plan)
+
+        # 缺少未选中的 D、重复方法或对象格式错误，都必须在执行前被发现。
+        for items in ([], enabled[1:], enabled + enabled[:1], ids, [{}], [{"identifier": None}]):
+            with self.subTest(enabled=items), self.assertRaises(ValueError):
+                results.enumeration_ids(dict(data, values=[dict(suite, enabledTests=items)]), self.plan)
 
     def test_gate_rejects_missing_duplicate_wrong_shard_and_wrong_tools(self) -> None:
         results.verify_shards(self.plan, self.reports, "same")

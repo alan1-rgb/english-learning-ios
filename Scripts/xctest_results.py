@@ -119,12 +119,23 @@ def check_inputs(plan: dict, env: dict, head: str) -> Path:
 
 def enumeration_ids(data: dict, plan: dict) -> list:
     """读取 flat JSON 的唯一测试计划；拒绝错误、空结果和未知布局，不从日志猜 ID。"""
+    if not isinstance(data, dict) or data.get("errors") != []:
+        raise ValueError("Xcode 枚举失败或缺少 errors 数组，请检查 xctest-enumeration.json。")
     values = data.get("values")
-    if (data.get("errors") or not isinstance(values, list) or len(values) != 1
-            or not isinstance(values[0], dict) or not isinstance(values[0].get("tests"), list)
-            or not all(isinstance(item, str) for item in values[0]["tests"])):
-        raise ValueError("Xcode 枚举报错或未返回唯一的 flat JSON 测试计划，请核对枚举产物。")
-    ids = sorted(normalize_id(item) for item in values[0]["tests"])
+    if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict):
+        raise ValueError("Xcode 枚举必须返回唯一的测试计划。")
+
+    # Xcode 16.4 的 flat 表示不按类嵌套，并不表示返回字符串数组。
+    # 每个启用的方法都是一个对象，identifier 形如 EnglishLearningTests/类名/test方法()。
+    suite = values[0]
+    if suite.get("disabledTests") != []:
+        # 本工程要求全库可执行；不能把被禁用的方法加进清单来凑齐数量，也不能悄悄忽略。
+        raise ValueError("Xcode 枚举包含禁用测试或缺少 disabledTests 数组。")
+    enabled = suite.get("enabledTests")
+    if not isinstance(enabled, list) or not all(
+            isinstance(item, dict) and isinstance(item.get("identifier"), str) for item in enabled):
+        raise ValueError("Xcode flat 枚举缺少 enabledTests 数组或其中的 identifier 字符串。")
+    ids = sorted(normalize_id(item["identifier"]) for item in enabled)
     compare_ids("Xcode 全库枚举", ids, plan["all_expected_ids"])
     compare_ids("Xcode 选中范围", project_ids(ids, sum(plan["shards"], [])), plan["expected_ids"])
     return ids
