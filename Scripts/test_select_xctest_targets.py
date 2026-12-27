@@ -145,7 +145,12 @@ class RepositoryConsistencyGuardTests(unittest.TestCase):
         self.assertIn("if: ${{ needs.plan.outputs.skip_xctest != 'true' }}", workflow_text)
         self.assertIn("\n  test:\n", workflow_text)
         self.assertIn("options: ['1', '2']", workflow_text)
-        self.assertIn("continue-on-error: true", workflow_text)
+        self.assertNotIn("continue-on-error: true", workflow_text)
+        self.assertIn("selected_test_classes", workflow_text)
+        self.assertIn("fromJSON(needs.plan.outputs.matrix)", workflow_text)
+        self.assertIn("needs: [plan, execute]", workflow_text)
+        self.assertNotIn("gh run download", workflow_text)
+        self.assertNotIn("actions: read", workflow_text)
         self.assertIn("ref: ${{ env.TEST_SHA }}", workflow_text)
         self.assertNotIn("ios-ipa.yml", workflow_text)
 
@@ -569,7 +574,11 @@ class XCTestResultManifestTests(unittest.TestCase):
 
     def test_shard_verification_rejects_missing_duplicate_and_mismatched_toolchain(self) -> None:
         tools = {"xcode": "16"}
-        plan = {"shards": [["A"], ["B"]], "head_ref": "same", "baseline_ids": ["A/test", "B/test"], "baseline_tools": tools}
+        plan = {
+            "shards": [["A"], ["B"]], "sha": "same",
+            "expected_ids": ["A/test", "B/test"],
+            "expected_shards": [["A/test"], ["B/test"]],
+        }
         reports = [
             {"shard": 1, "sha": "same", "tools": tools, "ids": ["A/test"], "total": 1},
             {"shard": 2, "sha": "same", "tools": tools, "ids": ["B/test"], "total": 1},
@@ -699,45 +708,32 @@ class CliEndToEndTests(unittest.TestCase):
         self.assertEqual(plan["scope"], "full")
         self.assertEqual(args_file.read_text(encoding="utf-8"), "")
 
-    def test_cli_shards_require_same_sha_unfiltered_baseline_and_write_separate_args(self) -> None:
-        """只有同 SHA 无过滤结果才分片；多类同文件按类拆开，full 参数文件保持为空。"""
-        inventory = selector.scan_test_inventory(ROOT)
-        classes = selector.all_known_test_classes(inventory)
-        identifiers = [f"{name}/test{index}" for index, name in enumerate(sorted(classes))]
-        baseline = {
-            "sha": "same-sha", "unfiltered": True, "total": len(identifiers),
-            "ids": identifiers, "tools": {"xcode": "16"},
-        }
-        shards = selector.split_full_suite(classes, baseline, "same-sha")
-        self.assertEqual(len(shards), 2)
-        self.assertTrue(all(shards))
-        self.assertFalse(set(shards[0]) & set(shards[1]))
-        self.assertEqual(set(shards[0]) | set(shards[1]), classes)
-        self.assertEqual(selector.split_full_suite(classes, baseline, "other-sha"), [])
-        self.assertEqual(selector.split_full_suite(classes, {key: value for key, value in baseline.items() if key != "tools"}, "same-sha"), [])
-        incomplete = {**baseline, "ids": identifiers[:-1], "total": len(identifiers) - 1}
-        self.assertEqual(selector.split_full_suite(classes, incomplete, "same-sha"), [])
-
-        baseline_file = self.work_dir / "baseline.json"
-        baseline_file.write_text(json.dumps(baseline), encoding="utf-8")
+    def test_cli_static_shards_generate_method_ids_and_separate_args(self) -> None:
+        """静态清单按当前源码生成真实方法 ID，并把整类稳定分到互斥分片。"""
         plan_file = self.work_dir / "xctest-plan.json"
         args_file = self.work_dir / "only-testing-args.txt"
         proc = self._run_cli([
-            "--mode", "full", "--head-ref", "same-sha", "--shard-baseline", str(baseline_file),
+            "--mode", "full", "--head-ref", "same-sha", "--shards", "2",
             "--plan-file", str(plan_file), "--args-file", str(args_file),
         ])
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         plan = json.loads(plan_file.read_text(encoding="utf-8"))
         self.assertEqual(plan["scope"], "full")
+        self.assertEqual(plan["shard_count"], 2)
         self.assertEqual(plan["only_testing_args"], [])
         self.assertEqual(args_file.read_text(encoding="utf-8"), "")
-        args_by_class = []
+        self.assertTrue(plan["expected_ids"])
+        self.assertEqual(sorted(sum(plan["expected_shards"], [])), sorted(plan["expected_ids"]))
+        self.assertFalse(set(plan["expected_shards"][0]) & set(plan["expected_shards"][1]))
         for index, names in enumerate(plan["shards"], start=1):
             path = args_file.with_name(f"only-testing-args-{index}.txt")
             lines = path.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(lines), len(names))
-            args_by_class.extend(line.rsplit("/", 1)[-1] for line in lines)
-        self.assertEqual(set(args_by_class), classes)
+            self.assertEqual(lines, [f"-only-testing:EnglishLearningTests/{name}" for name in names])
+
+        with self.assertRaises(ValueError):
+            selector.split_test_classes({"OnlyClass"}, {"OnlyClass": 1}, 0)
+        with self.assertRaises(ValueError):
+            selector.split_test_classes({"EmptyClass"}, {"EmptyClass": 0}, 2)
 
     def test_cli_invalid_custom_class_returns_nonzero(self) -> None:
         """custom 模式传入不存在的类名时，CLI 必须返回非 0 立即拦截。"""

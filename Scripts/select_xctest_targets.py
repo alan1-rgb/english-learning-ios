@@ -58,6 +58,7 @@ FORCE_FULL_FILES: frozenset[str] = frozenset({
     "Scripts/select_xctest_targets.py",
     "Scripts/xctest_results.py",
     "Scripts/run_xctest.sh",
+    ".github/workflows/ios-ipa.yml",
     "Tests/MockURLProtocol.swift",
 })
 
@@ -92,7 +93,6 @@ ROOT_MARKDOWN_EXTENSIONS: Tuple[str, ...] = (
 IGNORED_FILES: frozenset[str] = frozenset({
     "README.md",
     ".gitignore",
-    ".github/workflows/ios-ipa.yml",
     ".github/workflows/ios-simulator-screenshot.yml",
     "Scripts/capture_simulator_screenshots.py",
     "Scripts/generate_assets.py",
@@ -581,59 +581,187 @@ def all_known_test_classes(inventory: Dict[str, List[str]]) -> Set[str]:
     return classes
 
 
-def split_full_suite(classes: Set[str], baseline: dict, sha: str) -> List[List[str]]:
-    """只拆同一提交真实跑过的无过滤全量。空列表表示维持原来的单机全量。"""
-    if (not sha or baseline.get("sha") != sha or baseline.get("unfiltered") is not True
-            or not isinstance(baseline.get("tools"), dict) or not baseline["tools"]):
-        return []
-    ids = baseline["ids"]
-    if len(classes) < 2 or len(ids) != baseline["total"] or len(ids) != len(set(ids)):
-        return []
-
-    # 文件名和测试类不是一一对应的。用实际方法 ID 反查类名，静态扫描漏类也不冒险分片。
-    counts = {name: 0 for name in classes}
-    for identifier in ids:
-        name, _, method = identifier.partition("/")
-        if name not in classes or not method:
-            return []
-        counts[name] += 1
-    if not all(counts.values()):
-        return []
-
-    # 优先用 xcresult 里各类的实测秒数。旧版 Xcode 缺耗时字段时，改用真实方法数估重。
-    durations = baseline.get("durations", {})
-    weights = {name: durations.get(name) or counts[name] for name in classes}
-    shards = [[], []]
-    loads = [0.0, 0.0]
-    for name in sorted(classes, key=lambda key: (-weights[key], key)):
-        lighter = 0 if loads[0] <= loads[1] else 1
-        shards[lighter].append(name)
-        loads[lighter] += weights[name]
-    left, right = map(set, shards)
-    if not left or not right or left & right or left | right != classes:
-        return []
-    return shards
+class UnsupportedInventory(ValueError):
+    """源码超出静态清单支持范围；只有这种情况允许在派发前回退。"""
 
 
-def prepare_shards(plan: dict, repo_root: Path, baseline_file: Path) -> None:
-    """只在手动 full 调用。基线缺失、损坏或不匹配时本轮自己建立基线，不跑残缺的过滤集。"""
-    if plan["mode"] != "full" or plan["parallel_workers"] != "1":
-        raise ValueError("两片实验只支持手动 full 且 parallel_workers=1。")
-    inventory = scan_test_inventory(repo_root)
-    classes = all_known_test_classes(inventory)
-    try:
-        baseline = json.loads(baseline_file.read_text(encoding="utf-8"))
-        shards = split_full_suite(classes, baseline, plan["head_ref"])
-    except (OSError, ValueError, KeyError, AttributeError, TypeError):
-        shards = []
-    if not shards or len(classes) != sum(map(len, inventory.values())):
-        plan["reason"] += " 无可信同 SHA 基线或类清单，本次回退单机无过滤全量。"
+def swift_code(source: str) -> str:
+    """统一屏蔽注释和字符串，保留换行和标记间的空白，避免伪造声明。"""
+    token = re.compile(r'//|/\*|(#*)("""|")|#+/')
+    chunks = []
+    end = 0
+    while match := token.search(source, end):
+        start = match.start()
+        chunks.append(source[end:start])
+        end = match.end()
+        if match[0] == "//":
+            end = source.find("\n", end)
+            if end < 0:
+                end = len(source)
+        elif match[0] == "/*":
+            depth = 1
+            for marker in re.finditer(r'/\*|\*/', source[end:]):
+                depth += 1 if marker[0] == "/*" else -1
+                if not depth:
+                    end += marker.end()
+                    break
+            if depth:
+                raise UnsupportedInventory("Swift 块注释未闭合。")
+        elif match[2]:
+            # raw 字符串的结束引号和转义都必须带相同数量的 #。
+            closing, escape = match[2] + match[1], "\\" + match[1]
+            while end < len(source) and not source.startswith(closing, end):
+                end += len(escape) + 1 if source.startswith(escape, end) else 1
+            if end >= len(source):
+                raise UnsupportedInventory("Swift 字符串未闭合。")
+            end += len(closing)
+        else:
+            raise UnsupportedInventory("静态清单暂不支持 Swift raw regex。")
+        chunks.append(re.sub(r'[^\n]', ' ', source[start:end]))
+    chunks.append(source[end:])
+    return "".join(chunks)
+
+
+_DECL = re.compile(r'\bclass\s+(\w+)\s*:\s*([^{}]+)\{')
+_METHOD = re.compile(r'\bfunc\s+(test\w*)\s*(\(\s*\)\s*(?:async\s*)?(?:throws\s*)?\{)?')
+
+
+def scan_method_inventory(repo_root: Path) -> Dict[str, List[str]]:
+    """每份源码只扫描一次；仅记录顶层 XCTestCase 的直接无参实例方法。"""
+    methods: Dict[str, List[str]] = {}
+    for path in sorted((repo_root / "Tests").rglob("*.swift")):
+        code = swift_code(path.read_text(encoding="utf-8"))
+        if re.search(r'\bimport\s+Testing\b|@Test\b|\b(?:testInvocations|defaultTestSuite)\b', code):
+            raise UnsupportedInventory(f"{path.name} 使用了不支持的测试入口。")
+        # 当前 scheme 是 Debug。已知 DEBUG 声明可用；未知条件下的声明不能猜测。
+        declarations = list(_DECL.finditer(code))
+        braces = list(re.finditer(r'[{}]', code))
+        opens = {}
+        stack = []
+        for brace in braces:
+            if brace[0] == '{':
+                stack.append(brace.start())
+            elif stack:
+                opens[stack.pop()] = (brace.start(), len(stack))
+            else:
+                raise UnsupportedInventory(f"{path.name} 的花括号不匹配。")
+        if stack:
+            raise UnsupportedInventory(f"{path.name} 的花括号不匹配。")
+        direct_positions = set()
+        for declaration in declarations:
+            name, inheritance = declaration.groups()
+            if not _XCTESTCASE_SUPER_RE.search(inheritance):
+                continue
+            start = declaration.end()
+            end, depth = opens[start - 1]
+            if depth or name in methods or not _SWIFT_IDENT_RE.fullmatch(name):
+                raise UnsupportedInventory(f"{path.name} 的测试类 {name} 嵌套、重名或无法识别。")
+            direct_positions.add(declaration.start())
+            body = code[start:end]
+            # 先略过类方法和其他成员的内部作用域，局部 func test… 不属于 XCTest。
+            for brace in reversed(braces):
+                if brace[0] == '{' and start <= brace.start() < end and opens[brace.start()][1] == 1:
+                    left, right = brace.start() - start + 1, opens[brace.start()][0] - start
+                    body = body[:left] + re.sub(r'[^\n]', ' ', body[left:right]) + body[right:]
+            found = []
+            for method in _METHOD.finditer(body):
+                prefix = body[max(body.rfind('\n', 0, method.start()), body.rfind('}', 0, method.start())) + 1:method.start()]
+                if not method[2] or re.search(r'\b(?:static|class|private|fileprivate)\b', prefix):
+                    raise UnsupportedInventory(f"{name}/{method[1]} 不是可确认的无参实例测试。")
+                direct_positions.add(start + method.start())
+                found.append(method[1])
+            if not found or len(found) != len(set(found)):
+                raise UnsupportedInventory(f"{name} 的测试方法为空或重名。")
+            methods[name] = sorted(found)
+        # 检查条件编译中的声明，允许方法体内部使用任何条件，但不猜未知分支里的用例。
+        position = 0
+        conditions = []
+        for line in code.splitlines(keepends=True):
+            directive = re.match(r'\s*#(if|elseif|else|endif)\b(.*)', line)
+            if directive:
+                kind, condition = directive.groups()
+                if kind == "if":
+                    conditions.append(condition.strip() == "DEBUG")
+                elif kind == "endif":
+                    conditions.pop()
+                else:
+                    conditions[-1] = False
+            elif conditions and not all(conditions) and any(position <= item < position + len(line) for item in direct_positions):
+                raise UnsupportedInventory(f"{path.name} 有无法判定的条件测试声明。")
+            position += len(line)
+        # 测试扩展或间接继承不能按这里的直接声明证明归属；真实枚举再独立证明覆盖。
+        if re.search(r'\bextension\s+\w+Tests\b[^{}]*\{\s*(?:@\w+\s+)*func\s+test', code):
+            raise UnsupportedInventory(f"{path.name} 使用了测试扩展。")
+    if not methods:
+        raise UnsupportedInventory("未扫描到 XCTest 方法。")
+    return methods
+def split_test_classes(classes: Set[str], method_counts: Dict[str, int], shard_count: int) -> List[List[str]]:
+    """按方法估重稳定地将整类分片，确保各片互斥且完整覆盖输入范围。"""
+    if shard_count not in (1, 2):
+        raise ValueError("--shards 只能是 1 或 2。")
+    if not classes or any(method_counts.get(name, 0) <= 0 for name in classes):
+        raise ValueError("测试类清单为空或存在没有测试方法的类，拒绝生成可能空跑的计划。")
+    if shard_count == 1:
+        return [sorted(classes)]
+    if len(classes) < 2:
+        return [sorted(classes)]
+    shards: List[List[str]] = [[] for _ in range(shard_count)]
+    loads = [0] * shard_count
+    for name in sorted(classes, key=lambda key: (-method_counts[key], key)):
+        index = min(range(shard_count), key=lambda item: (loads[item], item))
+        shards[index].append(name)
+        loads[index] += method_counts[name]
+    return [sorted(names) for names in shards]
+
+
+def prepare_shards(plan: dict, repo_root: Path, requested_shards: int, sha: str) -> None:
+    """从本次源码生成方法级清单，并对当前执行范围确定性分片。"""
+    scope = plan["scope"]
+    plan.update(sha=sha, requested_shards=requested_shards, shard_count=1, matrix=[1],
+                shards=[], expected_ids=[], all_expected_ids=[], expected_shards=[], method_counts={})
+    if scope == "smoke":
+        plan.update(shard_count=0, matrix=[])
         return
-    # 不改 full 的 selected_test_classes 和 only_testing_args；只有实验矩阵才读取额外参数文件。
-    plan["shards"] = shards
-    plan["baseline_ids"] = sorted(baseline["ids"])
-    plan["baseline_tools"] = baseline["tools"]
-    plan["reason"] = f"手动 full 两片实验，按同 SHA 基线的 {len(baseline['ids'])} 个测试 ID 验收。"
+    if scope == "full" and requested_shards == 1:
+        # 单机全量不加过滤，也不依赖静态清单；可作为工具链对照和回滚。
+        return
+    try:
+        methods = scan_method_inventory(repo_root)
+        selected = set(methods) if scope == "full" else set(plan["selected_test_classes"])
+        if not selected or not selected <= methods.keys() or set(methods) != all_known_test_classes(scan_test_inventory(repo_root)):
+            raise UnsupportedInventory("类清单与现有选测 inventory 不一致。")
+    except UnsupportedInventory as exc:
+        if scope == "custom":
+            raise
+        plan.update(scope="full", selected_test_classes=[], selected_test_files=[], only_testing_args=[],
+                    test_class_count=plan["total_test_class_count"], fallback_reason=str(exc))
+        plan["reason"] += f" 静态清单不可用，回退单机无过滤全量：{exc}"
+        return
+    shards = split_test_classes(selected, {name: len(methods[name]) for name in selected},
+                                1 if scope == "custom" else requested_shards)
+    ids_by_class = {name: [f"{name}/{method}" for method in items] for name, items in methods.items()}
+    expected_shards = [sorted(identifier for name in names for identifier in ids_by_class[name]) for names in shards]
+    if scope == "custom":
+        # 按原过滤粒度展开。指定单方法并不授权执行整个类。
+        expected = set()
+        for argument in plan["only_testing_args"]:
+            identifier = argument.removeprefix(f"-only-testing:{TEST_TARGET_NAME}/")
+            name, slash, _ = identifier.partition("/")
+            if slash and identifier not in ids_by_class[name]:
+                raise ValueError(f"未知 XCTest 方法：{identifier}")
+            expected.update([identifier] if slash else ids_by_class[name])
+        expected_shards = [sorted(expected)]
+    if len(shards) == 1 and scope == "full":
+        # 全库只有一个类时也不需要为单机加过滤。
+        return
+    if len(shards) == 2:
+        plan["parallel_workers"] = "1"
+    plan.update(
+        shards=shards, shard_count=len(shards), matrix=list(range(1, len(shards) + 1)),
+        expected_ids=sorted(sum(expected_shards, [])), all_expected_ids=sorted(sum(ids_by_class.values(), [])),
+        expected_shards=expected_shards, method_counts={name: len(methods[name]) for name in sorted(selected)},
+    )
+    plan["reason"] += f" 静态估重（方法数，非耗时）：{[len(ids) for ids in expected_shards]}。"
 
 
 def parse_git_name_status_z(raw_output: str) -> List[ChangedEntry]:
@@ -1068,7 +1196,7 @@ def build_test_plan(
     # 全部变更均命中忽略列表（纯文档资产或非 XCTest 工具）→ 进入 scope=smoke 并跳过 XCTest
     # 说明：相比之前在 macOS 上仍需执行 xcodegen + 模拟器 + 编译全量工程来跑 1 个测试类，
     # 跳过 XCTest 可让纯文档 PR 在前置静态校验通过后立即完成，省掉 20+ 分钟 macOS runner 耗时。
-    if not selected_classes and ignored_files:
+    if all(_is_ignored_path(path) for entry in changed_entries for path in entry.all_paths()):
         unique_ignored_count = len(set(ignored_files))
         return make_plan(
             scope="smoke",
@@ -1203,8 +1331,10 @@ def write_github_outputs(
     single_line_reason = " ".join(str(plan["reason"]).splitlines()).strip()
     pairs = {
         "scope": str(plan["scope"]),
-        # 动态矩阵：只有通过基线核对后才返回两个编号，PR 或回退时始终只有一台机器。
-        "matrix": "[1,2]" if plan.get("shards") else "[1]",
+        # 显式输出片数；smoke 为 0，执行 job 由 if 跳过后再展开矩阵。
+        "matrix": json.dumps(plan["matrix"], separators=(",", ":")),
+        "shard_count": str(plan["shard_count"]),
+        "workers": str(plan["parallel_workers"]),
         # 布尔值统一输出小写 true/false，方便 GitHub Actions 表达式直接比较
         "skip_xctest": "true" if plan.get("skip_xctest") else "false",
         "test_class_count": str(plan["test_class_count"]),
@@ -1256,8 +1386,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="仅 --mode custom 时生效：逗号分隔的 XCTestCase 类名列表",
     )
     parser.add_argument(
-        "--shard-baseline", type=Path,
-        help="仅手动 full 两片实验传入：同 SHA 的无过滤测试清单路径，缺失时先建单机基线",
+        "--shards", type=int, choices=(1, 2), default=1,
+        help="请求 1 或 2 个静态 XCTest 分片；按本次源码的方法清单生成",
     )
     parser.add_argument(
         "--parallel-workers",
@@ -1327,8 +1457,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             head_ref=args.head_ref,
             parallel_workers=args.parallel_workers,
         )
-        if args.shard_baseline is not None:
-            prepare_shards(plan, repo_root, args.shard_baseline)
+        # diff 的目标引用和实际检出必须相同，避免给其他 SHA 的源码贴错标签。
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True).strip()
+        if args.head_ref not in ("HEAD", sha):
+            raise ValueError("--head-ref 与当前检出 SHA 不一致。")
+        prepare_shards(plan, repo_root, args.shards, sha)
     except ValueError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
@@ -1346,7 +1479,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args_text = "\n".join(only_testing_args) + ("\n" if only_testing_args else "")
     args.args_file.write_text(args_text, encoding="utf-8")
     # 每片独立写入文件，避免在 shell 中拼接参数或误读原本为空的 full 参数文件。
-    for index, names in enumerate(plan.get("shards", []), start=1):
+    for index, names in enumerate(plan["shards"] if plan["shard_count"] == 2 else [], start=1):
         path = args.args_file.with_name(f"only-testing-args-{index}.txt")
         path.write_text("".join(f"-only-testing:{TEST_TARGET_NAME}/{name}\n" for name in names), encoding="utf-8")
 
