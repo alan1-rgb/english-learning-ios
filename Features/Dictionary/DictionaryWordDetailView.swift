@@ -298,6 +298,46 @@ struct WordDetailSection<Content: View>: View {
     }
 }
 
+extension Binding where Value == Bool {
+    /// 只把这个绑定交给详情卡的外层开关。读取时始终问原来的 @State，
+    /// 连点反向时直接改目标，不另存展开进度，也不等上一段动画结束再写回。
+    func wordDetailExpansion(reduceMotion: Bool) -> Binding<Bool> {
+        Binding(get: { wrappedValue }, set: { expanded, transaction in
+            // 重复写同一状态不算开合，也不启动新事务。
+            guard expanded != wrappedValue else { return }
+            // 替换控件这次写入携带的动画，而不是在它外面再套一层动画。
+            // 先尊重上游禁动；显式选定动画后再锁住事务，防止隐式动画覆盖它。
+            var update = transaction
+            update.animation = AppMotionPolicy.resolvedAnimation(
+                Tokens.Motion.cardExpand, reduceMotion: reduceMotion || transaction.disablesAnimations
+            )
+            update.disablesAnimations = true
+            self.transaction(update).wrappedValue = expanded
+        })
+    }
+}
+
+/// 词典和生词详情共用原生折叠控件，标题的点击和辅助功能仍由系统处理。
+/// 每张卡的开关由调用方持有；内层展开、异步补字和字号变化都不会写外层绑定。
+struct WordDetailDisclosureCard<Content: View>: View {
+    @Environment(\.appPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let title: LocalizedStringKey
+    @Binding var isExpanded: Bool
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        DisclosureGroup(title, isExpanded: $isExpanded.wordDetailExpansion(reduceMotion: reduceMotion)) {
+            content().padding(.top, Tokens.Spacing.xs)
+        }
+        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
+        .foregroundStyle(palette.textPrimary.color)
+        // 标题留在上方，正文向下撑开同一张卡。背景、边光共用布局尺寸和一次内距，
+        // 不单独缩放文字或给背景再挂动画，收起时也不需要延迟移除另一层背景。
+        .glassCard()
+    }
+}
+
 /// 词形变化折叠卡片：按原型默认收起，展开后显示结构化词形及原始词形数据。
 struct WordDetailFormsCard: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
@@ -307,7 +347,7 @@ struct WordDetailFormsCard: View {
     @State private var isExpanded = false
 
     var body: some View {
-        DisclosureGroup("词形变化", isExpanded: $isExpanded) {
+        WordDetailDisclosureCard(title: "词形变化", isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                 ForEach(Array(forms.enumerated()), id: \.offset) { _, form in
                     HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
@@ -329,11 +369,7 @@ struct WordDetailFormsCard: View {
                 }
                 .font(.footnote)
             }
-            .padding(.top, Tokens.Spacing.xs)
         }
-        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-        .foregroundStyle(palette.textPrimary.color)
-        .glassCard()
         .accessibilityIdentifier("word.detail.forms")
     }
 }
@@ -350,7 +386,7 @@ private struct WordDetailMoreCard: View {
     @State private var isExpanded = false
 
     var body: some View {
-        DisclosureGroup("词条信息与更多设置", isExpanded: $isExpanded) {
+        WordDetailDisclosureCard(title: "词条信息与更多设置", isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
                 VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                     ForEach(metadata) { field in
@@ -370,11 +406,7 @@ private struct WordDetailMoreCard: View {
                 DictionaryDetailAccentPicker(preferences: preferences, onChange: onAccentChange)
                 DictionaryCollectionView(model: collection, showsSourceFavorite: false)
             }
-            .padding(.top, Tokens.Spacing.xs)
         }
-        .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-        .foregroundStyle(palette.textPrimary.color)
-        .glassCard()
         .accessibilityIdentifier("word.detail.more")
     }
 }

@@ -140,8 +140,15 @@ final class NotebookModelTests: XCTestCase {
         await model.refresh()
         let word = try XCTUnwrap(model.words.first)
         model.selectedWord = word
+        // 详情仍停在原词条时，收藏回包只更新个人状态。两张折叠卡的词条身份和
+        // 展示数据不能因替换整行模型而改变，否则用户正在阅读的内容会被换掉。
+        let original = word.dictionaryWord
         await model.perform(.unfavorite, word: word)
-        XCTAssertFalse(try XCTUnwrap(model.selectedWord).favorite)
+        let refreshed = try XCTUnwrap(model.selectedWord)
+        XCTAssertFalse(refreshed.favorite)
+        XCTAssertEqual(refreshed.dictionaryWord.id, original.id)
+        XCTAssertEqual(refreshed.dictionaryWord.forms, original.forms)
+        XCTAssertEqual(refreshed.dictionaryWord.metadata, original.metadata)
         XCTAssertEqual(model.words.first?.status, .paused, "取消收藏不擅自恢复暂停；暂停词仍归生词")
         await model.perform(.favorite, word: word)
         XCTAssertTrue(try XCTUnwrap(model.selectedWord).favorite)
