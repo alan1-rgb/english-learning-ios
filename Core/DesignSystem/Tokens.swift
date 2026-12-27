@@ -128,14 +128,13 @@ enum Tokens {
     enum Motion {
         // MARK: - 方案 B 弹簧体系（精确对齐合并版第 3.1 / 3.2 / C5 / 6.2 节，全部兼容 iOS 16.0+ 公开 API）
 
-        /// 通用稳重弹簧（既有兼容保留）：适用于开关、折叠区、建议展开与常规状态过渡。
-        static let springResponse: Double = 0.35
-        static let springDampingFraction: Double = 0.85
-        static let standardSpec = SpringSpec(
-            response: springResponse,
-            dampingFraction: springDampingFraction
-        )
+        /// 通用稳重弹簧：适用于开关、建议展开时的主动定位与常规状态过渡。
+        static let standardSpec = SpringSpec(response: 0.35, dampingFraction: 0.85)
         static let standard = standardSpec.animation
+
+        // 旧接口仍可单独读取响应和阻尼，但数值只在 standardSpec 里填写一次，避免新旧入口不一致。
+        static let springResponse = standardSpec.response
+        static let springDampingFraction = standardSpec.dampingFraction
 
         /// 临界阻尼零过冲弹簧（0.28 / 1.0）：适用于按钮按压、分段切换、筛选切态与状态保存即时反馈。
         static let snappySpec = SpringSpec(response: 0.28, dampingFraction: 1.0)
@@ -149,14 +148,16 @@ enum Tokens {
         static let trackingSpec = SpringSpec(response: 0.08, dampingFraction: 0.85, isInteractive: true)
         static let tracking = trackingSpec.animation
 
-        // 仅调整底栏指示器。response 是弹簧响应参数，不是保证动画在 0.40 秒结束的计时器；
-        // 加大阻尼可减少快速改选时的过冲，最终边界仍由每帧的几何约束保证。
-        static let tabSelectionSpec = SpringSpec(response: 0.40, dampingFraction: 0.88)
+        // 两个角色只共用一份不可变的物理参数，不共享选中项、展开状态或布局尺寸。
+        // 页面仍按用途选用各自的动画，以后只改其中一种手感时，不必让另一个角色跟着变。
+        private static let selectionAndExpansionSpec = SpringSpec(response: 0.40, dampingFraction: 0.88)
+
+        /// 仅驱动底栏指示器。response 不是动画结束计时器，快速改选时仍要逐帧限制指示器边界。
+        static let tabSelectionSpec = selectionAndExpansionSpec
         static let tabSelection = tabSelectionSpec.animation
 
-        /// 大卡片展开与回位弹簧（等价 iOS 17 `duration: 0.40, bounce: 0.12` → `0.40 / 0.88`）：
-        /// 用于 `AppUndoToast` 弹入滑出、查词大面板与锁定录音工具条展开。
-        static let cardExpandSpec = SpringSpec.fromDurationBounce(duration: 0.40, bounce: 0.12)
+        /// 卡片展开与回位、撤销 Toast 进出。保留原来 duration 0.40、bounce 0.12 换算后的手感。
+        static let cardExpandSpec = selectionAndExpansionSpec
         static let cardExpand = cardExpandSpec.animation
 
         /// 高刚度大阻尼形变弹簧（0.38 / 0.86，近似原规范 `0.42s, damping: 104.0`）：
