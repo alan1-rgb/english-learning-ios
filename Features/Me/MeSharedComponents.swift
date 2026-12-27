@@ -136,11 +136,9 @@ struct SpeakerGroupRow: View {
 
 /// 分组卡片内的行间细分隔线：左侧缩进对齐文字起始位置（行内距 + 图标块 + 图文间距）。
 struct SpeakerGroupDivider: View {
-    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
-    @Environment(\.appPalette) private var palette
+    // 线条由 AppHairline 按屏幕倍率换算，外层仍占 1pt，避免改变整组高度。
     var body: some View {
-        Rectangle()
-            .fill(palette.border.color)
+        AppHairline()
             .frame(height: 1)
             .padding(.leading, Tokens.CompactList.textInset)
     }
@@ -220,7 +218,7 @@ struct SpeakerEmptyCard<ActionContent: View>: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, Tokens.Spacing.xl)
         .padding(.horizontal, Tokens.Spacing.md)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .glassContentBackground(.card)
     }
 }
 

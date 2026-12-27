@@ -760,6 +760,7 @@ struct StudyView: View {
             .transition(reduceMotion ? .identity : .studyCardTurn(direction: model.navigationDirection))
         } else if model.isLoading {
             AppStateView.loading(message: "正在读取学习队列…")
+                .glassStateCard()
         } else if model.isComplete {
             if model.isOfflineMode && model.pendingReviewCount > 0 {
                 AppStateView.empty(
@@ -770,6 +771,7 @@ struct StudyView: View {
                 ) {
                     Task { await model.syncPendingReviewsManually() }
                 }
+                .glassStateCard()
                 .accessibilityIdentifier("study.complete")
             } else {
                 AppStateView.empty(
@@ -777,6 +779,7 @@ struct StudyView: View {
                     title: model.scope == .due ? "当前没有到期卡片" : "当前队列已完成",
                     message: "休息一下，稍后回来巩固记忆。"
                 )
+                .glassStateCard()
                 .accessibilityIdentifier("study.complete")
             }
         } else if model.hasLoaded {
@@ -788,6 +791,7 @@ struct StudyView: View {
             ) {
                 Task { await model.loadMore() }
             }
+            .glassStateCard()
         }
     }
 

@@ -13,6 +13,24 @@ import XCTest
 /// - G5：验证 B1 绝对红线——既有 Speaker 10 对颜色与 `Radius(16/12/18)` 零变动，同时校验物理 1px 线宽、
 ///       Night Tinted HSB 乘数派生公式与 1.4 节亮度钳制/气泡前景反色保护。
 final class ThemeTokensContrastTests: XCTestCase {
+    /// 这里检查实际合成后的底色，而不是只检查主题原色。设置组的最亮端和最暗端
+    /// 都可能出现在字的背后，需要分别守住说明文字的 4.5:1 门槛。
+    func testContentGlassTextContrastAcrossThemesAndGradientStops() {
+        for theme in AppTheme.allCases {
+            let palette = theme.palette
+            let alpha = GlassSurfacePolicy.defaultTintAlpha(for: theme.preferredColorScheme)
+            for role in GlassContentRole.allCases {
+                let stops = role.gradientStops(in: palette, tintAlpha: alpha)
+                for surface in stops + [role.base(in: palette)] {
+                    let context = "\(theme) / \(role) / \(surface.hex)"
+                    XCTAssertEqual(surface.alpha, 1, context)
+                    XCTAssertGreaterThanOrEqual(palette.textPrimary.contrastRatio(over: surface), 7, context)
+                    XCTAssertGreaterThanOrEqual(palette.textSecondary.contrastRatio(over: surface), 4.5, context)
+                }
+            }
+        }
+    }
+
     // MARK: - G1：主按钮填充蓝与白字对比度守卫
 
     func testG1PrimaryFillWhiteTextContrastAcrossAllThemes() {

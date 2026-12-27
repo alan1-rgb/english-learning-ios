@@ -190,10 +190,10 @@ struct HomeView: View {
                 Text("查单词、释义和发音").designFont(14.72, relativeTo: .body)
             }
             // 搜索占位图标与提示文案采用统一的次要文字色，避免比正文标题更重。
-            .foregroundStyle(LearningPalette.secondaryText)
+            .foregroundStyle(palette.textSecondary.color)
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: 14))
+            .glassContentBackground(.searchEntry)
             .contentShape(Rectangle())
         }
         .accessibilityLabel("查词").accessibilityHint("打开词典，可查词或按标签浏览词库")
@@ -213,6 +213,7 @@ struct HomeView: View {
             }
         } else if model.isLoading {
             AppStateView.loading(message: "正在读取今日计划…", compact: true)
+                .glassStateCard()
                 .padding(.top, Tokens.Spacing.xs)
         }
         if let message = model.errorMessage {
@@ -225,6 +226,7 @@ struct HomeView: View {
             ) {
                 Task { await model.refresh() }
             }
+            .glassStateCard()
             .accessibilityIdentifier("home.error")
             .padding(.top, Tokens.Spacing.xs)
         }
@@ -264,9 +266,11 @@ struct HomeView: View {
             ) {
                 Task { await refreshCourses(retry: true) }
             }
+            .glassStateCard()
             .padding(.top, Tokens.Spacing.xs)
         } else if courses.isLoading || !courses.hasLoaded {
             AppStateView.loading(message: "正在读取课程…", compact: true)
+                .glassStateCard()
                 .padding(.top, Tokens.Spacing.xs)
         } else if courses.items.isEmpty {
             AppStateView.empty(
@@ -275,6 +279,7 @@ struct HomeView: View {
                 message: "当前还没有可学习的课程。",
                 compact: true
             )
+            .glassStateCard()
             .padding(.top, Tokens.Spacing.xs)
         }
     }
@@ -360,6 +365,7 @@ struct HomeView: View {
                     title: "课程暂不可用",
                     message: "请返回首页刷新课程列表后重试。"
                 )
+                .glassStateCard()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.background.color)
                 .toolbar(.visible, for: .navigationBar)

@@ -154,7 +154,7 @@ struct LearningHubView: View {
                     }
                 }
             }
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
+            .glassContentBackground(.compactGroup)
         }
         .accessibilityIdentifier("hub.section.\(section.id)")
     }

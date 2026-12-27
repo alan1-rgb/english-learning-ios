@@ -158,7 +158,7 @@ struct ResumeLessonCard: View {
                     .foregroundStyle(palette.accentText.color).frame(width: 40, height: 40)
                     .background(palette.surfaceBlue.color, in: Circle()).accessibilityHidden(true)
             }
-            .padding(10).background(palette.card.color, in: RoundedRectangle(cornerRadius: 19))
+            .padding(10).glassContentBackground(.card)
             .contentShape(Rectangle())
         }
         .accessibilityIdentifier("home.continueLesson")

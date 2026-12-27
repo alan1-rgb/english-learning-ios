@@ -41,11 +41,13 @@ struct WordbookView: View {
                     ) {
                         Task { await model.refresh() }
                     }
+                    .glassStateCard()
                     .accessibilityIdentifier("wordbook.error")
                 }
 
                 if model.isLoading && model.books.isEmpty {
                     AppStateView.loading(message: "正在读取词书…")
+                        .glassStateCard()
                 }
 
                 if model.hasLoaded && model.books.isEmpty && model.errorMessage == nil {
@@ -53,19 +55,18 @@ struct WordbookView: View {
                 }
 
                 if !model.books.isEmpty {
-                    // 按原型把所有词书收敛到单张 Speaker 分组圆角卡片内，行间用 1pt 边框线分隔。
+                    // 按原型把所有词书收敛到单张 Speaker 分组圆角卡片内，行间保留 1pt 占位，实际只画一个物理像素。
                     VStack(spacing: 0) {
                         ForEach(Array(model.books.enumerated()), id: \.element.id) { index, book in
                             bookRow(book)
                             if index < model.books.count - 1 {
-                                Rectangle()
-                                    .fill(palette.border.color)
+                                AppHairline()
                                     .frame(height: 1)
                                     .padding(.horizontal, Tokens.Spacing.sm)
                             }
                         }
                     }
-                    .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                    .glassContentBackground(.card)
                 }
             }
             .padding(.horizontal, Tokens.Spacing.md)
@@ -116,6 +117,7 @@ struct WordbookView: View {
         ) {
             showingCreate = true
         }
+        .glassStateCard()
     }
 
     /// 单行词书：左侧点击直接推入词书内单词页，右侧放置启用开关；

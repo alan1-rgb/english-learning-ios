@@ -271,12 +271,8 @@ private struct SettingsContentView: View {
 
                     if let notice = user.pendingNotice {
                         // pending 信息始终来自同一份服务端快照，设备时钟到点也不会自行隐藏它。
-                        Text(notice)
-                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(palette.accentText.color)
+                        accountNotice(notice, symbol: "clock", tint: palette.accentText.color)
                             .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .speakerCard()
                             .accessibilityIdentifier("settings.pendingTimezone")
                     }
 
@@ -289,33 +285,24 @@ private struct SettingsContentView: View {
                     if model.isBusy {
                         ProgressView(model.isSaving ? "正在保存并核对账号设置…" : "正在读取账号设置…")
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .speakerCard()
+                            .glassCard(.settingsGroup)
                     }
 
                     if model.conflictDetected {
-                        Text("账号设置已被其他设备修改。请核对最新设置，重新选择时区后再保存。")
-                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(palette.error.color)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .speakerCard()
-                            .accessibilityIdentifier("settings.conflict")
+                        accountNotice(
+                            "账号设置已被其他设备修改。请核对最新设置，重新选择时区后再保存。",
+                            symbol: "exclamationmark.triangle", tint: palette.error.color
+                        )
+                        .accessibilityIdentifier("settings.conflict")
                     }
 
                     if let message = model.errorMessage {
-                        Text(message)
-                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(palette.error.color)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .speakerCard()
+                        accountNotice(message, symbol: "exclamationmark.circle", tint: palette.error.color)
                             .accessibilityIdentifier("settings.error")
                     }
 
                     if let message = model.statusMessage {
-                        Text(message)
-                            .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
-                            .foregroundStyle(palette.success.color)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .speakerCard()
+                        accountNotice(message, symbol: "checkmark.circle", tint: palette.success.color)
                             .accessibilityIdentifier("settings.status")
                     }
 
@@ -344,6 +331,7 @@ private struct SettingsContentView: View {
                 }
             } else if model.isBusy {
                 AppStateView.loading(message: "正在读取账号设置…", compact: true)
+                    .glassStateCard()
             } else if let message = model.errorMessage {
                 AppStateView.error(
                     title: "账号设置加载失败",
@@ -355,6 +343,7 @@ private struct SettingsContentView: View {
                 ) {
                     Task { await model.refresh() }
                 }
+                .glassStateCard()
                 .accessibilityIdentifier("settings.error")
             } else {
                 AppStateView.empty(
@@ -368,6 +357,7 @@ private struct SettingsContentView: View {
                 ) {
                     Task { await model.refresh() }
                 }
+                .glassStateCard()
             }
         }
     }
@@ -494,6 +484,20 @@ private struct SettingsContentView: View {
         .accessibilityIdentifier("settings.logout")
     }
 
+    /// 浅色下绿色等状态色用作小字时对比度不够。让图标表达状态，正文始终用主题主文字色；
+    /// 提示和开关组使用同一层方向光，长时区和错误说明按实际行数撑高卡片。
+    private func accountNotice(_ message: String, symbol: String, tint: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
+            Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
+            Text(message)
+                .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .footnote)
+                .foregroundStyle(palette.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(.settingsGroup)
+    }
+
     /// 账号设置只读字段行：采用上下排列，确保长 IANA 时区名称与大字号完整换行不截断。
     private func accountValueRow(_ title: String, value: String, identifier: String) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
@@ -548,8 +552,6 @@ private struct SettingsSection<Content: View>: View {
 
 /// 分组卡片容器（对应原型 `.card.group`）：统一承载紧凑圆角和水平行内距。
 private struct SettingsGroupCard<Content: View>: View {
-    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
-    @Environment(\.appPalette) private var palette
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -558,17 +560,15 @@ private struct SettingsGroupCard<Content: View>: View {
         }
         .padding(.horizontal, Tokens.CompactList.rowPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.CompactList.cardRadius))
+        // 主页面与倍速面板共用同一层方向光；开关、标题、页脚都不再单独叠玻璃。
+        .glassContentBackground(.settingsGroup)
     }
 }
 
-/// 分组卡片行间 1pt 细分隔线，统一取 Speaker border 令牌。
+/// 行间留出原来的 1pt，但只在中间画一条物理像素线，不改变长组末行位置。
 private struct SettingsDivider: View {
-    // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
-    @Environment(\.appPalette) private var palette
     var body: some View {
-        Rectangle()
-            .fill(palette.border.color)
+        AppHairline()
             .frame(height: 1)
     }
 }
@@ -687,7 +687,8 @@ private struct SettingsReadingSpeedSheet: View {
                 }
                 .padding(Tokens.Spacing.md)
             }
-            .background(palette.background.color)
+            // 让分组外的留白与设置页一致，浅色下不再是白卡叠白底。
+            .appPageCanvas(grouped: true)
             .navigationTitle("朗读倍速")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -703,6 +704,8 @@ private struct SettingsReadingSpeedSheet: View {
 
 /// 搜索只影响本地列表；选择后先更新草稿，用户点击设置页的保存按钮才会上传。
 private struct SettingsTimezonePicker: View {
+    // 系统负责搜索与行复用；这里只同步三套主题，不改变其它页面的 UISearchBar。
+    @Environment(\.appPalette) private var palette
     let identifiers: [String]
     @Binding var selection: String
     @Environment(\.dismiss) private var dismiss
@@ -716,7 +719,11 @@ private struct SettingsTimezonePicker: View {
     var body: some View {
         NavigationStack {
             List {
-                if matches.isEmpty { Text("没有匹配的时区，请使用英文城市名搜索。") }
+                if matches.isEmpty {
+                    Text("没有匹配的时区，请使用英文城市名搜索。")
+                        .foregroundStyle(palette.textSecondary.color)
+                        .listRowBackground(palette.card.color)
+                }
                 ForEach(matches, id: \.self) { identifier in
                     Button {
                         selection = identifier
@@ -724,15 +731,22 @@ private struct SettingsTimezonePicker: View {
                     } label: {
                         HStack {
                             Text(identifier)
+                                .foregroundStyle(palette.textPrimary.color)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                             if selection == identifier {
-                                Image(systemName: "checkmark").accessibilityHidden(true)
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(palette.accentText.color)
+                                    .accessibilityHidden(true)
                             }
                         }
                     }
+                    .listRowBackground(palette.card.color)
                     .accessibilityValue(selection == identifier ? "已选择" : "")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .appPageCanvas(grouped: true)
             .searchable(text: $search, prompt: "搜索时区，例如 Shanghai、Tokyo 或 UTC")
             .navigationTitle("账号时区")
             .navigationBarTitleDisplayMode(.inline)
