@@ -19,18 +19,16 @@ struct StudyCardShell<CenterControl: View, BodyContent: View>: View {
     @ViewBuilder let content: () -> BodyContent
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        // 外层裁剪与背景共用同一圆角，卡内滚动的释义不会从四角漏出。
+        let shape = RoundedRectangle(cornerRadius: GlassContentRole.study.radius, style: Tokens.Radius.cornerStyle)
         VStack(spacing: 0) {
             topBar
             bodyScrollArea
             bottomBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.card.color, in: shape)
-        .overlay {
-            // 1pt Speaker 边框在浅色和深色模式下都勾勒出清晰的卡片边界，不依赖原型投影色。
-            shape.strokeBorder(palette.border.color, lineWidth: 1)
-        }
+        // 轻量背景已经绘制内侧边光，不能再叠旧描边；手势仍由原来的卡片内容接收。
+        .glassContentBackground(.study)
         .clipShape(shape)
     }
 

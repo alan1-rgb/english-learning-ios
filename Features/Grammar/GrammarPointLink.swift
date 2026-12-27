@@ -7,8 +7,8 @@ struct GrammarPointLink<Content: View>: View {
     let point: GrammarPointSummary
     let service: GrammarService
     var onAttemptSaved: () async -> Void = {}
-    /// 默认 true，保持独立的 .speakerCard() 外观，兼容课文页的关联语法点列表；
-    /// 语法练习目录页传 false，使多条语法点收纳在同一张分组圆角灰卡内部，行间以 1pt 细线分隔。
+    /// 默认 true，保持独立的 .glassCard() 外观，兼容课文页的关联语法点列表；
+    /// 语法练习目录页传 false，让同组语法点共用外层玻璃，不在每一行重复绘制边光。
     var showsCardContainer: Bool = true
     @ViewBuilder let content: () -> Content
 
@@ -18,7 +18,9 @@ struct GrammarPointLink<Content: View>: View {
         } label: {
             if showsCardContainer {
                 rowContent
-                    .speakerCard()
+                    .glassCard()
+                    // 玻璃背景本身不接收触摸，仍让整张卡的内距都可以点击。
+                    .contentShape(Rectangle())
             } else {
                 // 分组卡片内嵌模式：对齐原型 .item 最小行高 60pt 与左右 16pt 内边距。
                 rowContent

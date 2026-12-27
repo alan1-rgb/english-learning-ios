@@ -1,5 +1,7 @@
 import AVFoundation
 import Combine
+import Darwin
+import Dispatch
 import Foundation
 import UniformTypeIdentifiers
 import XCTest
@@ -362,12 +364,10 @@ final class OfflineLessonReadListenTests: XCTestCase {
             XCTAssertEqual(store.stats.entryCount, 0)
             XCTAssertEqual(store.stats.totalBytes, 0)
 
-            // 交给播放器后 reset 应删除该临时文件。
-            let tempPath = preparedFile.url.path
+            // 交给播放器后先开始监听，避免错过 reset 触发的后台删除。
             let player = LessonAudioPlayer()
             try await player.prepare(file: preparedFile, positionMs: 0)
-            player.reset()
-            try await waitUntilFileRemoved(atPath: tempPath)
+            await resetAndAssertOwnedFileRemoved(player, url: preparedFile.url)
         }
     }
 
@@ -544,14 +544,12 @@ final class OfflineLessonReadListenTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: cachedURL.path), "LessonSpeakingReferenceModel 离页绝不能删除 borrowedCached 离线音频")
         XCTAssertEqual(store.activePinCount(forKey: mediaKey), 0)
 
-        // 对照验证 `.ownedTemporary` 所有权：默认 prepare(fileURL:) 释放后必须删除临时文件。
+        // 对照默认 prepare(fileURL:)：独占临时文件必须由 reset 删除，与上面的借用缓存相反。
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("owned-\(UUID().uuidString).wav")
         try wavData.write(to: tempURL)
         let tempPlayer = LessonAudioPlayer()
         try await tempPlayer.prepare(fileURL: tempURL, positionMs: 0)
-        XCTAssertEqual(tempPlayer.currentFileOwnership, .ownedTemporary)
-        tempPlayer.reset()
-        try await waitUntilFileRemoved(atPath: tempURL.path)
+        await resetAndAssertOwnedFileRemoved(tempPlayer, url: tempURL)
     }
 
     // MARK: - 7. LRU 容量上限淘汰 + 持久化 pin 与播放中 pin 保护
@@ -810,12 +808,50 @@ final class OfflineLessonReadListenTests: XCTestCase {
         await fulfillment(of: [ready], timeout: 5)
     }
 
-    private func waitUntilFileRemoved(atPath path: String) async throws {
-        let deadline = Date().addingTimeInterval(3)
-        while FileManager.default.fileExists(atPath: path) && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
+    private func resetAndAssertOwnedFileRemoved(_ player: LessonAudioPlayer, url: URL) async {
+        // 播放器析构也会清理文件；保留到断言结束，确保验证的是 reset 的效果。
+        defer { withExtendedLifetime(player) {} }
+        guard player.currentFileOwnership == .ownedTemporary else {
+            return XCTFail("reset 前播放器应持有独占临时文件：\(url.path)")
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: path), "独占临时文件应在播放器 reset 后删除")
+
+        // O_EVTONLY 只打开文件来监听事件，不读取音频；打开成功也证明 reset 前文件存在。
+        let path = url.path
+        let descriptor = Darwin.open(path, O_EVTONLY)
+        guard descriptor >= 0 else {
+            let errorCode = errno
+            return XCTFail("无法打开待监听的临时文件：\(path)；errno=\(errorCode)")
+        }
+
+        let registered = XCTestExpectation(description: "已注册临时文件删除监听")
+        let deleted = XCTestExpectation(description: "已收到临时文件删除事件")
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor, eventMask: .delete, queue: .global(qos: .utility)
+        )
+        source.setRegistrationHandler { @Sendable in registered.fulfill() }
+        source.setEventHandler { @Sendable in
+            // 收到一次删除事件就停止监听，避免重复履行同一个期望。
+            source.cancel()
+            deleted.fulfill()
+        }
+        // 由取消回调负责关闭描述符，避免监听器还在使用它时提前关闭。
+        source.setCancelHandler { @Sendable in _ = Darwin.close(descriptor) }
+        defer { source.cancel() }
+        source.activate()
+
+        // 确认监听已注册才 reset：后台删除可能立刻完成，事后注册会错过通知。
+        let registrationResult = await XCTWaiter.fulfillment(of: [registered], timeout: 20)
+        guard registrationResult == .completed else {
+            return XCTFail("未能注册临时文件删除监听：\(path)；等待结果：\(registrationResult)")
+        }
+        player.reset()
+
+        // 通知只用来唤醒测试。即使通知迟到，只要原路径已消失就算通过；反之仍要报错。
+        let deletionResult = await XCTWaiter.fulfillment(of: [deleted], timeout: 20)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: path),
+            "独占临时文件应在播放器 reset 后删除：\(path)；等待结果：\(deletionResult)"
+        )
     }
 
     nonisolated private static func sampleLessonJSON(id: String, title: String) -> String {

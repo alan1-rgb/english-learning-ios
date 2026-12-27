@@ -73,7 +73,7 @@ struct GrammarExerciseView: View {
                 .foregroundStyle(palette.textSecondary.color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
     }
 
     /// 卡片首行：左侧显示“题型 · 当前题号 / 总题数”，右侧显示版本标签；多题时附紧凑前/后切换按钮。

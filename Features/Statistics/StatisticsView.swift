@@ -49,6 +49,7 @@ struct StatisticsView: View {
                         message: "正在读取学习统计…",
                         compact: model.snapshot != nil
                     )
+                    .glassStateCard()
                     .accessibilityIdentifier("statistics.loading")
                 }
 
@@ -138,8 +139,7 @@ struct StatisticsView: View {
                 spellingKPITile(overview.spelling)
             }
 
-            Rectangle()
-                .fill(palette.border.color)
+            AppHairline()
                 .frame(height: 1)
 
             VStack(alignment: .leading, spacing: Tokens.Spacing.xxs) {
@@ -148,7 +148,7 @@ struct StatisticsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
         .accessibilityIdentifier("statistics.overview")
     }
 
@@ -198,8 +198,8 @@ struct StatisticsView: View {
                     )
                 }
             }
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-            .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
+            .glassContentBackground(.card)
+            .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.card, style: Tokens.Radius.cornerStyle))
             .accessibilityIdentifier("statistics.ratings")
 
             note("累计正式闪卡评级是自评次数，不等同于客观正确率。")
@@ -233,14 +233,13 @@ struct StatisticsView: View {
                 }
             }
 
-            Rectangle()
-                .fill(palette.border.color)
+            AppHairline()
                 .frame(height: 1)
 
             note("仅包含当前已存在、未暂停且未标记掌握的已学卡片，不含未来新词或失败重学。积压单独计数，不并入每日预报。")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
         .accessibilityIdentifier("statistics.forecast")
     }
 
@@ -272,8 +271,8 @@ struct StatisticsView: View {
                         .accessibilityIdentifier("statistics.forecast.\(row.id)")
                     }
                 }
-                .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
-                .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.card))
+                .glassContentBackground(.card)
+                .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.card, style: Tokens.Radius.cornerStyle))
             }
 
             note("今日预报包含今天已到期和稍后到期的卡片，不等同于概览中的当前待复习词数。")
@@ -321,8 +320,7 @@ struct StatisticsView: View {
             .padding(.horizontal, Tokens.Spacing.md)
             .padding(.vertical, Tokens.Spacing.sm)
 
-            Rectangle()
-                .fill(palette.border.color)
+            AppHairline()
                 .frame(height: 1)
         }
     }
@@ -360,8 +358,7 @@ struct StatisticsView: View {
             .background(isHighlighted ? palette.surfaceBlue.color : Color.clear)
 
             if !isLast {
-                Rectangle()
-                    .fill(palette.border.color)
+                AppHairline()
                     .frame(height: 1)
                     .padding(.horizontal, Tokens.Spacing.md)
             }
@@ -393,6 +390,7 @@ struct StatisticsView: View {
         ) {
             refreshID += 1
         }
+        .glassStateCard()
         .accessibilityIdentifier("statistics.error")
     }
 }

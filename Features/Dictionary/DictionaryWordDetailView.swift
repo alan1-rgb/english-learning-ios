@@ -106,7 +106,7 @@ struct DictionaryWordDetailView: View {
                         Button("重试加载") { retry += 1 }
                             .buttonStyle(.appSecondary)
                     }
-                    .speakerCard()
+                    .glassCard()
                 } else {
                     ProgressView("正在读取词条…")
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -242,8 +242,7 @@ struct WordDetailPrimaryCard: View {
                     .foregroundStyle(palette.textSecondary.color)
             }
 
-            Rectangle()
-                .fill(palette.border.color)
+            AppHairline()
                 .frame(height: 1)
                 .padding(.vertical, Tokens.Spacing.xxs)
 
@@ -265,7 +264,7 @@ struct WordDetailPrimaryCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
         .accessibilityIdentifier("word.detail.primaryCard")
     }
 
@@ -294,7 +293,7 @@ struct WordDetailSection<Content: View>: View {
                 .padding(.horizontal, Tokens.Spacing.xxs)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .speakerCard()
+                .glassCard()
         }
     }
 }
@@ -334,7 +333,7 @@ struct WordDetailFormsCard: View {
         }
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
         .foregroundStyle(palette.textPrimary.color)
-        .speakerCard()
+        .glassCard()
         .accessibilityIdentifier("word.detail.forms")
     }
 }
@@ -366,8 +365,7 @@ private struct WordDetailMoreCard: View {
                         }
                     }
                 }
-                Rectangle()
-                    .fill(palette.border.color)
+                AppHairline()
                     .frame(height: 1)
                 DictionaryDetailAccentPicker(preferences: preferences, onChange: onAccentChange)
                 DictionaryCollectionView(model: collection, showsSourceFavorite: false)
@@ -376,7 +374,7 @@ private struct WordDetailMoreCard: View {
         }
         .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
         .foregroundStyle(palette.textPrimary.color)
-        .speakerCard()
+        .glassCard()
         .accessibilityIdentifier("word.detail.more")
     }
 }
@@ -424,7 +422,7 @@ struct CompactWordDetailHeader<Controls: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Tokens.Spacing.sm)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .glassContentBackground(.card)
     }
 
     private var phoneticText: some View {
@@ -449,7 +447,7 @@ struct CompactWordDetailBlock<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Tokens.Spacing.sm)
-        .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card))
+        .glassContentBackground(.card)
     }
 }
 

@@ -192,7 +192,7 @@ struct MatchingView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(!model.canConfigure)
-        .speakerCard()
+        .glassCard()
     }
 
     private var countPicker: some View {
@@ -369,7 +369,7 @@ struct MatchingView: View {
                 .accessibilityIdentifier("matching.changeSource")
             }
             .frame(maxWidth: .infinity)
-            .speakerCard()
+            .glassCard()
             .padding(.top, Tokens.Spacing.xs)
         }
     }

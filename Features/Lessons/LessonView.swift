@@ -441,6 +441,7 @@ private struct LessonReaderContent: View {
                         if model.lesson == nil {
                             if model.isLoading {
                                 AppStateView.loading(message: "正在读取课文…")
+                                    .glassStateCard()
                             } else if let message = model.errorMessage {
                                 AppStateView.error(
                                     title: "暂时无法加载课文",
@@ -450,6 +451,7 @@ private struct LessonReaderContent: View {
                                 ) {
                                     Task { await model.retry() }
                                 }
+                                .glassStateCard()
                             }
                         } else {
                             if model.isLoading { ProgressView("正在读取课文…") }
@@ -569,7 +571,7 @@ private struct LessonReaderContent: View {
             }
             .frame(maxWidth: .infinity, minHeight: 230)
             .padding(Tokens.Spacing.lg)
-            .background(palette.card.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
+            .glassContentBackground(.card)
             // 挂在卡片本身，方便布局回归测试直接校验盲听主卡在可视区内的垂直居中位置。
             .uiLayoutMeasured("lesson.blindNotice")
         }
@@ -702,7 +704,7 @@ private struct LessonReaderContent: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .speakerCard()
+        .glassCard()
     }
 }
 

@@ -69,7 +69,7 @@ struct NotebookWordDetailView: View {
                     }
                     .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
                     .foregroundStyle(palette.textPrimary.color)
-                    .speakerCard()
+                    .glassCard()
                     .accessibilityIdentifier("notebook.detail.metadata")
 
                     // 底部全宽次按钮：沿用后端单向掌握协议，已掌握后禁用避免重复提交。

@@ -9,8 +9,8 @@ import WebKit
 /// 覆盖范围：
 /// 1. `GlassSurfacePolicy` 三条件无障碍门控（`enableBlur`、`reduceTransparency`、`tintAlpha < 0.95`）与三档渲染路由；
 /// 2. 编译期/运行期液态玻璃双守卫与浅/深色着墨、选中胶囊/非选中态无障碍对比度参数；
-/// 3. `Tokens.TabBar` 单一真值（62pt 胶囊、8pt 安全区内下移、73pt 内容避让和 500pt 最大宽）；
-/// 4. 真实 `UIWindowScene` 中 `RootTabLayout + RootTabBarDock` 的 73pt 精确占高、贴底安全区、不透明降级零跳变与辅助大字号防遮挡验证。
+/// 3. `Tokens.TabBar` 单一真值（62pt 胶囊、4pt 底距、69pt 内容避让和 500pt 最大宽）；
+/// 4. 真实 `UIWindowScene` 中分别测量 Dock 占高与可见胶囊下移量，验证降级和辅助大字号下页脚不被遮挡。
 final class GlassTabBarBehaviorTests: XCTestCase {
     // MARK: - 1. 三条件无障碍门控与三档材质路由
 
@@ -499,7 +499,17 @@ final class GlassTabBarBehaviorTests: XCTestCase {
 
     // MARK: - 2. Tokens.TabBar 与 EdgeEffect 单一真值守卫
 
-    func testTabBarGeometrySingleSourceOfTruthPreserves73ptBudget() {
+    func testCapsuleDropProtectsHomeIndicatorAndStopsAtDesignLimit() {
+        // 没有底部安全区或安全区很小时，不向屏幕外移动；空间充足时才逐步下移。
+        XCTAssertEqual(Tokens.TabBar.capsuleDrop(safeBottom: 0), 0)
+        XCTAssertEqual(Tokens.TabBar.capsuleDrop(safeBottom: 21), 0)
+        XCTAssertEqual(Tokens.TabBar.capsuleDrop(safeBottom: 30), 8)
+        // 34pt 安全区下比原先的 8pt 再低 4pt。宿主额外增大 inset 也不能继续下移。
+        XCTAssertEqual(Tokens.TabBar.capsuleDrop(safeBottom: 34), 12)
+        XCTAssertEqual(Tokens.TabBar.capsuleDrop(safeBottom: 300), 12)
+    }
+
+    func testTabBarGeometrySingleSourceOfTruthPreservesDockBudget() {
         XCTAssertEqual(Tokens.TabBar.iconSize, 21)
         XCTAssertEqual(Tokens.TabBar.itemSpacing, 2)
         XCTAssertEqual(Tokens.TabBar.minimumItemHeight, 54)
@@ -510,11 +520,11 @@ final class GlassTabBarBehaviorTests: XCTestCase {
             "悬浮胶囊本体必须精确对齐规范 2.3 节 62pt（54pt 项高 + 4pt×2 内距）"
         )
         XCTAssertEqual(Tokens.TabBar.topSpacing, 3)
-        XCTAssertEqual(Tokens.TabBar.bottomSpacing, 8)
+        XCTAssertEqual(Tokens.TabBar.bottomSpacing, 4)
         XCTAssertEqual(
             Tokens.TabBar.totalDockHeight,
-            73,
-            "内容避让必须包含 8pt 的新增预算"
+            69,
+            "常规内容避让只包含 62pt 胶囊、3pt 顶距和 4pt 底距"
         )
         XCTAssertEqual(Tokens.TabBar.minimumTouchSize, 44)
         XCTAssertEqual(Tokens.TabBar.maxWidth, 500)
@@ -533,16 +543,18 @@ final class GlassTabBarBehaviorTests: XCTestCase {
     /// 旧版铺满 Dock 的渐隐、分隔线和不透明底板都会在这些位置留下像素。
     @MainActor
     func testDockLeavesOuterMarginsTransparent() throws {
+        // 渲染区域和像素缓冲区必须同高，否则检查透明边缘时可能漏掉底部几行像素。
+        let height = Tokens.TabBar.totalDockHeight
         for scheme in [ColorScheme.light, .dark] {
             for blur in [true, false] {
                 let dock = RootTabBarDock(selection: .constant(.home), enableBlur: blur)
-                    .frame(width: 600, height: 73)
+                    .frame(width: 600, height: height)
                     .environment(\.colorScheme, scheme)
                 let image = try XCTUnwrap(ImageRenderer(content: dock).cgImage)
-                let context = try XCTUnwrap(CGContext(data: nil, width: 600, height: 73, bitsPerComponent: 8,
+                let context = try XCTUnwrap(CGContext(data: nil, width: 600, height: Int(height), bitsPerComponent: 8,
                     bytesPerRow: 600, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
-                context.draw(image, in: CGRect(x: 0, y: 0, width: 600, height: 73))
-                let alpha = UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: 600 * 73)
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 600, height: height))
+                let alpha = UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: context.bytesPerRow * context.height)
                 XCTAssertTrue(alpha.contains { $0 > 0 }, "防止空白渲染产生假通过")
                 let outside = alpha.indices.filter { $0 % 600 < 8 || $0 % 600 >= 592 }
                 XCTAssertFalse(outside.contains { alpha[$0] > 1 })
@@ -553,7 +565,7 @@ final class GlassTabBarBehaviorTests: XCTestCase {
     // MARK: - 3. 真实 UIWindowScene 悬浮底栏布局、降级与动态字体回归
 
     @MainActor
-    func testRootTabBarDockMeasuresExact73ptHeightAndAvoidsFooterOverlap() async throws {
+    func testRootTabBarDockMeasuresExactHeightAndAvoidsFooterOverlap() async throws {
         let notificationCenter = NotificationCenter()
         try await withHostedView(
             GlassDockLayoutFixture(
@@ -562,14 +574,18 @@ final class GlassTabBarBehaviorTests: XCTestCase {
                 dynamicTypeSize: .large
             )
         ) { window, controller in
+            // 宿主给底部至少留出 34pt。外框高度不随下移量变化，必须等胶囊也收到安全区后再测量。
+            let expectedDrop: CGFloat = 12
             try await self.waitUntil(window, stage: "标准字号悬浮胶囊底栏与页脚收敛") {
                 guard let dock = self.optionalFrame("glass.dock", in: window),
+                      let capsule = self.optionalFrame("ui.measure.tab.capsule", in: window),
                       let footer = self.optionalFrame("glass.footer", in: window) else {
                     return false
                 }
                 let safeBottom = self.safeAreaMaxY(of: controller, in: window)
                 return abs(dock.height - Tokens.TabBar.totalDockHeight) < 1 &&
                     abs(dock.maxY - safeBottom) < 1 &&
+                    abs(capsule.maxY - safeBottom - expectedDrop) < 1 &&
                     abs(footer.maxY - dock.minY) < 1
             }
 
@@ -581,12 +597,15 @@ final class GlassTabBarBehaviorTests: XCTestCase {
                 dock.height,
                 Tokens.TabBar.totalDockHeight,
                 accuracy: 1,
-                "BottomEdgeEffectBackdrop 必须留在 .background 内，不得把底栏占高从 73pt 撑大"
+                "BottomEdgeEffectBackdrop 必须留在 .background 内，不得额外撑大底栏占高"
             )
             XCTAssertEqual(dock.width, 393, accuracy: 1, "透明测量外壳仍占满屏宽")
             XCTAssertEqual(dock.maxY, safeBottom, accuracy: 1, "测量外壳底边仍锚定安全区上沿")
             let capsule = try self.frame("ui.measure.tab.capsule", in: window)
-            XCTAssertEqual(capsule.maxY, safeBottom + 8, accuracy: 1, "正底距会反向上移，必须测量可见胶囊")
+            XCTAssertEqual(capsule.maxY, safeBottom + expectedDrop, accuracy: 1, "底距缩小后，可见胶囊应比原位置低 4pt")
+            // 宿主模拟至少 34pt 底部安全区。检查真实胶囊边界，而非仍贴着安全区上沿的透明外框。
+            XCTAssertGreaterThanOrEqual(window.bounds.maxY - capsule.maxY, 22 - 1, "底部应保留 Home 指示条保护区和 4pt 留白")
+            XCTAssertLessThanOrEqual(footer.maxY, capsule.minY, "可见胶囊不得遮挡页脚")
             XCTAssertEqual(capsule.height, 62, accuracy: 1)
             XCTAssertEqual(capsule.minX, 15, accuracy: 1)
             XCTAssertLessThanOrEqual(footer.maxY, dock.minY + 1, "页面底部栏必须完整避让悬浮底栏，不得重叠")
@@ -620,7 +639,7 @@ final class GlassTabBarBehaviorTests: XCTestCase {
     }
 
     @MainActor
-    func testOpaqueFallbackDockPreservesExact73ptGeometryWithoutLayoutJump() async throws {
+    func testOpaqueFallbackDockPreservesExactGeometryWithoutLayoutJump() async throws {
         // enableBlur = false 与 accessibilityReduceTransparency = true 共同走 GlassRenderMode.opaqueFallback 分支。
         let notificationCenter = NotificationCenter()
         try await withHostedView(

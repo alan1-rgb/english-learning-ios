@@ -12,12 +12,10 @@ enum ChatCompactLayout {
     static let bubbleHorizontalPadding: CGFloat = 15
     /// 气泡内部上下留白，对应原型 `padding: 13px 15px` 中的垂直值。
     static let bubbleVerticalPadding: CGFloat = 13
-    /// 气泡三个主圆角的半径（20pt），让消息卡片显得圆润。
-    static let bubbleCornerRadius: CGFloat = 20
-    /// 气泡朝向发言者那一侧的小圆角半径（5pt），形成聊天尾巴的指向感。
-    static let bubbleTailCornerRadius: CGFloat = 5
     /// 输入框最小高度保持 45pt，确保手指容易点中，也与按住说话胶囊等高对齐。
     static let composerHeight: CGFloat = 45
+    /// 单行 UIKit 文本框另有 20pt 上下留白；不超过 72pt 时仍可安全使用胶囊背景。
+    static let singleLineComposerMaximumHeight: CGFloat = 72
     /// 文字输入框圆角（20pt），对应原型 `.compose textarea { border-radius: 20px }`。
     static let composerRadius: CGFloat = 20
     /// 已发/待发图片缩略图边长（80×80pt）与间距（8pt），对应原型 `.photoThumb` / `.photoGrid`。
@@ -34,6 +32,51 @@ enum ChatCompactLayout {
     /// 根据当前可用宽度计算 AI 回复气泡的最大宽度（占可用宽度的 90%）。
     static func assistantBubbleWidth(available: CGFloat) -> CGFloat {
         max(0, available) * assistantBubbleWidthRatio
+    }
+}
+
+/// 当前消息在同侧相邻消息中的位置，用于选择主圆角、辅圆角和短尾。
+enum ChatBubblePosition: Equatable {
+    case single
+    case first
+    case middle
+    case last
+}
+
+/// 一轮最多含一条用户消息和一条 AI 消息；只检查直接相邻轮次，不跨隐藏或占位轮。
+enum ChatBubbleGrouping {
+    enum Speaker: Equatable { case user, assistant }
+
+    static func position(at index: Int, speaker: Speaker, turns: [ChatTurnState]) -> ChatBubblePosition {
+        guard turns.indices.contains(index) else { return .single }
+        let turn = turns[index]
+        guard canJoinGroup(turn) else { return .single }
+        let current = speakers(in: turn)
+        guard let item = current.firstIndex(of: speaker) else { return .single }
+        // 同轮另一侧气泡总是紧邻当前消息；只有位于这一轮的边缘时才查看相邻轮次。
+        let before = item == 0 && index > 0 && canJoinGroup(turns[index - 1])
+            ? speakers(in: turns[index - 1]).last == speaker
+            : false
+        let after = item == current.count - 1 && index + 1 < turns.count && canJoinGroup(turns[index + 1])
+            ? speakers(in: turns[index + 1]).first == speaker
+            : false
+        switch (before, after) {
+        case (false, false): return .single
+        case (false, true): return .first
+        case (true, true): return .middle
+        case (true, false): return .last
+        }
+    }
+
+    private static func canJoinGroup(_ turn: ChatTurnState) -> Bool {
+        !turn.isTranscribing && turn.status != .failed
+    }
+
+    private static func speakers(in turn: ChatTurnState) -> [Speaker] {
+        var result: [Speaker] = []
+        if !turn.hidesUserMessage || turn.status == .failed { result.append(.user) }
+        if !turn.isTranscribing && turn.status != .failed { result.append(.assistant) }
+        return result
     }
 }
 
@@ -75,17 +118,15 @@ struct ChatLeadingBubbleLayout: Layout {
     }
 }
 
-/// 非对称聊天消息气泡形状（兼容 iOS 16，且支持 `strokeBorder` 内描边）。
-/// - 用户气泡（`isUser == true`）：左上、右上、左下为 20pt 大圆角，右下为 5pt 小圆角。
-/// - AI 气泡（`isUser == false`）：左上、右上、右下为 20pt 大圆角，左下为 5pt 小圆角。
-/// 因为 iOS 16 的 `UnevenRoundedRectangle` 尚未可用，这里用基础几何圆弧手动绘出四个独立圆角。
+/// 只画一次右尾路径，再按实际排版方向镜像。尾巴在原有 15pt 横向留白内，
+/// 不给正文额外加宽，也不对整条消息做 clipShape（操作行有负边距）。
 struct ChatBubbleShape: InsettableShape {
     let isUser: Bool
-    var largeRadius: CGFloat = ChatCompactLayout.bubbleCornerRadius
-    var tailRadius: CGFloat = ChatCompactLayout.bubbleTailCornerRadius
+    var position: ChatBubblePosition = .single
+    var direction: LayoutDirection = .leftToRight
     var insetAmount: CGFloat = 0
 
-    /// SwiftUI 在绘制 `.strokeBorder` 时会调用此方法向内收缩轮廓，确保描边不超出气泡边界。
+    /// strokeBorder 会先缩进半个线宽；内侧柔光还会再缩进外线的宽度，所以要累加。
     func inset(by amount: CGFloat) -> ChatBubbleShape {
         var copy = self
         copy.insetAmount += amount
@@ -94,35 +135,51 @@ struct ChatBubbleShape: InsettableShape {
 
     func path(in rect: CGRect) -> Path {
         let box = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        guard box.width > 0, box.height > 0 else { return Path() }
+        guard !box.isEmpty else { return Path() }
 
-        // 任一角的半径不能超过矩形短边的一半，否则圆弧会交叉变形。
-        let maxRadius = min(box.width, box.height) / 2
-        let large = min(max(0, largeRadius - insetAmount), maxRadius)
-        let tail = min(max(0, tailRadius - insetAmount), maxRadius)
-
-        let topLeft = large
-        let topRight = large
-        let bottomRight = isUser ? tail : large
-        let bottomLeft = isUser ? large : tail
+        // 每个组位都给尾巴留同一条侧边，避免组首、组中比组末宽出 6pt。
+        // 缩到不足以容纳尾根和圆角时，宁可只画小圆角，也不让两段曲线交叉。
+        let tail = Tokens.Radius.bubbleTail
+        guard min(box.width, box.height) >= 4 * tail else {
+            let radius = min(Tokens.Radius.bubbleAuxiliary, min(box.width, box.height) / 2)
+            return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: box)
+        }
+        let hasTail = position == .single || position == .last
+        let left = box.minX, side = box.maxX - (hasTail ? tail : 0)
+        let top = box.minY, bottom = box.maxY
+        let limit = min(side - left, box.height) / 2
+        let main = min(limit, max(0, Tokens.Radius.bubble - insetAmount))
+        let auxiliary = min(limit, max(0, Tokens.Radius.bubbleAuxiliary - insetAmount))
+        let upper = position == .first || position == .single ? main : auxiliary
+        let lower = position == .first || position == .middle ? auxiliary : main
 
         var path = Path()
-        // 从顶边左侧圆角终点出发，顺时针绕四条边绘制圆弧。
-        path.move(to: CGPoint(x: box.minX + topLeft, y: box.minY))
-        path.addArc(tangent1End: CGPoint(x: box.maxX, y: box.minY),
-                    tangent2End: CGPoint(x: box.maxX, y: box.maxY),
-                    radius: topRight)
-        path.addArc(tangent1End: CGPoint(x: box.maxX, y: box.maxY),
-                    tangent2End: CGPoint(x: box.minX, y: box.maxY),
-                    radius: bottomRight)
-        path.addArc(tangent1End: CGPoint(x: box.minX, y: box.maxY),
-                    tangent2End: CGPoint(x: box.minX, y: box.minY),
-                    radius: bottomLeft)
-        path.addArc(tangent1End: CGPoint(x: box.minX, y: box.minY),
-                    tangent2End: CGPoint(x: box.maxX, y: box.minY),
-                    radius: topLeft)
+        path.move(to: CGPoint(x: left + main, y: top))
+        path.addArc(tangent1End: CGPoint(x: side, y: top),
+                    tangent2End: CGPoint(x: side, y: bottom), radius: upper)
+        if position == .single || position == .last {
+            // 从竖直侧边平滑向外弯，尖端保留一小段圆弧，然后水平汇入底边。
+            // 两段曲线在尖端共享竖直切线；内描边不会像外贴三角那样产生尖锐斜接。
+            path.addLine(to: CGPoint(x: side, y: bottom - 2 * tail))
+            path.addCurve(to: CGPoint(x: box.maxX, y: bottom - tail * 0.2),
+                          control1: CGPoint(x: side, y: bottom - tail * 0.7),
+                          control2: CGPoint(x: box.maxX, y: bottom - tail * 0.5))
+            path.addCurve(to: CGPoint(x: side - tail, y: bottom),
+                          control1: CGPoint(x: box.maxX, y: bottom),
+                          control2: CGPoint(x: side, y: bottom))
+        } else {
+            path.addArc(tangent1End: CGPoint(x: side, y: bottom),
+                        tangent2End: CGPoint(x: left, y: bottom), radius: lower)
+        }
+        path.addArc(tangent1End: CGPoint(x: left, y: bottom),
+                    tangent2End: CGPoint(x: left, y: top), radius: main)
+        path.addArc(tangent1End: CGPoint(x: left, y: top),
+                    tangent2End: CGPoint(x: side, y: top), radius: main)
         path.closeSubpath()
-        return path
+
+        // 以矩形中轴翻转而不是以原点翻转，带偏移的背景与内描边也能正确对齐。
+        let tailOnRight = isUser == (direction == .leftToRight)
+        return tailOnRight ? path : path.applying(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 2 * box.midX, ty: 0))
     }
 }
 
@@ -288,13 +345,15 @@ struct ChatInlineTimestampText: View {
     let text: String
     let timestamp: String
     var color: Color = Tokens.Colors.textPrimary
+    // 系统可能用 tint 覆盖 AttributedString 的链接颜色，两处必须用同一个通过对比校验的值。
+    var timeColor: Color = Tokens.Colors.textPrimary
     @State private var expanded = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             (Text(text) + Text(text.isEmpty ? "" : "  ") + Text(timeLink(now: context.date)))
                 .foregroundStyle(color)
-                .tint(color.opacity(0.5))
+                .tint(timeColor)
                 // 4pt 额外行距在 16pt 正文下接近原型的 1.53 倍行高，多行英文更易阅读。
                 .lineSpacing(4)
                 .textSelection(.enabled)
@@ -310,7 +369,7 @@ struct ChatInlineTimestampText: View {
     private func timeLink(now: Date) -> AttributedString {
         var value = AttributedString(ChatTimestamp.text(timestamp, now: now, expanded: expanded))
         value.font = .system(size: 11)
-        value.foregroundColor = color.opacity(0.5)
+        value.foregroundColor = timeColor
         value.link = URL(string: "chat-timestamp://toggle")
         return value
     }

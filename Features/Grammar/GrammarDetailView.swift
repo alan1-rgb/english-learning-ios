@@ -24,7 +24,7 @@ struct GrammarDetailView: View {
                         .designFont(Tokens.Typography.bodyTextSmall.size, relativeTo: .subheadline)
                         .foregroundStyle(palette.accentText.color)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .speakerCard()
+                        .glassCard()
                         .accessibilityIdentifier("grammar.detail.notice")
                 }
 
@@ -37,6 +37,7 @@ struct GrammarDetailView: View {
                         message: "正在读取语法详情…",
                         compact: model.point != nil
                     )
+                    .glassStateCard()
                 }
 
                 if model.pendingExerciseId != nil {
@@ -85,7 +86,7 @@ struct GrammarDetailView: View {
                 .accessibilityAddTraits(.isHeader)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
     }
 
     /// 讲解、例句与易错点内容卡：复用 LearningContentSection，并把译文改用高对比度 textTertiary。
@@ -121,7 +122,7 @@ struct GrammarDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .speakerCard()
+        .glassCard()
     }
 
     /// 练习区：默认一次聚焦展示 1 道题目卡片（对齐原型单题节奏），多题时支持顶部及答后切换。
@@ -135,7 +136,7 @@ struct GrammarDetailView: View {
             Text("暂无练习")
                 .foregroundStyle(palette.textSecondary.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .speakerCard()
+                .glassCard()
         } else {
             let activeIndex = GrammarExercisePager.resolvedIndex(
                 current: currentExerciseIndex,
@@ -181,6 +182,7 @@ struct GrammarDetailView: View {
                     if await model.retryPending() { await onAttemptSaved() }
                 }
             }
+            .glassStateCard()
             .accessibilityIdentifier("grammar.detail.error")
         } else {
             AppStateView.error(
@@ -192,6 +194,7 @@ struct GrammarDetailView: View {
             ) {
                 Task { await model.refresh() }
             }
+            .glassStateCard()
             .accessibilityIdentifier("grammar.detail.error")
         }
     }
