@@ -396,20 +396,25 @@ final class LessonAudioPlayerTests: XCTestCase {
         model.audio.setLoopMode(.sentence)
         defer { model.deactivate() }
 
-        let activateTask = Task { await model.activate(autoNext: false) }
-        // 正文响应尚未放行前，媒体请求必须已经并行到达并触发 mediaArrivedWhileLessonBlocked。
-        await fulfillment(of: [lessonStarted, mediaArrivedWhileLessonBlocked], timeout: 3)
-        lessonRelease.release()
-        await activateTask.value
-
+        // 先订阅再激活：不论正文和音频谁先返回，都要看到同一时刻“已就绪且位置正确”。
+        // 初次就绪可能还在 0ms，不能只等 isReady，也不能只看正文里保存的进度。
         let restored = expectation(description: "播放器就绪并恢复到 1500ms")
         let obs = model.audio.$isReady.combineLatest(model.audio.$positionMs)
             .filter { $0.0 && (1_470...1_530).contains($0.1) }
             .prefix(1)
             .sink { _ in restored.fulfill() }
         defer { obs.cancel() }
-        await fulfillment(of: [restored], timeout: 5)
 
+        let activateTask = Task { await model.activate(autoNext: false) }
+        // 正文响应尚未放行前，媒体请求必须已经并行到达并触发 mediaArrivedWhileLessonBlocked。
+        await fulfillment(of: [lessonStarted, mediaArrivedWhileLessonBlocked], timeout: 3)
+        lessonRelease.release()
+        await activateTask.value
+
+        // activate() 等待音频准备任务，但 AVPlayer 的精确 seek 回调可能更晚才到。
+        // 满载模拟器上这条用例曾耗时 57 秒。60 秒仅作防挂上限，收到事件就立即继续。
+        await fulfillment(of: [restored], timeout: 60)
+        XCTAssertTrue(model.audio.isReady)
         XCTAssertEqual(model.currentSentenceIndex, 1)
         XCTAssertEqual(Double(model.audio.positionMs), 1_500, accuracy: 30)
         XCTAssertEqual(model.audio.sentenceLoopRange?.startMs, 1_000)

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import select_xctest_targets as selector
 import xctest_results as results
@@ -140,14 +141,53 @@ class RepositoryConsistencyGuardTests(unittest.TestCase):
         workflow_text = (ROOT / ".github/workflows/ios-tests.yml").read_text(encoding="utf-8")
         # plan job 必须把判定脚本写出的 skip_xctest 暴露为 job output
         self.assertIn("skip_xctest: ${{ steps.test_plan.outputs.skip_xctest }}", workflow_text)
-        # test job 必须依赖 plan，并在 skip_xctest == 'true' 时跳过整个 macOS XCTest job
+        # 只有明确要求执行时才展开矩阵；缺字段由始终运行的 test 汇总拒绝。
         self.assertIn("needs: plan", workflow_text)
-        self.assertIn("if: ${{ needs.plan.outputs.skip_xctest != 'true' }}", workflow_text)
+        self.assertIn("if: ${{ needs.plan.outputs.skip_xctest == 'false' }}", workflow_text)
         self.assertIn("\n  test:\n", workflow_text)
         self.assertIn("options: ['1', '2']", workflow_text)
-        self.assertIn("continue-on-error: true", workflow_text)
+        self.assertNotIn("continue-on-error: true", workflow_text)
+        self.assertIn("vars.PR_XCTEST_SHARDS || '2'", workflow_text)
+        self.assertEqual(workflow_text.count("github.event.pull_request.head.sha || github.sha"), 3)
+        self.assertNotIn("push:", workflow_text.split("on:\n", 1)[1].split("permissions:", 1)[0])
+        self.assertIn("fromJSON(needs.plan.outputs.matrix)", workflow_text)
+        self.assertIn("needs: [plan, execute]", workflow_text)
+        self.assertNotIn("gh run download", workflow_text)
+        self.assertNotIn("actions: read", workflow_text)
         self.assertIn("ref: ${{ env.TEST_SHA }}", workflow_text)
         self.assertNotIn("ios-ipa.yml", workflow_text)
+
+    def test_both_workflows_verify_before_the_only_archive(self) -> None:
+        """不触发 IPA 也能守住依赖链：只有 tag push 的 release 有写权限。"""
+        ipa = (ROOT / ".github/workflows/ios-ipa.yml").read_text()
+        pr = (ROOT / ".github/workflows/ios-tests.yml").read_text()
+        for workflow in (ipa, pr):
+            self.assertIn("needs: [plan, execute]\n    if: ${{ always() }}", workflow)
+            self.assertIn("fail-fast: false", workflow)
+            self.assertIn("max-parallel: 2", workflow)
+            self.assertIn("matrix.shard == 1", workflow)
+            self.assertIn("Scripts/xctest_results.py verify", workflow)
+            self.assertLess(workflow.index("run_xctest.sh check-inputs"), workflow.index("run_xctest.sh install"))
+            self.assertNotIn("[1,2]", workflow)
+        self.assertNotIn("xcodebuild archive", pr)
+        self.assertIn("vars.IPA_XCTEST_SHARDS || '2'", ipa)
+        self.assertIn('test "$PLAN_SCOPE" = full', ipa)
+        self.assertIn("--mode full", ipa)
+        self.assertNotIn("\n  pull_request:", ipa)
+        self.assertIn("- 'v*'", ipa)
+        self.assertIn("cancel-in-progress: false", ipa)
+        self.assertEqual(ipa.count("xcodebuild archive"), 1)
+        build, release = ipa.split("\n  release:\n")
+        self.assertNotIn("contents: write", build)
+        self.assertIn("contents: write", release)
+        archive = build.split("\n  build:\n")[1]
+        self.assertIn("needs: verify", archive)
+        self.assertNotIn("matrix:", archive)
+        self.assertNotIn("run_xctest.sh", archive)
+        self.assertIn("test_distribution.py", archive)
+        self.assertIn("needs: build", release)
+        for part in (archive, release):
+            self.assertIn("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')", part)
 
     def test_runner_script_uses_verified_prebuilt_xcodegen_and_real_xctest(self) -> None:
         """校验默认安装来源、固定摘要与真实的 build/test 两阶段命令。"""
@@ -157,6 +197,8 @@ class RepositoryConsistencyGuardTests(unittest.TestCase):
         self.assertIn("85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b", script)
         self.assertIn("xcodebuild build-for-testing", script)
         self.assertIn("xcodebuild test-without-building", script)
+        self.assertIn("-enumerate-tests -test-enumeration-style flat -test-enumeration-format json", script)
+        self.assertIn("-showdestinations", script)
 
 
 class SwiftClassExtractionTests(unittest.TestCase):
@@ -270,6 +312,7 @@ class IncrementalSelectionBehaviorTests(unittest.TestCase):
             "Resources/Assets.xcassets/Contents.json",
             "project.yml",
             ".github/workflows/ios-tests.yml",
+            ".github/workflows/ios-ipa.yml",
             "Scripts/validate_scaffold.py",
             "Scripts/select_xctest_targets.py",
             "Tests/MockURLProtocol.swift",
@@ -567,22 +610,175 @@ class XCTestResultManifestTests(unittest.TestCase):
                 tree["testNodes"][0]["children"][0], tree["testNodes"][0]["children"][0],
             ]}]})
 
-    def test_shard_verification_rejects_missing_duplicate_and_mismatched_toolchain(self) -> None:
-        tools = {"xcode": "16"}
-        plan = {"shards": [["A"], ["B"]], "head_ref": "same", "baseline_ids": ["A/test", "B/test"], "baseline_tools": tools}
-        reports = [
-            {"shard": 1, "sha": "same", "tools": tools, "ids": ["A/test"], "total": 1},
-            {"shard": 2, "sha": "same", "tools": tools, "ids": ["B/test"], "total": 1},
-        ]
-        results.verify_shards(plan, reports, "same")
-        for invalid in (
-            [reports[0], {**reports[1], "ids": ["A/test"]}],
-            [reports[0], {**reports[1], "tools": {"xcode": "17"}}],
-            [reports[0], {**reports[1], "sha": "other"}],
-        ):
-            with self.subTest(invalid=invalid[1]):
+    def test_ambiguous_ids_zero_and_normalization_collisions_fail(self) -> None:
+        # 类名和 target 重名时，带前缀与不带前缀必须得到同一个两段式 ID。
+        same_name = "EnglishLearningTests/testExample"
+        self.assertEqual(results.normalize_id(same_name), same_name)
+        self.assertEqual(results.normalize_id("EnglishLearningTests/" + same_name + "()"), same_name)
+        for raw in ("Other/A/testOne", "A/testOne/subcase", "A/", "A/testOne(x:)"):
+            with self.assertRaises(ValueError):
+                results.normalize_id(raw)
+        summary = dict(totalTestCount=2, passedTests=2, failedTests=0, skippedTests=0)
+        tree = {"testNodes": [{"nodeType": "Test Case", "nodeIdentifier": raw}
+                              for raw in ("A/testOne", "EnglishLearningTests/A/testOne()")]}
+        for counts in (summary, dict(summary, totalTestCount=0, passedTests=0), dict(summary, failedTests=1)):
+            with self.assertRaises(ValueError):
+                results.make_manifest(counts, tree)
+
+
+class StaticShardTests(unittest.TestCase):
+    """用极小的 Swift 样本串联计划、参数、枚举和汇总；不依赖历史 artifact 或 macOS。"""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "Tests").mkdir()
+        self.source = self.root / "Tests/Example.swift"
+        self.source.write_text('''
+            #if DEBUG
+            @MainActor final class A: XCTestCase {
+                /* func testComment() {} /* 嵌套 */ */
+                let example = #"class Fake: XCTestCase { func testFake() {} }"#
+                @MainActor func testOne() async throws { func testLocal() {} }
+                func testTwo() {}
+            }
+            final class B: XCTest.XCTestCase { func testOther() {} }
+            #endif
+        ''')
+        # 单独保留其他类，让增量枚举必须检查范围以外的测试，避免静态清单自证。
+        for name in "CD":
+            (self.root / f"Tests/{name}.swift").write_text(f"class {name}: XCTestCase {{ func testMore() {{}} }}")
+        self.plan = self.make_plan()
+        self.tools = {key: "v1" for key in results.TOOL_FIELDS}
+        self.reports = [dict(shard=i, sha="same", tools=self.tools, ids=ids, total=len(ids))
+                        for i, ids in enumerate(self.plan["expected_shards"], 1)]
+        self.reports[0]["enumerated_ids"] = self.plan["all_expected_ids"]
+
+    def make_plan(self, mode="auto", shards=2, custom="", path="Tests/Example.swift"):
+        plan = selector.build_test_plan(self.root, mode=mode, only_testing_raw=custom,
+                                        changed_entries=[selector.ChangedEntry("M", path)])
+        selector.prepare_shards(plan, self.root, shards, "same")
+        results.validate_plan(plan, "same")
+        return plan
+
+    def test_real_pr_scopes_and_worker_limit(self) -> None:
+        for path, scope, count in (("README.md", "smoke", 0), ("Tests/ChatAudioDurationTests.swift", "incremental", 1),
+                                   ("Features/Lessons/Model.swift", "incremental", 2), ("Core/A.swift", "full", 2),
+                                   (".github/workflows/ios-ipa.yml", "full", 2)):
+            with self.subTest(path=path):
+                plan = selector.build_test_plan(ROOT, changed_entries=[selector.ChangedEntry("M", path)], parallel_workers="2")
+                selector.prepare_shards(plan, ROOT, 2, "same")
+                results.validate_plan(plan, "same")
+                self.assertEqual((plan["scope"], plan["shard_count"]), (scope, count))
+                if count == 2:
+                    self.assertEqual(plan["parallel_workers"], "1")
+                if count == 1:
+                    self.assertEqual(plan["selected_test_classes"], ["ChatAudioDurationTests"])
+                    self.assertTrue(plan["only_testing_args"])
+
+    def test_deterministic_whole_classes_and_strict_fallback(self) -> None:
+        self.assertEqual(self.plan["expected_shards"], [["A/testOne", "A/testTwo"], ["B/testOther"]])
+        self.assertEqual(self.plan["shard_weights"], [2, 1])
+        self.assertEqual(self.make_plan("full")["shards"], [["A", "D"], ["B", "C"]])
+        for fragment in ("class E: XCTestCase {}", "class A: XCTestCase { func testOther() {} }",
+                         "class E: XCTestCase { func testFoo() {} func testFoo() {} }",
+                         "extension A { func helper() {} func testExtra() {} }",
+                         # 空子类也能继承测试；不能因为没有新方法就把它当作辅助类。
+                         "class Inherited: A {}", "class Inherited: A { func testIndirect() {} }",
+                         "class E: XCTestCase { static func testWrong() {} }",
+                         "class E: XCTestCase { func testWithArgs(x: Int) {} }",
+                         "#if OTHER\nclass E: XCTestCase { func testUnknown() {} }\n#endif"):
+            with self.subTest(fragment=fragment):
+                (self.root / "Tests/Unknown.swift").write_text(fragment)
+                plan = self.make_plan()
+                self.assertEqual((plan["scope"], plan["matrix"], plan["only_testing_args"]), ("full", [1], []))
+                self.assertTrue(plan["fallback_reason"])
+                self.assertEqual(self.make_plan("full")["matrix"], [1])
+        # 编程错误不能伪装成可恢复的静态清单问题。
+        with patch.object(selector, "scan_method_inventory", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.make_plan()
+
+    def test_single_full_incremental_and_custom_granularity(self) -> None:
+        full = self.make_plan("full", shards=1)
+        single = self.make_plan(shards=1)
+        custom = self.make_plan("custom", custom="A/testTwo,B")
+        self.assertEqual(custom["expected_ids"], ["A/testTwo", "B/testOther"])
+        with self.assertRaises(ValueError):
+            self.make_plan("custom", custom="A/testMissing")
+        for plan in (full, single, custom):
+            ids = plan["expected_ids"] or ["A/testNew"]
+            report = dict(shard=1, ids=ids, total=len(ids), tools=self.tools, sha="same")
+            results.verify_shards(plan, [report], "same")
+            with self.assertRaises(ValueError):
+                results.verify_shards(plan, [dict(report, ids=[], total=0)], "same")
+            if plan is not full:
                 with self.assertRaises(ValueError):
-                    results.verify_shards(plan, invalid, "same")
+                    results.verify_shards(plan, [dict(report, ids=["A/testOne"], total=1)], "same")
+
+    def test_preflight_checks_entire_file_and_checkout(self) -> None:
+        env = dict(SHARD="1", SHARD_COUNT="2", TEST_SHA="same", PARALLEL_WORKERS="1")
+        path = self.root / "only-testing-args-1.txt"
+        good = "-only-testing:EnglishLearningTests/A\n"
+        with patch.object(results, "BUILD", self.root):
+            path.write_text(good)
+            self.assertEqual(results.check_inputs(self.plan, env, "same"), path)
+            for change in (dict(SHARD="3"), dict(SHARD_COUNT="1"), dict(PARALLEL_WORKERS="2"), dict(TEST_SHA="old")):
+                with self.assertRaises(ValueError):
+                    results.check_inputs(self.plan, env | change, "same")
+            with self.assertRaises(ValueError):
+                results.check_inputs(self.plan, env, "old")
+            for text in ("", good.strip(), good + "-quiet\n", good * 2, good.replace("EnglishLearningTests", "Other")):
+                path.write_text(text)
+                with self.assertRaises(ValueError):
+                    results.check_inputs(self.plan, env, "same")
+            (self.root / "only-testing-args.txt").write_text("")
+            results.check_inputs(self.make_plan("full", 1), dict(env, SHARD_COUNT="1"), "same")
+            with self.assertRaises(ValueError):
+                results.check_inputs(self.make_plan(shards=1), dict(env, SHARD_COUNT="1"), "same")
+
+    def test_enumeration_requires_unfiltered_suite(self) -> None:
+        ids = self.plan["all_expected_ids"]
+        # 按 Xcode 16.4 的真实 flat 产物构造最小样本。即使本次增量只跑 A、B，
+        # 无过滤枚举仍要包含 C、D；颠倒顺序是为了确认比较依据是方法 ID 而不是输出顺序。
+        enabled = [{"identifier": f"EnglishLearningTests/{item}()"} for item in reversed(ids)]
+        suite = {"testPlan": "EnglishLearning", "disabledTests": [], "enabledTests": enabled}
+        data = {"errors": [], "values": [suite]}
+        self.assertEqual(results.enumeration_ids(data, self.plan), ids)
+        for invalid in (dict(data, errors=["failed"]), dict(data, values=[]), dict(data, values=[suite, suite]),
+                        dict(data, values=[{"tests": ids}]), dict(data, values=[dict(suite, disabledTests=enabled[:1])])):
+            with self.subTest(data=invalid), self.assertRaises(ValueError):
+                results.enumeration_ids(invalid, self.plan)
+
+        # 缺少未选中的 D、重复方法或对象格式错误，都必须在执行前被发现。
+        for items in ([], enabled[1:], enabled + enabled[:1], ids, [{}], [{"identifier": None}]):
+            with self.subTest(enabled=items), self.assertRaises(ValueError):
+                results.enumeration_ids(dict(data, values=[dict(suite, enabledTests=items)]), self.plan)
+
+    def test_gate_rejects_missing_duplicate_wrong_shard_and_wrong_tools(self) -> None:
+        results.verify_shards(self.plan, self.reports, "same")
+        first, second = self.reports
+        all_ids = self.plan["all_expected_ids"]
+        for reports in ([first], [first, first], [first, second, second],
+                        [dict(item, ids=all_ids, total=len(all_ids)) for item in self.reports],
+                        [dict(first, ids=["B/testOther", "A/testTwo"]), dict(second, ids=["A/testOne"])],
+                        [dict(first, ids=["A/testOne"] * 2), second], [dict(first, enumerated_ids=all_ids[:-1]), second],
+                        [first, dict(second, tools=dict(self.tools, xcode="other"))], [first, dict(second, sha="other")]):
+            with self.assertRaises(ValueError):
+                results.verify_shards(self.plan, reports, "same")
+
+    def test_upstream_failures_and_missing_outputs_never_skip_verification(self) -> None:
+        env = dict(TEST_SHA="same", PLAN_RESULT="success", EXECUTE_RESULT="success", PLAN_SCOPE="incremental",
+                   PLAN_SKIP="false", SHARD_COUNT="2", PLAN_MATRIX="[1, 2]", PARALLEL_WORKERS="1")
+        results.verify_outputs(self.plan, env)
+        for change in (dict(PLAN_RESULT="failure"), dict(EXECUTE_RESULT="skipped"), dict(EXECUTE_RESULT="cancelled"),
+                       dict(PLAN_SKIP=""), dict(SHARD_COUNT="1"), dict(PLAN_MATRIX="[2,1]"), dict(PLAN_MATRIX="")):
+            with self.assertRaises(ValueError):
+                results.verify_outputs(self.plan, env | change)
+        smoke = self.make_plan(path="README.md")
+        results.verify_outputs(smoke, dict(env, PLAN_SKIP="true", SHARD_COUNT="0", PLAN_MATRIX="[]",
+                                           PLAN_SCOPE="smoke", EXECUTE_RESULT="skipped"))
+        results.verify_shards(smoke, [], "same")
 
 
 class CliEndToEndTests(unittest.TestCase):
@@ -675,6 +871,8 @@ class CliEndToEndTests(unittest.TestCase):
 
         gh_text = gh_output.read_text(encoding="utf-8")
         self.assertIn("scope=smoke\n", gh_text)
+        self.assertIn("shard_count=0\n", gh_text)
+        self.assertIn("matrix=[]\n", gh_text)
         self.assertIn("skip_xctest=true\n", gh_text)
         self.assertIn("test_class_count=0\n", gh_text)
 
@@ -699,45 +897,34 @@ class CliEndToEndTests(unittest.TestCase):
         self.assertEqual(plan["scope"], "full")
         self.assertEqual(args_file.read_text(encoding="utf-8"), "")
 
-    def test_cli_shards_require_same_sha_unfiltered_baseline_and_write_separate_args(self) -> None:
-        """只有同 SHA 无过滤结果才分片；多类同文件按类拆开，full 参数文件保持为空。"""
-        inventory = selector.scan_test_inventory(ROOT)
-        classes = selector.all_known_test_classes(inventory)
-        identifiers = [f"{name}/test{index}" for index, name in enumerate(sorted(classes))]
-        baseline = {
-            "sha": "same-sha", "unfiltered": True, "total": len(identifiers),
-            "ids": identifiers, "tools": {"xcode": "16"},
-        }
-        shards = selector.split_full_suite(classes, baseline, "same-sha")
-        self.assertEqual(len(shards), 2)
-        self.assertTrue(all(shards))
-        self.assertFalse(set(shards[0]) & set(shards[1]))
-        self.assertEqual(set(shards[0]) | set(shards[1]), classes)
-        self.assertEqual(selector.split_full_suite(classes, baseline, "other-sha"), [])
-        self.assertEqual(selector.split_full_suite(classes, {key: value for key, value in baseline.items() if key != "tools"}, "same-sha"), [])
-        incomplete = {**baseline, "ids": identifiers[:-1], "total": len(identifiers) - 1}
-        self.assertEqual(selector.split_full_suite(classes, incomplete, "same-sha"), [])
-
-        baseline_file = self.work_dir / "baseline.json"
-        baseline_file.write_text(json.dumps(baseline), encoding="utf-8")
+    def test_cli_static_shards_generate_method_ids_and_separate_args(self) -> None:
+        """静态清单按当前源码生成真实方法 ID，并把整类稳定分到互斥分片。"""
         plan_file = self.work_dir / "xctest-plan.json"
         args_file = self.work_dir / "only-testing-args.txt"
         proc = self._run_cli([
-            "--mode", "full", "--head-ref", "same-sha", "--shard-baseline", str(baseline_file),
+            "--mode", "full", "--head-ref", "HEAD", "--shards", "2",
             "--plan-file", str(plan_file), "--args-file", str(args_file),
         ])
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         plan = json.loads(plan_file.read_text(encoding="utf-8"))
         self.assertEqual(plan["scope"], "full")
+        self.assertEqual(plan["shard_count"], 2)
         self.assertEqual(plan["only_testing_args"], [])
         self.assertEqual(args_file.read_text(encoding="utf-8"), "")
-        args_by_class = []
+        self.assertTrue(plan["expected_ids"])
+        self.assertEqual(plan["sha"], subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
+        results.validate_plan(plan, plan["sha"])
+        self.assertEqual(sorted(sum(plan["expected_shards"], [])), sorted(plan["expected_ids"]))
+        self.assertFalse(set(plan["expected_shards"][0]) & set(plan["expected_shards"][1]))
         for index, names in enumerate(plan["shards"], start=1):
             path = args_file.with_name(f"only-testing-args-{index}.txt")
             lines = path.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(lines), len(names))
-            args_by_class.extend(line.rsplit("/", 1)[-1] for line in lines)
-        self.assertEqual(set(args_by_class), classes)
+            self.assertEqual(lines, [f"-only-testing:EnglishLearningTests/{name}" for name in names])
+
+        with self.assertRaises(ValueError):
+            selector.split_test_classes({"OnlyClass"}, {"OnlyClass": 1}, 0)
+        with self.assertRaises(ValueError):
+            selector.split_test_classes({"EmptyClass"}, {"EmptyClass": 0}, 2)
 
     def test_cli_invalid_custom_class_returns_nonzero(self) -> None:
         """custom 模式传入不存在的类名时，CLI 必须返回非 0 立即拦截。"""

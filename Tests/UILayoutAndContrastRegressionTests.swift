@@ -309,6 +309,33 @@ final class UILayoutAndContrastRegressionTests: XCTestCase {
 
     // MARK: - #5：单词详情底部保留充足呼吸空间
 
+    func testWordDetailDisclosureKeepsSystemCardEndpoints() {
+        // 同一宽度、字号和正文下，用改动前的系统控件作基准。分别测两端，
+        // 既能发现重复的玻璃内距，也能发现只在展开时才出现的正文裁切。
+        let proposal = CGSize(width: 288, height: 10_000)
+        let body = Text("词条信息与原始词形数据应随辅助字号自然换行，不压缩正文。")
+            .fixedSize(horizontal: false, vertical: true)
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            var heights: [CGFloat] = []
+            for expanded in [false, true] {
+                let original = DisclosureGroup("词条信息", isExpanded: .constant(expanded)) {
+                    body.padding(.top, Tokens.Spacing.xs)
+                }
+                .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
+                .glassCard()
+                .environment(\.dynamicTypeSize, size)
+                let card = WordDetailDisclosureCard(title: "词条信息", isExpanded: .constant(expanded)) { body }
+                    .environment(\.dynamicTypeSize, size)
+                let expected = UIHostingController(rootView: original).sizeThatFits(in: proposal)
+                let actual = UIHostingController(rootView: card).sizeThatFits(in: proposal)
+                XCTAssertEqual(actual.width, expected.width, accuracy: 0.5)
+                XCTAssertEqual(actual.height, expected.height, accuracy: 0.5)
+                heights.append(actual.height)
+            }
+            XCTAssertGreaterThan(heights[1], heights[0], "展开后必须为正文分配额外高度")
+        }
+    }
+
     func testWordDetailLeavesGenerousBottomBreathingSpaceAboveTabBar() async throws {
         let context = SessionContext()
         let (client, session) = makeSeedClient(context: context)
