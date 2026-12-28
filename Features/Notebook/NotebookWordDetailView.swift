@@ -50,8 +50,9 @@ struct NotebookWordDetailView: View {
                         WordDetailFormsCard(forms: dictionaryWord.forms, rawExchange: exchange)
                     }
 
-                    // 词条元数据默认折叠收拢，保留全部服务端字段又不打断首屏阅读。
-                    DisclosureGroup("词条信息", isExpanded: $showsMetadata) {
+                    // 上面的词形卡已经自带开合与背景；这里只接入独立的元数据开关，
+                    // 让两张卡能分别展开，收藏或掌握状态刷新时不重新触发开合。
+                    WordDetailDisclosureCard(title: "词条信息", isExpanded: $showsMetadata) {
                         VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                             ForEach(dictionaryWord.metadata) { field in
                                 HStack(alignment: .firstTextBaseline, spacing: Tokens.Spacing.xs) {
@@ -65,11 +66,7 @@ struct NotebookWordDetailView: View {
                                 }
                             }
                         }
-                        .padding(.top, Tokens.Spacing.xs)
                     }
-                    .designFont(Tokens.Typography.bodyTextMedium.size, relativeTo: .body, weight: .semibold)
-                    .foregroundStyle(palette.textPrimary.color)
-                    .glassCard()
                     .accessibilityIdentifier("notebook.detail.metadata")
 
                     // 底部全宽次按钮：沿用后端单向掌握协议，已掌握后禁用避免重复提交。

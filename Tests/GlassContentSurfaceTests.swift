@@ -37,6 +37,22 @@ final class GlassContentSurfaceTests: XCTestCase {
         }
     }
 
+    func testDisclosureCardStaysLightweightAcrossMaterialLimits() {
+        // 分别检查宽、高和面积的临界尺寸。只有固定槽和概览在边界内能申请材质，
+        // 详情卡即使短到足以放下完整材质，也只能沿用轻量边光或无障碍实底。
+        for size in [CGSize(width: 768, height: 44), CGSize(width: 375, height: 360),
+                     CGSize(width: 500, height: 320)] {
+            XCTAssertTrue(GlassContentRole.fixedSearch.allowsMaterial(in: size))
+            XCTAssertTrue(GlassContentRole.overview.allowsMaterial(in: size))
+            XCTAssertFalse(GlassContentRole.card.allowsMaterial(in: size))
+            XCTAssertEqual(GlassContentRole.card.radius(in: size), 16)
+        }
+        XCTAssertEqual(GlassContentRole.card.radius(in: CGSize(width: 320, height: 18)), 9)
+        XCTAssertFalse(GlassFrameBudget.canSample(lowPower: true, thermal: .nominal))
+        XCTAssertFalse(GlassFrameBudget.canSample(lowPower: false, thermal: .serious))
+        XCTAssertFalse(GlassFrameBudget.canSample(lowPower: false, thermal: .critical))
+    }
+
     func testAccessibilityAndOpaqueThresholdAlwaysWin() {
         for role in GlassContentRole.allCases {
             for native in [false, true] {
@@ -74,18 +90,28 @@ final class GlassContentSurfaceTests: XCTestCase {
         let source = GlassBackdropSource()
         let tab = GlassSurfaceView(frame: .zero)
         source.surface = tab
-        let content = VStack(spacing: 0) {
-            Color.clear.frame(height: 44).glassContentBackground(.fixedSearch)
-            Color.clear.frame(height: 120).glassContentBackground(.settingsGroup)
+        func content(expanded: Bool) -> some View {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 44).glassContentBackground(.fixedSearch)
+                Color.clear.frame(height: 120).glassContentBackground(.settingsGroup)
+                WordDetailDisclosureCard(title: "词形变化", isExpanded: .constant(expanded)) {
+                    // 展开后超过 360pt 高度限制，模拟长正文把原卡撑高。
+                    Color.clear.frame(height: 400)
+                }
+            }
+            .environment(\.glassBackdrop, source)
         }
-        .environment(\.glassBackdrop, source)
-        let host = UIHostingController(rootView: content)
+        let host = UIHostingController(rootView: content(expanded: false))
         for width: CGFloat in [375, 430] {
-            host.view.frame = CGRect(x: 0, y: 0, width: width, height: 164)
-            host.view.setNeedsLayout()
-            host.view.layoutIfNeeded()
-            XCTAssertTrue(source.surface === tab)
-            XCTAssertFalse(tab.isRefreshing)
+            host.view.frame = CGRect(x: 0, y: 0, width: width, height: 850)
+            for expanded in [false, true, false] {
+                // 保持同一个宿主和底栏，检查开合两端以及收起后的采样源。
+                host.rootView = content(expanded: expanded)
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                XCTAssertTrue(source.surface === tab)
+                XCTAssertFalse(tab.isRefreshing)
+            }
         }
     }
 }

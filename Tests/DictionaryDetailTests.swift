@@ -227,6 +227,52 @@ final class DictionaryNotebookStateTests: XCTestCase {
 /// 两处详情复用同一组件，直接测量真实组件高度，防止恢复为每行带大留白的分组列表。
 @MainActor
 final class DictionaryCompactLayoutTests: XCTestCase {
+    func testExpansionReplacesControlAnimationAndImmediatelyAcceptsReversal() {
+        // 记录真正写回原绑定的值和事务，而不是按弹簧时长猜测什么时候能再点。
+        var expanded = false
+        var writes: [Bool] = []
+        var updates: [Transaction] = []
+        let state = Binding<Bool>(get: { expanded }, set: { value, transaction in
+            expanded = value
+            writes.append(value)
+            updates.append(transaction)
+        })
+        let control = state.wordDetailExpansion(reduceMotion: false).animation(Tokens.Motion.standard)
+        XCTAssertFalse(control.wrappedValue)
+        for target in [true, false, true] {
+            control.wrappedValue = target
+            XCTAssertEqual(state.wrappedValue, target)
+        }
+        // 系统重复提交当前值时，不应多一段空动画或多一次写回。
+        control.wrappedValue = true
+        XCTAssertEqual(writes, [true, false, true])
+        for update in updates {
+            XCTAssertEqual(update.animation, Tokens.Motion.cardExpand)
+            XCTAssertTrue(update.disablesAnimations, "不能让子视图的隐式动画再覆盖显式弹簧")
+        }
+
+        // 若原状态直接变化，控件应立即读到它，不经过另一份缓存或再写回一次。
+        expanded = false
+        XCTAssertFalse(control.wrappedValue)
+        XCTAssertEqual(writes.count, 3)
+    }
+
+    func testExpansionHonorsReduceMotionAndDisabledParentTransaction() {
+        // 两条禁动路径都要覆盖控件传来的非空动画，同时保留开关写入。
+        for reduceMotion in [true, false] {
+            var incoming = Transaction(animation: Tokens.Motion.standard)
+            incoming.disablesAnimations = !reduceMotion
+            var observed: Transaction?
+            let state = Binding<Bool>(get: { false }, set: { value, transaction in
+                XCTAssertTrue(value)
+                observed = transaction
+            })
+            state.wordDetailExpansion(reduceMotion: reduceMotion).transaction(incoming).wrappedValue = true
+            XCTAssertNil(observed?.animation)
+            XCTAssertEqual(observed?.disablesAnimations, true)
+        }
+    }
+
     func testHeaderKeepsNormalPhoneticAndThreeActionsOnOneCompactRow() {
         let header = CompactWordDetailHeader(word: "running", phonetic: "/ˈrʌnɪŋ/") {
             ForEach(["speaker.wave.2.fill", "bookmark", "checkmark"], id: \.self) { symbol in
