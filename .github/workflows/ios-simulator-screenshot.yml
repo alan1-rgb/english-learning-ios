@@ -56,7 +56,7 @@ jobs:
     # 保留 arm64 架构，确保打包的模拟器 .app 仍可用于 Appetize 等 arm64 云模拟器。
     # 优先使用手动输入，其次使用仓库 Variables 的 MACOS_RUNNER，最后回退到 macos-26。
     runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-26' }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
