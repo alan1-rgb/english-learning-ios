@@ -140,6 +140,9 @@ final class ChatStreamingModelTests: XCTestCase {
         }
         let model = ChatHistoryModel(conversationId: chatTestConversationId, service: chatTestService(harness))
         await prepare(model)
+        // 订阅跨过首次发送和重试两笔请求。重试复用本地轮次，不应让同一个气泡再次入场。
+        var insertionIDs: [String] = []
+        let observation = model.userBubbleInsertions.sink { insertionIDs.append($0) }
         model.draft = "First input"
         await model.send()
         XCTAssertEqual(model.turns.last?.status, .failed)
@@ -147,8 +150,11 @@ final class ChatStreamingModelTests: XCTestCase {
         XCTAssertEqual(model.draft, "First input")
         XCTAssertFalse(model.canSend)
         let id = try XCTUnwrap(model.turns.last?.id)
+        XCTAssertEqual(insertionIDs, [id], "新发只通知一次，身份是本地轮次而非服务器回执")
         model.draft = "Next draft"
         await model.retry(id: id)
+        withExtendedLifetime(observation) {}
+        XCTAssertEqual(insertionIDs, [id], "重试不能追加新的入场信号")
         XCTAssertEqual(posts.count, 2)
         XCTAssertEqual(posts[0].0, posts[1].0)
         let first = try JSONSerialization.jsonObject(with: posts[0].1) as? NSDictionary

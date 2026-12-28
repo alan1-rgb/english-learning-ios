@@ -10,6 +10,7 @@ struct ChatHistoryView: View {
     @StateObject private var model: ChatHistoryModel
     @StateObject private var camera = ChatCameraModel()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appUndoToast) private var undoToast
     @EnvironmentObject private var session: AuthSession
@@ -25,11 +26,41 @@ struct ChatHistoryView: View {
     @Environment(\.dismiss) private var dismiss
     // 导航栈可能保留已离开的视图；前台通知只能恢复当前可见会话，不能复活旧订阅。
     @State private var isVisible = false
+    @State private var bubbleInsertion: ChatBubbleInsertion?
+    // 失去有效上下文时只换绘制层，不重建消息或输入框，也不把旧弹簧带到下一次布局。
+    @State private var bubblePaintEpoch = UUID()
     private let service: ChatService
     private let speakingTasksService: SpeakingTasksService
     private let switchScenario: () -> Void
     private let newConversation: () -> Void
     private let showHistory: () -> Void
+
+    private var allowsBubbleMotion: Bool {
+        isVisible && scenePhase == .active && !reduceMotion && !camera.showsCamera && !showsOptions && !showsSpeakingTasks
+    }
+
+    // 只判断这次提示对应的发送；已结束或被历史合并时直接换回静态画笔。
+    private var validInsertionID: String? {
+        guard let id = bubbleInsertion?.turnID, model.canPresentUserBubbleInsertion(id: id) else { return nil }
+        return id
+    }
+
+    private func resetBubbleMotion() {
+        bubbleInsertion = nil
+        bubblePaintEpoch = UUID()
+    }
+
+    private func resolveInsertion(_ id: String, isInViewport: Bool) {
+        guard var insertion = bubbleInsertion, insertion.turnID == id, !insertion.released else { return }
+        guard isInViewport, allowsBubbleMotion, ContinuousClock.now < insertion.expiresAt,
+              model.canPresentUserBubbleInsertion(id: id) else {
+            bubbleInsertion = nil
+            return
+        }
+        // 初始轮廓已参与当前布局；只改画笔的目标值，正文和滚动不继承这笔动画。
+        insertion.released = true
+        bubbleInsertion = insertion
+    }
 
     private static let draftAnchorID = "chat.draft.anchor"
 
@@ -59,6 +90,9 @@ struct ChatHistoryView: View {
     /// - 对话超过一屏时，待发区紧跟最后一条消息随列表自然滚动。
     private var historyContent: some View {
         GeometryReader { viewport in
+            let turns = model.turns
+            // 惰性地产生「稳定 ID + 索引」；逐字更新不会先复制全历史来查相邻项。
+            let rows = turns.indices.lazy.map { ChatIndexedTurn(index: $0, id: turns[$0].id) }
             ScrollViewReader { proxy in
                 ScrollView {
                     ChatPinnedDraftStack(
@@ -84,12 +118,17 @@ struct ChatHistoryView: View {
                                 }
 
                                 LazyVStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                                    ForEach(model.turns.indices, id: \.self) { index in
-                                        let turn = model.turns[index]
+                                    ForEach(rows) { row in
+                                        let turn = turns[row.index]
                                         ChatTurnView(
                                             turn: turn,
-                                            turnIndex: index,
-                                            turns: model.turns,
+                                            turnIndex: row.index,
+                                            turns: turns,
+                                            insertion: validInsertionID == turn.id ? bubbleInsertion : nil,
+                                            paintEpoch: bubblePaintEpoch,
+                                            allowsBubbleMotion: allowsBubbleMotion,
+                                            viewportSize: viewport.size,
+                                            resolveInsertion: resolveInsertion,
                                             model: model,
                                             service: service,
                                             lookAhead: session.readingPreferences.lookAhead,
@@ -147,6 +186,8 @@ struct ChatHistoryView: View {
                         .id(Self.draftAnchorID)
                     }
                 }
+                .coordinateSpace(name: ChatBubbleInsertion.viewport)
+                .onChange(of: viewport.size) { _ in resetBubbleMotion() }
                 .refreshable { await model.load() }
                 // 新轮次定位到最新气泡；流式正文变化也跟随底部，避免输入框遮住刚收到的内容。
                 .onChange(of: model.turns.last?.id) { id in
@@ -246,7 +287,26 @@ struct ChatHistoryView: View {
             model.readingLookAhead = session.readingPreferences.lookAhead
             if scenePhase == .active { await model.activate() }
         }
+        .onReceive(model.userBubbleInsertions) { id in
+            guard allowsBubbleMotion else { return }
+            // 订阅不重放：页面进入时已有的轮次天然是静态基线。只给刚出现的轮次一次布局机会。
+            bubbleInsertion = ChatBubbleInsertion(turnID: id)
+        }
+        .onChange(of: allowsBubbleMotion) { _ in resetBubbleMotion() }
+        .onChange(of: layoutDirection) { _ in resetBubbleMotion() }
+        .onChange(of: validInsertionID) { id in
+            if id == nil { bubbleInsertion = nil }
+        }
+        .task(id: bubbleInsertion?.turnID) {
+            // 惰性列表可能从未布局这条消息。到期只撤销入场资格，不用计时器结束弹簧。
+            guard let offer = bubbleInsertion, !offer.released else { return }
+            do { try await ContinuousClock().sleep(until: offer.expiresAt) } catch { return }
+            if !Task.isCancelled, bubbleInsertion?.turnID == offer.turnID, bubbleInsertion?.released == false {
+                bubbleInsertion = nil
+            }
+        }
         .onDisappear {
+            resetBubbleMotion()
             // 相机是本页主动展示的全屏界面，不把这次遮挡当作退出会话。
             if !camera.showsCamera {
                 isVisible = false
@@ -509,6 +569,30 @@ struct ChatHistoryView: View {
     }
 }
 
+private struct ChatIndexedTurn: Identifiable {
+    let index: Int
+    let id: String
+}
+
+/// 页面已经按会话隔离。这里只保存本端新轮次的视觉提示，不保存历史状态。
+private struct ChatBubbleInsertion {
+    static let viewport = "chat.history.bubbleViewport"
+    let turnID: String
+    // 这是等待首次布局的有效期，不是弹簧时长。迟到的惰性行以静态轮廓出现。
+    let expiresAt = ContinuousClock.now.advanced(by: .milliseconds(200))
+    var released = false
+}
+
+/// 只替换填色和边线。分组、方向或动效资格变化时，正文和控件仍保留原身份。
+private struct ChatBubblePaintIdentity: Hashable {
+    let epoch: UUID
+    let rightToLeft: Bool
+    let position: ChatBubblePosition
+    var insertionID: String? = nil
+    var failed = false
+    var isStatic = false
+}
+
 /// 单轮对话（用户气泡 + AI 回复气泡）。
 /// AI 回复左对齐并限制为 90% 宽；组位决定顶部辅角、底部辅角和指向左侧的短尾。
 @MainActor
@@ -516,11 +600,14 @@ private struct ChatTurnView: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
     @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let turn: ChatTurnState
     let turnIndex: Int
     let turns: [ChatTurnState]
+    let insertion: ChatBubbleInsertion?
+    let paintEpoch: UUID
+    let allowsBubbleMotion: Bool
+    let viewportSize: CGSize
+    let resolveInsertion: (String, Bool) -> Void
     @ObservedObject var model: ChatHistoryModel
     let service: ChatService
     let lookAhead: Bool
@@ -533,13 +620,8 @@ private struct ChatTurnView: View {
     private var assistantPosition: ChatBubblePosition {
         ChatBubbleGrouping.position(at: turnIndex, speaker: .assistant, turns: turns)
     }
-    private var rim: LinearGradient {
-        LinearGradient(
-            colors: ChatBubbleSurface.rimColors(dark: palette.background.relativeLuminance < 0.5, increased: colorSchemeContrast == .increased),
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
+    // 开合状态只由建议按钮切换，刷新沿用原值。连点在同一画笔上重设目标，不等上一次动画完成。
+    private var suggestionsProgress: CGFloat { turn.showsSuggestions ? 1 : 0 }
 
     var body: some View {
         VStack(spacing: Tokens.Spacing.sm) {
@@ -550,6 +632,10 @@ private struct ChatTurnView: View {
                     turn: turn,
                     position: ChatBubbleGrouping.position(at: turnIndex, speaker: .user, turns: turns),
                     direction: layoutDirection,
+                    insertion: allowsBubbleMotion ? insertion : nil,
+                    paintEpoch: paintEpoch,
+                    viewportSize: viewportSize,
+                    resolveInsertion: resolveInsertion,
                     model: model,
                     service: service,
                     editResend: editResend
@@ -646,13 +732,16 @@ private struct ChatTurnView: View {
                     .foregroundStyle(palette.textPrimary.color)
                     .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
                     .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
-                    .background(palette.incomingBubble.color, in: ChatBubbleShape(
-                        isUser: false, position: assistantPosition, direction: layoutDirection
-                    ))
-                    .overlay {
-                        ChatBubbleShape(isUser: false, position: assistantPosition, direction: layoutDirection)
-                            .strokeBorder(rim, lineWidth: Tokens.Separator.hairlineWidth(displayScale: displayScale))
-                            .allowsHitTesting(false)
+                    .background {
+                        let position = assistantPosition
+                        // 建议来源消失时直接更换画笔，后续流式更新不延续旧的开合形变。
+                        let canMorph = allowsBubbleMotion && !turn.suggestions.isEmpty
+                        ChatBubblePaint(shape: ChatBubbleShape(
+                            isUser: false, position: position, direction: layoutDirection, progress: suggestionsProgress
+                        ), allowsMotion: canMorph)
+                        .id(ChatBubblePaintIdentity(epoch: paintEpoch, rightToLeft: layoutDirection == .rightToLeft,
+                                                    position: position, isStatic: !canMorph))
+                        .transition(.identity)
                     }
                 }
                 .accessibilityElement(children: .contain)
@@ -699,9 +788,8 @@ private struct ChatTurnView: View {
                 // 仅在存在表达建议时插入弹性间距把按钮推到最右，避免无建议的短回复被强行撑宽。
                 Spacer(minLength: 8)
                 Button {
-                    let willExpand = !turn.showsSuggestions
-                    model.toggleSuggestions(id: turn.id)
-                    if willExpand { onExpandSuggestions(turn.id) }
+                    guard let expanded = model.toggleSuggestions(id: turn.id) else { return }
+                    if expanded { onExpandSuggestions(turn.id) }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles")
@@ -736,21 +824,16 @@ private struct ChatTurnView: View {
 private struct ChatUserBubble: View {
     // 随当前页面的外观选色，避免系统深色与手动选择的深蓝外观混用。
     @Environment(\.appPalette) private var palette
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let turn: ChatTurnState
     let position: ChatBubblePosition
     let direction: LayoutDirection
+    let insertion: ChatBubbleInsertion?
+    let paintEpoch: UUID
+    let viewportSize: CGSize
+    let resolveInsertion: (String, Bool) -> Void
     private var message: ChatUserMessage { turn.userMessage }
     private var bubbleForeground: Color {
         failed ? palette.textPrimary.color : ChatBubbleSurface.outgoingForeground(palette: palette).color
-    }
-    private var rim: LinearGradient {
-        LinearGradient(
-            colors: ChatBubbleSurface.rimColors(dark: palette.background.relativeLuminance < 0.5, increased: colorSchemeContrast == .increased),
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
     }
     private var failed: Bool { turn.status == .failed || (turn.isTranscribing && model.voice.phase == .failed) }
     @ObservedObject var model: ChatHistoryModel
@@ -839,24 +922,35 @@ private struct ChatUserBubble: View {
             .padding(.horizontal, ChatCompactLayout.bubbleHorizontalPadding)
             .padding(.vertical, ChatCompactLayout.bubbleVerticalPadding)
             .background {
-                let shape = ChatBubbleShape(isUser: true, position: position, direction: direction)
-                if failed {
-                    shape.fill(palette.error.color.opacity(0.10))
-                } else {
-                    shape.fill(LinearGradient(
-                        colors: [palette.outgoingBubbleStart.color, palette.outgoingBubbleEnd.color],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ))
+                // 失效或离屏的提示不留给下一次布局。释出的画笔保留身份，让弹簧从当前轮廓收尾。
+                let offer = insertion.flatMap { candidate -> ChatBubbleInsertion? in
+                    guard !failed, candidate.released || ContinuousClock.now < candidate.expiresAt else { return nil }
+                    return candidate
                 }
-            }
-            .overlay {
-                let shape = ChatBubbleShape(isUser: true, position: position, direction: direction)
-                if failed {
-                    shape.strokeBorder(palette.error.color.opacity(0.55), lineWidth: 1)
-                } else {
-                    shape.strokeBorder(rim, lineWidth: Tokens.Separator.hairlineWidth(displayScale: displayScale))
-                }
+                let waiting = offer?.released == false
+                ChatBubblePaint(shape: ChatBubbleShape(isUser: true, position: position, direction: direction,
+                                                      progress: waiting ? 0 : 1),
+                                allowsMotion: offer != nil, failed: failed)
+                    .id(ChatBubblePaintIdentity(epoch: paintEpoch, rightToLeft: direction == .rightToLeft,
+                                                position: position, insertionID: offer?.turnID, failed: failed))
+                    .transition(.identity)
+                    .overlay {
+                        if let offer, waiting {
+                            // 新发信号已指定轮次，不能用历史行的 onAppear 判断它是不是新消息。
+                            // iOS 16 用覆盖层读取气泡的实际位置，不改变正文布局，也不持续观察滚动。
+                            GeometryReader { geometry in
+                                Color.clear.onAppear {
+                                    let frame = geometry.frame(in: .named(ChatBubbleInsertion.viewport))
+                                    let viewport = CGRect(origin: .zero, size: viewportSize)
+                                    // 首次布局后由页面复核身份和时限。离屏或过期就撤掉提示，
+                                    // 否则只释放画笔的动画；两种结果都会移除这个测量层。
+                                    resolveInsertion(offer.turnID, !frame.intersection(viewport).isEmpty)
+                                }
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        }
+                    }
             }
         }
         .accessibilityElement(children: .contain)
