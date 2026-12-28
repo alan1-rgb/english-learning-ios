@@ -385,8 +385,6 @@ final class ChatHistoryModel: ObservableObject {
 
     /// 返回实际切换后的状态，连点时也不用根据上一次绘制的值猜测是否展开。
     @discardableResult
-    /// 直接返回模型中的开合状态，连点时不必用上一帧的按钮文字猜测方向。
-    @discardableResult
     func toggleSuggestions(id: String) -> Bool? {
         guard let index = turns.firstIndex(where: { $0.id == id }) else { return nil }
         turns[index].showsSuggestions.toggle()

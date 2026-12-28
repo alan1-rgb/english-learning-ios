@@ -936,12 +936,16 @@ private struct ChatUserBubble: View {
                     .transition(.identity)
                     .overlay {
                         if let offer, waiting {
-                            // 只给新气泡测一次视口交集；普通历史行不挂滚动观察，也不因出现而要求重播。
-                            Color.clear.onGeometryChange(for: Bool.self) { geometry in
-                                let frame = geometry.frame(in: .named(ChatBubbleInsertion.viewport))
-                                return !frame.isEmpty && frame.intersects(CGRect(origin: .zero, size: viewportSize))
-                            } action: { isVisible in
-                                resolveInsertion(offer.turnID, isVisible)
+                            // 新发信号已指定轮次，不能用历史行的 onAppear 判断它是不是新消息。
+                            // iOS 16 用覆盖层读取气泡的实际位置，不改变正文布局，也不持续观察滚动。
+                            GeometryReader { geometry in
+                                Color.clear.onAppear {
+                                    let frame = geometry.frame(in: .named(ChatBubbleInsertion.viewport))
+                                    let viewport = CGRect(origin: .zero, size: viewportSize)
+                                    // 首次布局后由页面复核身份和时限。离屏或过期就撤掉提示，
+                                    // 否则只释放画笔的动画；两种结果都会移除这个测量层。
+                                    resolveInsertion(offer.turnID, !frame.intersection(viewport).isEmpty)
+                                }
                             }
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)

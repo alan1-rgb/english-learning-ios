@@ -117,6 +117,68 @@ final class ChatCompactLayoutTests: XCTestCase {
         XCTAssertTrue(ChatBubbleShape(isUser: true).path(in: .zero).isEmpty)
     }
 
+    /// 直接量路径边界，不依赖设备的刷新率或弹簧落在哪一帧。用非零原点也能检查镜像轴。
+    func testBubbleMorphRecessMovesOnlyTheSpeakerEdge() {
+        let rect = CGRect(x: 12, y: 8, width: 160, height: 80)
+        var user = ChatBubbleShape(isUser: true)
+        var assistant = ChatBubbleShape(isUser: false)
+        let samples: [(progress: CGFloat, outgoing: CGFloat, incoming: CGFloat)] = [
+            (0, 4, 0), (0.5, 2, 4), (1, 0, 0), (0.5, 2, 4), (0, 4, 0)
+        ]
+        // 和 SwiftUI 一样写入 animatableData，再反向走一遍。建议开合的两个终点都应恢复完整轮廓。
+        for sample in samples {
+            user.animatableData = sample.progress
+            assistant.animatableData = sample.progress
+            let outgoing = user.path(in: rect).boundingRect
+            let incoming = assistant.path(in: rect).boundingRect
+            XCTAssertEqual(outgoing.minX, rect.minX, accuracy: 0.01)
+            XCTAssertEqual(outgoing.maxX, rect.maxX - sample.outgoing, accuracy: 0.01)
+            XCTAssertEqual(incoming.minX, rect.minX + sample.incoming, accuracy: 0.01)
+            XCTAssertEqual(incoming.maxX, rect.maxX, accuracy: 0.01)
+        }
+    }
+
+    func testBubbleMorphClampsSpringOvershootToEndpointPaths() {
+        let rect = CGRect(x: 0, y: 0, width: 160, height: 80)
+        for isUser in [true, false] {
+            // 比较整条路径，避免只检查外框而漏掉过冲时尾巴或圆角的变形。
+            func path(_ progress: CGFloat) -> Path {
+                ChatBubbleShape(isUser: isUser, progress: progress).path(in: rect)
+            }
+            XCTAssertEqual(path(-0.2), path(0))
+            XCTAssertEqual(path(1.2), path(1))
+        }
+    }
+
+    func testTinyBubbleUsesSmallRoundedRectangleWithoutMorphOrTail() {
+        // 高度只有 9pt，连两个 8pt 辅角都放不下，半径只能取短边的一半。
+        let rect = CGRect(x: 3, y: 5, width: 12, height: 9)
+        let expected = RoundedRectangle(cornerRadius: 4.5, style: .continuous).path(in: rect)
+        for progress in [CGFloat(0), 0.5, 1] {
+            XCTAssertEqual(ChatBubbleShape(isUser: true, progress: progress).path(in: rect), expected)
+        }
+    }
+
+    func testBubbleInnerBorderFollowsFillDuringMorph() {
+        let rect = CGRect(x: 12, y: 8, width: 160, height: 80)
+        for isUser in [true, false] {
+            for progress in [CGFloat(0), 0.5, 1] {
+                // strokeBorder 先内缩半个线宽。填充和描边要在同一进度、同一侧保留短尾，
+                // 否则在动画途中就会出现一条与填充脱开的边线。
+                let shape = ChatBubbleShape(isUser: isUser, direction: .rightToLeft, progress: progress)
+                let fill = shape.path(in: rect).boundingRect
+                let border = shape.inset(by: 0.5).path(in: rect)
+                let expected = fill.insetBy(dx: 0.5, dy: 0.5)
+                XCTAssertEqual(border.boundingRect.minX, expected.minX, accuracy: 0.01)
+                XCTAssertEqual(border.boundingRect.maxX, expected.maxX, accuracy: 0.01)
+                XCTAssertEqual(border.boundingRect.minY, expected.minY, accuracy: 0.01)
+                XCTAssertEqual(border.boundingRect.maxY, expected.maxY, accuracy: 0.01)
+                let tailX = isUser ? expected.minX + 1.5 : expected.maxX - 1.5
+                XCTAssertTrue(border.contains(CGPoint(x: tailX, y: expected.maxY - 2)))
+            }
+        }
+    }
+
     /// 隐藏重复用户文案和转写占位按实际画出的相邻气泡分组，失败轮不产生幽灵 AI 气泡。
     func testBubbleGroupingUsesOnlyVisibleAdjacentMessages() {
         var first = ChatTurnState(text: "one", key: UUID())

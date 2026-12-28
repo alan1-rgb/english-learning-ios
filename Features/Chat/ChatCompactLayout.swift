@@ -174,7 +174,7 @@ struct ChatBubbleShape: InsettableShape {
         var path = Path()
         path.move(to: CGPoint(x: left + main, y: top))
         path.addArc(tangent1End: CGPoint(x: side, y: top),
-                    tangent2End: CGPoint(x: side, y: bottom), radius: upperRadius)
+                    tangent2End: CGPoint(x: side, y: bottom), radius: upper)
         if position.hasTail {
             // 从竖直侧边平滑向外弯，尖端保留一小段圆弧，然后水平汇入底边。
             // 两段曲线在尖端共享竖直切线；内描边不会像外贴三角那样产生尖锐斜接。
